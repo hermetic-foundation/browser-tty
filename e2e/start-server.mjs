@@ -7,5 +7,6 @@ process.env.BROWSER_TTY_ARGS = JSON.stringify([
   fileURLToPath(new URL("./fixtures/terminal-fixture.mjs", import.meta.url)),
 ]);
 process.env.BROWSER_TTY_CWD = fileURLToPath(new URL("..", import.meta.url));
+process.env.BROWSER_TTY_MAX_SESSIONS = "1";
 
 await import("../dist/server/index.js");

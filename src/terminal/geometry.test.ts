@@ -9,7 +9,7 @@ describe("terminal geometry", () => {
   it("clamps dimensions to core and server limits", () => {
     expect(fitTerminal(1, 1, 10, 20)).toEqual({ cols: 2, rows: 2 });
     expect(fitTerminal(10_000, 10_000, 10, 20)).toEqual({
-      cols: 500,
+      cols: 256,
       rows: 200,
     });
   });

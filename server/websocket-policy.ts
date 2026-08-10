@@ -1,7 +1,80 @@
-import type { IncomingHttpHeaders } from "node:http";
+import { createHash, timingSafeEqual } from "node:crypto";
+import type { AccessConfig } from "./access-config.js";
 
 function singleHeader(value: string | string[] | undefined): string | undefined {
-  return Array.isArray(value) ? value[0] : value;
+  return Array.isArray(value) ? undefined : value;
+}
+
+export type WebSocketAccessDenyReason =
+  | "invalid-host"
+  | "invalid-origin"
+  | "origin-not-allowed"
+  | "host-origin-mismatch"
+  | "invalid-token";
+
+export type WebSocketAccessDecision =
+  | { readonly allow: true }
+  | { readonly allow: false; readonly reason: WebSocketAccessDenyReason };
+
+export interface WebSocketAccessHeaders {
+  readonly host?: string | string[] | undefined;
+  readonly origin?: string | string[] | undefined;
+}
+
+export interface WebSocketAccessRequest {
+  readonly url?: string;
+  readonly headers: WebSocketAccessHeaders;
+}
+
+function requestOrigin(
+  value: string | string[] | undefined,
+): URL | undefined {
+  const header = singleHeader(value);
+  if (!header) {
+    return undefined;
+  }
+
+  try {
+    const parsed = new URL(header);
+    if (
+      (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+      parsed.username !== "" ||
+      parsed.password !== "" ||
+      parsed.pathname !== "/" ||
+      parsed.search !== "" ||
+      parsed.hash !== "" ||
+      parsed.origin !== header
+    ) {
+      return undefined;
+    }
+    return parsed;
+  } catch {
+    return undefined;
+  }
+}
+
+function hostMatchesOrigin(
+  hostHeader: string | string[] | undefined,
+  origin: URL,
+): boolean {
+  const host = singleHeader(hostHeader);
+  if (!host) {
+    return false;
+  }
+
+  try {
+    const parsed = new URL(`${origin.protocol}//${host}`);
+    return (
+      parsed.username === "" &&
+      parsed.password === "" &&
+      parsed.pathname === "/" &&
+      parsed.search === "" &&
+      parsed.hash === "" &&
+      parsed.host === origin.host
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function isTerminalUpgradePath(
@@ -20,20 +93,67 @@ export function isTerminalUpgradePath(
   }
 }
 
-export function hasSameOrigin(headers: IncomingHttpHeaders): boolean {
-  const host = singleHeader(headers.host)?.toLowerCase();
-  const originHeader = singleHeader(headers.origin);
-  if (!host || !originHeader) {
-    return false;
+export function hasSameOrigin(headers: WebSocketAccessHeaders): boolean {
+  const origin = requestOrigin(headers.origin);
+  return origin !== undefined && hostMatchesOrigin(headers.host, origin);
+}
+
+function tokenDigest(value: string): Buffer {
+  return createHash("sha256").update(value, "utf8").digest();
+}
+
+export function validateRequestToken(
+  requestUrl: string | undefined,
+  expectedToken: string | undefined,
+): boolean {
+  if (expectedToken === undefined) {
+    return true;
   }
 
-  try {
-    const origin = new URL(originHeader);
-    return (
-      (origin.protocol === "http:" || origin.protocol === "https:") &&
-      origin.host.toLowerCase() === host
-    );
-  } catch {
-    return false;
+  let candidates: string[] = [];
+  if (requestUrl !== undefined) {
+    try {
+      candidates = new URL(requestUrl, "http://browser-tty.invalid").searchParams.getAll(
+        "token",
+      );
+    } catch {
+      candidates = [];
+    }
   }
+
+  const candidate = candidates.length === 1 ? (candidates[0] ?? "") : "";
+  const matches = timingSafeEqual(
+    tokenDigest(candidate),
+    tokenDigest(expectedToken),
+  );
+  return candidates.length === 1 && matches;
+}
+
+export function evaluateWebSocketAccess(
+  request: WebSocketAccessRequest,
+  config: AccessConfig,
+): WebSocketAccessDecision {
+  const host = singleHeader(request.headers.host);
+  if (!host) {
+    return { allow: false, reason: "invalid-host" };
+  }
+
+  const origin = requestOrigin(request.headers.origin);
+  if (!origin) {
+    return { allow: false, reason: "invalid-origin" };
+  }
+
+  if (!config.allowedOrigins.includes(origin.origin)) {
+    return { allow: false, reason: "origin-not-allowed" };
+  }
+
+  if (!hostMatchesOrigin(host, origin)) {
+    return { allow: false, reason: "host-origin-mismatch" };
+  }
+
+  if (!validateRequestToken(request.url, config.token)) {
+    return { allow: false, reason: "invalid-token" };
+  }
+
+  return { allow: true };
 }

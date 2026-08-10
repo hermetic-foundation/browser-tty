@@ -3,6 +3,9 @@ export interface TerminalGeometry {
   rows: number;
 }
 
+// @wterm/core's WASM grid has a hard 256-column limit.
+export const MAX_TERMINAL_COLUMNS = 256;
+
 const clamp = (value: number, minimum: number, maximum: number): number =>
   Math.max(minimum, Math.min(maximum, value));
 
@@ -15,7 +18,11 @@ export function fitTerminal(
   const measuredColumns = Math.floor(width / cellWidth);
   const measuredRows = Math.floor(height / cellHeight);
   return {
-    cols: clamp(Number.isFinite(measuredColumns) ? measuredColumns : 80, 2, 500),
+    cols: clamp(
+      Number.isFinite(measuredColumns) ? measuredColumns : 80,
+      2,
+      MAX_TERMINAL_COLUMNS,
+    ),
     rows: clamp(Number.isFinite(measuredRows) ? measuredRows : 24, 2, 200),
   };
 }

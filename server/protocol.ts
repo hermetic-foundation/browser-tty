@@ -1,14 +1,21 @@
 export const MIN_TERMINAL_COLUMNS = 2;
-export const MAX_TERMINAL_COLUMNS = 500;
+// @wterm/core's WASM grid is compiled with 256 columns. Keep the PTY and the
+// canonical browser grid on the same limit so applications wrap identically.
+export const MAX_TERMINAL_COLUMNS = 256;
 export const MIN_TERMINAL_ROWS = 2;
 export const MAX_TERMINAL_ROWS = 200;
 export const INITIAL_TERMINAL_COLUMNS = 80;
 export const INITIAL_TERMINAL_ROWS = 24;
 
-export interface ResizeControl {
-  type: "resize";
+export interface TerminalSize {
   cols: number;
   rows: number;
+}
+
+export interface ResizeControl {
+  type: "resize";
+  cols: TerminalSize["cols"];
+  rows: TerminalSize["rows"];
 }
 
 export type ClientControl = ResizeControl;
@@ -66,14 +73,8 @@ export function parseClientControl(text: string): ParseClientControlResult {
     return { ok: false, message: "Unsupported control message." };
   }
 
-  if (
-    !isIntegerInRange(
-      value.cols,
-      MIN_TERMINAL_COLUMNS,
-      MAX_TERMINAL_COLUMNS,
-    ) ||
-    !isIntegerInRange(value.rows, MIN_TERMINAL_ROWS, MAX_TERMINAL_ROWS)
-  ) {
+  const size = terminalSize(value.cols, value.rows);
+  if (size === null) {
     return {
       ok: false,
       message: `Resize must use integer cols ${MIN_TERMINAL_COLUMNS}..${MAX_TERMINAL_COLUMNS} and rows ${MIN_TERMINAL_ROWS}..${MAX_TERMINAL_ROWS}.`,
@@ -82,8 +83,31 @@ export function parseClientControl(text: string): ParseClientControlResult {
 
   return {
     ok: true,
-    control: { type: "resize", cols: value.cols, rows: value.rows },
+    control: { type: "resize", ...size },
   };
+}
+
+export function terminalSize(cols: unknown, rows: unknown): TerminalSize | null {
+  return isIntegerInRange(
+    cols,
+    MIN_TERMINAL_COLUMNS,
+    MAX_TERMINAL_COLUMNS,
+  ) && isIntegerInRange(rows, MIN_TERMINAL_ROWS, MAX_TERMINAL_ROWS)
+    ? { cols, rows }
+    : null;
+}
+
+/** Parse the required initial PTY size carried by the WebSocket URL. */
+export function parseInitialTerminalSize(
+  parameters: URLSearchParams,
+): TerminalSize | null {
+  const cols = parameters.get("cols");
+  const rows = parameters.get("rows");
+  if (!cols || !rows || !/^\d+$/.test(cols) || !/^\d+$/.test(rows)) {
+    return null;
+  }
+
+  return terminalSize(Number(cols), Number(rows));
 }
 
 export function serializeServerControl(control: ServerControl): string {

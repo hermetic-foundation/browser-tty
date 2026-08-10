@@ -47,12 +47,27 @@ export interface KeyStroke {
   ctrlKey: boolean;
   metaKey: boolean;
   shiftKey: boolean;
+  getModifierState?: (keyArg: string) => boolean;
+}
+
+export function isAltGraph(event: KeyStroke): boolean {
+  return event.getModifierState?.("AltGraph") === true;
+}
+
+export function shouldFocusAfterPointerUp(
+  selection: Pick<Selection, "isCollapsed"> | null | undefined,
+): boolean {
+  return selection?.isCollapsed ?? true;
 }
 
 export function keyToSequence(
   event: KeyStroke,
   applicationCursorKeys = false,
 ): string | undefined {
+  // AltGraph is commonly reported as Ctrl+Alt. Let the browser perform its
+  // keyboard-layout mapping and deliver the resulting text through `input`.
+  if (isAltGraph(event)) return undefined;
+
   if (event.ctrlKey && !event.metaKey && !event.altKey) {
     if (event.key === " " || event.key === "@") return "\u0000";
     if (event.key.length === 1) {
@@ -113,7 +128,7 @@ export class TerminalInput {
     textarea.addEventListener("input", this.onInput);
     textarea.addEventListener("focus", this.onFocus);
     textarea.addEventListener("blur", this.onBlur);
-    root.addEventListener("pointerdown", this.onPointerDown);
+    root.addEventListener("pointerup", this.onPointerUp);
   }
 
   public focus(): void {
@@ -131,11 +146,11 @@ export class TerminalInput {
     this.textarea.removeEventListener("input", this.onInput);
     this.textarea.removeEventListener("focus", this.onFocus);
     this.textarea.removeEventListener("blur", this.onBlur);
-    this.root.removeEventListener("pointerdown", this.onPointerDown);
+    this.root.removeEventListener("pointerup", this.onPointerUp);
   }
 
-  private readonly onPointerDown = (): void => {
-    this.focus();
+  private readonly onPointerUp = (): void => {
+    if (shouldFocusAfterPointerUp(window.getSelection())) this.focus();
   };
 
   private readonly onFocus = (): void => {
@@ -150,14 +165,14 @@ export class TerminalInput {
     this.composing = true;
   };
 
-  private readonly onCompositionEnd = (event: CompositionEvent): void => {
+  private readonly onCompositionEnd = (): void => {
     this.composing = false;
-    if (event.data.length > 0) this.send(event.data);
-    this.textarea.value = "";
   };
 
-  private readonly onInput = (): void => {
-    if (this.composing) return;
+  private readonly onInput = (event: InputEvent): void => {
+    // `input` is the single commit path for composed text. Browsers emit
+    // interim input events while composing and one final event afterwards.
+    if (this.composing || event.isComposing) return;
     if (this.textarea.value.length > 0) this.send(this.textarea.value);
     this.textarea.value = "";
   };

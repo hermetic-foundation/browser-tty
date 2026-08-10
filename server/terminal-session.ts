@@ -2,15 +2,15 @@ import { spawn, type IDisposable, type IPty } from "node-pty";
 import WebSocket, { type RawData } from "ws";
 import type { PtyLaunchConfig } from "./pty-config.js";
 import {
-  INITIAL_TERMINAL_COLUMNS,
-  INITIAL_TERMINAL_ROWS,
   parseClientControl,
   serializeServerControl,
   type ServerControl,
+  type TerminalSize,
 } from "./protocol.js";
 
 const MAX_BUFFERED_OUTPUT_BYTES = 4 * 1024 * 1024;
 const FORCE_KILL_DELAY_MS = 750;
+const EXIT_OBSERVATION_DELAY_MS = 250;
 
 type PtyOutput = string | Buffer;
 
@@ -40,6 +40,7 @@ export function sendServerControl(
 export class TerminalSession {
   readonly #socket: WebSocket;
   readonly #launchConfig: PtyLaunchConfig;
+  readonly #initialSize: TerminalSize;
   readonly #onFinished: () => void;
   readonly #closed: Promise<void>;
 
@@ -47,6 +48,7 @@ export class TerminalSession {
   #dataListener: IDisposable | undefined;
   #exitListener: IDisposable | undefined;
   #forceKillTimer: NodeJS.Timeout | undefined;
+  #exitObservationTimer: NodeJS.Timeout | undefined;
   #resolveClosed: (() => void) | undefined;
   #finished = false;
   #ptyExited = false;
@@ -54,10 +56,12 @@ export class TerminalSession {
   constructor(
     socket: WebSocket,
     launchConfig: PtyLaunchConfig,
+    initialSize: TerminalSize,
     onFinished: () => void,
   ) {
     this.#socket = socket;
     this.#launchConfig = launchConfig;
+    this.#initialSize = initialSize;
     this.#onFinished = onFinished;
     this.#closed = new Promise((resolve) => {
       this.#resolveClosed = resolve;
@@ -76,8 +80,8 @@ export class TerminalSession {
     try {
       this.#pty = spawn(this.#launchConfig.command, this.#launchConfig.args, {
         name: "xterm-256color",
-        cols: INITIAL_TERMINAL_COLUMNS,
-        rows: INITIAL_TERMINAL_ROWS,
+        cols: this.#initialSize.cols,
+        rows: this.#initialSize.rows,
         cwd: this.#launchConfig.cwd,
         env: this.#launchConfig.env,
         encoding: null,
@@ -105,8 +109,8 @@ export class TerminalSession {
       type: "ready",
       pid: this.#pty.pid,
       shell: this.#launchConfig.command,
-      cols: INITIAL_TERMINAL_COLUMNS,
-      rows: INITIAL_TERMINAL_ROWS,
+      cols: this.#initialSize.cols,
+      rows: this.#initialSize.rows,
     });
   }
 
@@ -191,6 +195,10 @@ export class TerminalSession {
       clearTimeout(this.#forceKillTimer);
       this.#forceKillTimer = undefined;
     }
+    if (this.#exitObservationTimer) {
+      clearTimeout(this.#exitObservationTimer);
+      this.#exitObservationTimer = undefined;
+    }
 
     const control: ServerControl = {
       type: "exit",
@@ -234,12 +242,22 @@ export class TerminalSession {
 
     if (!this.#forceKillTimer) {
       this.#forceKillTimer = setTimeout(() => {
+        this.#forceKillTimer = undefined;
         try {
           ptyProcess.kill(process.platform === "win32" ? undefined : "SIGKILL");
         } catch {
           // A completed child needs no further cleanup.
         }
-        this.#finish();
+
+        // Prefer the PTY's onExit signal so process-tree teardown is observed,
+        // but retain a final bound in case the native addon never reports it.
+        if (!this.#finished) {
+          this.#exitObservationTimer = setTimeout(
+            () => this.#finish(),
+            EXIT_OBSERVATION_DELAY_MS,
+          );
+          this.#exitObservationTimer.unref();
+        }
       }, FORCE_KILL_DELAY_MS);
       this.#forceKillTimer.unref();
     }
@@ -254,6 +272,10 @@ export class TerminalSession {
     if (this.#forceKillTimer) {
       clearTimeout(this.#forceKillTimer);
       this.#forceKillTimer = undefined;
+    }
+    if (this.#exitObservationTimer) {
+      clearTimeout(this.#exitObservationTimer);
+      this.#exitObservationTimer = undefined;
     }
     this.#dataListener?.dispose();
     this.#exitListener?.dispose();

@@ -1,11 +1,13 @@
 import express from "express";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
+import { readAccessConfig } from "./access-config.js";
 import { readListenConfig } from "./config.js";
 import { attachTerminalEndpoint } from "./terminal-endpoint.js";
 
 const isDevelopment = process.argv.includes("--dev");
 const { host, port } = readListenConfig();
+const accessConfig = readAccessConfig({ host, port });
 
 const app = express();
 
@@ -52,7 +54,7 @@ if (isDevelopment) {
 }
 
 const server = createServer(app);
-const terminalEndpoint = attachTerminalEndpoint(server);
+const terminalEndpoint = attachTerminalEndpoint(server, accessConfig);
 
 server.listen(port, host, () => {
   process.stdout.write(`browser-tty listening on http://${host}:${port}\n`);

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  parseInitialTerminalSize,
   parseClientControl,
   serializeServerControl,
 } from "./protocol.js";
@@ -16,7 +17,7 @@ describe("parseClientControl", () => {
 
   it.each([
     '{"type":"resize","cols":1,"rows":24}',
-    '{"type":"resize","cols":501,"rows":24}',
+    '{"type":"resize","cols":257,"rows":24}',
     '{"type":"resize","cols":80,"rows":1}',
     '{"type":"resize","cols":80,"rows":201}',
     '{"type":"resize","cols":80.5,"rows":24}',
@@ -31,6 +32,27 @@ describe("parseClientControl", () => {
       expect(parseClientControl(message)).toMatchObject({ ok: false });
     },
   );
+});
+
+describe("parseInitialTerminalSize", () => {
+  it("accepts a complete size within the core limits", () => {
+    expect(parseInitialTerminalSize(new URLSearchParams("cols=256&rows=80"))).toEqual({
+      cols: 256,
+      rows: 80,
+    });
+  });
+
+  it.each([
+    "",
+    "cols=80",
+    "rows=24",
+    "cols=1&rows=24",
+    "cols=257&rows=24",
+    "cols=80.5&rows=24",
+    "cols=80&rows=201",
+  ])("rejects missing or invalid startup dimensions: %s", (query) => {
+    expect(parseInitialTerminalSize(new URLSearchParams(query))).toBeNull();
+  });
 });
 
 describe("serializeServerControl", () => {

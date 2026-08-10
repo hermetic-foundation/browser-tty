@@ -1,0 +1,214 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  MAX_PENDING_INPUT_BYTES,
+  TERMINAL_TOKEN_STORAGE_KEY,
+  TerminalSocket,
+  consumeTerminalToken,
+  terminalWebSocketUrl,
+  type TerminalSocketCallbacks,
+} from "./terminal-socket.js";
+
+function memoryStorage(initial: Record<string, string> = {}) {
+  const values = new Map(Object.entries(initial));
+  return {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => values.set(key, value),
+    removeItem: (key: string) => values.delete(key),
+    values,
+  };
+}
+
+describe("terminal WebSocket URL", () => {
+  it("includes the initial geometry and safely encoded additions", () => {
+    expect(
+      terminalWebSocketUrl(
+        { protocol: "https:", host: "tty.example" },
+        { cols: 120, rows: 36 },
+        { token: "one & two", cols: "999" },
+      ),
+    ).toBe(
+      "wss://tty.example/terminal?cols=120&rows=36&token=one+%26+two",
+    );
+  });
+});
+
+describe("terminal connection token", () => {
+  it("moves one fragment token to session storage and removes the fragment", () => {
+    const storage = memoryStorage();
+    const replacements: (string | URL | null | undefined)[] = [];
+    const token = consumeTerminalToken(
+      {
+        hash: "#token=s3cr%26t",
+        pathname: "/terminal.html",
+        search: "?theme=dark",
+      },
+      storage,
+      {
+        state: { retained: true },
+        replaceState: (_data, _unused, url) => replacements.push(url),
+      },
+    );
+
+    expect(token).toBe("s3cr&t");
+    expect(storage.values.get(TERMINAL_TOKEN_STORAGE_KEY)).toBe("s3cr&t");
+    expect(replacements).toEqual(["/terminal.html?theme=dark"]);
+  });
+
+  it("falls back to storage and rejects ambiguous fragment tokens", () => {
+    const storage = memoryStorage({ [TERMINAL_TOKEN_STORAGE_KEY]: "saved" });
+    const history = { state: null, replaceState: vi.fn() };
+
+    expect(
+      consumeTerminalToken(
+        { hash: "", pathname: "/", search: "" },
+        storage,
+        history,
+      ),
+    ).toBe("saved");
+    expect(
+      consumeTerminalToken(
+        { hash: "#token=first&token=second", pathname: "/", search: "" },
+        storage,
+        history,
+      ),
+    ).toBeUndefined();
+    expect(storage.values.has(TERMINAL_TOKEN_STORAGE_KEY)).toBe(false);
+  });
+});
+
+const sockets: FakeWebSocket[] = [];
+
+class FakeWebSocket extends EventTarget {
+  public static readonly CONNECTING = 0;
+  public static readonly OPEN = 1;
+  public static readonly CLOSING = 2;
+  public static readonly CLOSED = 3;
+
+  public readonly sent: (string | Uint8Array<ArrayBuffer>)[] = [];
+  public readyState = FakeWebSocket.CONNECTING;
+  public binaryType: BinaryType = "blob";
+
+  public constructor(public readonly url: string) {
+    super();
+    sockets.push(this);
+  }
+
+  public send(data: string | Uint8Array<ArrayBuffer>): void {
+    this.sent.push(data);
+  }
+
+  public open(): void {
+    this.readyState = FakeWebSocket.OPEN;
+    this.dispatchEvent(new Event("open"));
+  }
+
+  public fail(): void {
+    this.dispatchEvent(new Event("error"));
+  }
+
+  public close(code = 1000, reason = ""): void {
+    this.readyState = FakeWebSocket.CLOSED;
+    const event = new Event("close");
+    Object.defineProperties(event, {
+      code: { value: code },
+      reason: { value: reason },
+    });
+    this.dispatchEvent(event);
+  }
+}
+
+function socketFixture() {
+  sockets.length = 0;
+  const storage = memoryStorage();
+  const replaceState = vi.fn();
+  vi.stubGlobal("WebSocket", FakeWebSocket);
+  vi.stubGlobal("window", {
+    location: {
+      protocol: "http:",
+      host: "127.0.0.1:3000",
+      hash: "",
+      pathname: "/",
+      search: "",
+    },
+    sessionStorage: storage,
+    history: { state: null, replaceState },
+  });
+  const callbacks: TerminalSocketCallbacks = {
+    onData: vi.fn(),
+    onControl: vi.fn(),
+    onState: vi.fn(),
+  };
+  return { client: new TerminalSocket(callbacks), callbacks };
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe("terminal input queue", () => {
+  it("opens with measured geometry and flushes connecting data in order", () => {
+    const { client } = socketFixture();
+    client.resize(80, 24);
+    client.connect();
+    const socket = sockets[0];
+    expect(socket?.url).toContain("/terminal?cols=80&rows=24");
+
+    client.sendInput("first");
+    client.sendInput("second");
+    client.resize(100, 30);
+    socket?.open();
+
+    expect(socket?.sent[0]).toBe(
+      JSON.stringify({ type: "resize", cols: 100, rows: 30 }),
+    );
+    expect(
+      socket?.sent.slice(1).map((data) =>
+        typeof data === "string" ? data : new TextDecoder().decode(data),
+      ),
+    ).toEqual(["first", "second"]);
+  });
+
+  it("bounds connecting input at 64 KiB", () => {
+    const { client } = socketFixture();
+    client.resize(80, 24);
+    client.connect();
+    const socket = sockets[0];
+
+    client.sendInput("x".repeat(MAX_PENDING_INPUT_BYTES));
+    client.sendInput("overflow");
+    socket?.open();
+
+    expect(socket?.sent).toHaveLength(1);
+    expect(socket?.sent[0]).toBeInstanceOf(Uint8Array);
+    expect((socket?.sent[0] as Uint8Array).byteLength).toBe(
+      MAX_PENDING_INPUT_BYTES,
+    );
+  });
+
+  it("clears connecting input on an error", () => {
+    const { client } = socketFixture();
+    client.resize(80, 24);
+    client.connect();
+    const socket = sockets[0];
+
+    client.sendInput("queued");
+    socket?.fail();
+    client.sendInput("after-error");
+    socket?.open();
+
+    expect(socket?.sent).toEqual([]);
+  });
+
+  it("does not buffer while disconnected or across explicit close", () => {
+    const { client } = socketFixture();
+    client.sendInput("before-connect");
+    client.resize(80, 24);
+    client.connect();
+    client.sendInput("queued");
+    client.close();
+
+    client.resize(90, 30);
+    client.connect();
+    const replacement = sockets[1];
+    replacement?.open();
+    expect(replacement?.sent).toEqual([]);
+  });
+});

@@ -1,9 +1,14 @@
 import type { IncomingMessage, Server as HttpServer } from "node:http";
 import type { Duplex } from "node:stream";
 import WebSocket, { WebSocketServer } from "ws";
+import type { AccessConfig } from "./access-config.js";
+import { parseInitialTerminalSize, type TerminalSize } from "./protocol.js";
 import { readPtyLaunchConfig } from "./pty-config.js";
 import { sendServerControl, TerminalSession } from "./terminal-session.js";
-import { hasSameOrigin, isTerminalUpgradePath } from "./websocket-policy.js";
+import {
+  evaluateWebSocketAccess,
+  isTerminalUpgradePath,
+} from "./websocket-policy.js";
 
 const MAX_INCOMING_MESSAGE_BYTES = 1024 * 1024;
 const CLOSE_GRACE_PERIOD_MS = 500;
@@ -30,7 +35,27 @@ function rejectUpgrade(socket: Duplex, status: number, reason: string): void {
   );
 }
 
-export function attachTerminalEndpoint(server: HttpServer): TerminalEndpoint {
+function initialSize(request: IncomingMessage): TerminalSize | null {
+  const host = Array.isArray(request.headers.host)
+    ? request.headers.host[0]
+    : request.headers.host;
+  if (!request.url || !host) {
+    return null;
+  }
+
+  try {
+    return parseInitialTerminalSize(
+      new URL(request.url, `http://${host}`).searchParams,
+    );
+  } catch {
+    return null;
+  }
+}
+
+export function attachTerminalEndpoint(
+  server: HttpServer,
+  accessConfig: AccessConfig,
+): TerminalEndpoint {
   const webSocketServer = new WebSocketServer({
     noServer: true,
     clientTracking: true,
@@ -40,10 +65,17 @@ export function attachTerminalEndpoint(server: HttpServer): TerminalEndpoint {
   const sessions = new Set<TerminalSession>();
   let closing = false;
   let closePromise: Promise<void> | undefined;
+  let reservedSessions = 0;
 
-  webSocketServer.on("connection", (socket: WebSocket) => {
+  webSocketServer.on("connection", (socket: WebSocket, request) => {
     if (closing) {
       socket.close(1001, "server shutting down");
+      return;
+    }
+
+    const requestedSize = initialSize(request);
+    if (requestedSize === null) {
+      socket.close(1008, "terminal size is invalid");
       return;
     }
 
@@ -64,7 +96,7 @@ export function attachTerminalEndpoint(server: HttpServer): TerminalEndpoint {
     }
 
     let session: TerminalSession;
-    session = new TerminalSession(socket, launchConfig, () => {
+    session = new TerminalSession(socket, launchConfig, requestedSize, () => {
       sessions.delete(session);
     });
     sessions.add(session);
@@ -84,14 +116,35 @@ export function attachTerminalEndpoint(server: HttpServer): TerminalEndpoint {
       return;
     }
 
-    if (!hasSameOrigin(request.headers)) {
+    const accessRequest = {
+      headers: request.headers,
+      ...(request.url === undefined ? {} : { url: request.url }),
+    };
+    if (!evaluateWebSocketAccess(accessRequest, accessConfig).allow) {
       rejectUpgrade(socket, 403, "Forbidden");
       return;
     }
 
-    webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
-      webSocketServer.emit("connection", webSocket, request);
-    });
+    if (initialSize(request) === null) {
+      rejectUpgrade(socket, 400, "Bad Request");
+      return;
+    }
+
+    if (sessions.size + reservedSessions >= accessConfig.maxSessions) {
+      rejectUpgrade(socket, 503, "Service Unavailable");
+      return;
+    }
+
+    reservedSessions += 1;
+    try {
+      webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
+        reservedSessions -= 1;
+        webSocketServer.emit("connection", webSocket, request);
+      });
+    } catch {
+      reservedSessions -= 1;
+      socket.destroy();
+    }
   };
 
   server.on("upgrade", handleUpgrade);
