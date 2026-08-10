@@ -995,6 +995,27 @@ test("keeps a maximum-size terminal responsive during bulk output", async ({
 }) => {
   await page.setViewportSize({ width: 2_400, height: 4_400 });
   const { input, terminal } = await openTerminal(page);
+  const initialGrid = await terminal
+    .locator(".terminal-rows")
+    .evaluate((rows) => {
+      const style = getComputedStyle(rows);
+      return {
+        cols: Number(style.getPropertyValue("--terminal-cols")),
+        rows: Number(style.getPropertyValue("--terminal-rows")),
+      };
+    });
+  const initialViewport = page.viewportSize();
+  if (!initialViewport) throw new Error("Viewport size is unavailable");
+  await page.setViewportSize({
+    width:
+      initialGrid.cols < 256
+        ? Math.ceil((initialViewport.width * 256) / initialGrid.cols) + 128
+        : initialViewport.width,
+    height:
+      initialGrid.rows < 200
+        ? Math.ceil((initialViewport.height * 200) / initialGrid.rows) + 128
+        : initialViewport.height,
+  });
   await expect(terminal.locator(".terminal-rows")).toHaveCSS(
     "--terminal-cols",
     "256",
