@@ -1,4 +1,14 @@
 import type { TerminalCore } from "@wterm/core";
+import {
+  encodeMouseReport,
+  focusReport,
+  terminalMouseButton,
+  type EncodedTerminalInput,
+  type MouseModifiers,
+  type TerminalCell,
+  type TerminalMouseButton,
+  type TerminalMouseReport,
+} from "./mouse-protocol.js";
 
 const NORMAL_NAVIGATION: Readonly<Record<string, string>> = {
   ArrowUp: "\u001b[A",
@@ -60,6 +70,40 @@ export function shouldFocusAfterPointerUp(
   return selection?.isCollapsed ?? true;
 }
 
+/** Seed the caret anchor required to extend an empty Shift selection. */
+export function prepareNativeSelection(
+  root: HTMLElement,
+  clientX: number,
+  clientY: number,
+): boolean {
+  const document = root.ownerDocument;
+  if (document === undefined) return false;
+  const selection = document.defaultView?.getSelection();
+  if (
+    selection === null ||
+    selection === undefined ||
+    (selection.rangeCount > 0 && !selection.isCollapsed)
+  ) {
+    return false;
+  }
+
+  let range = document.caretRangeFromPoint?.(clientX, clientY);
+  if (range === null || range === undefined) {
+    const position = document.caretPositionFromPoint?.(clientX, clientY);
+    if (position === null || position === undefined) return false;
+    range = document.createRange();
+    range.setStart(position.offsetNode, position.offset);
+    range.collapse(true);
+  }
+  if (!root.contains(range.startContainer)) {
+    return false;
+  }
+
+  selection.removeAllRanges();
+  selection.addRange(range);
+  return true;
+}
+
 export function keyToSequence(
   event: KeyStroke,
   applicationCursorKeys = false,
@@ -112,15 +156,51 @@ export function preparePaste(text: string, bracketed: boolean): string {
   return `\u001b[200~${safeText}\u001b[201~`;
 }
 
+export interface TerminalInputOptions {
+  readonly hitTestCell?: (
+    clientX: number,
+    clientY: number,
+  ) => TerminalCell | undefined;
+  readonly sendProtocol?: (data: EncodedTerminalInput) => void;
+}
+
+interface ActivePointer {
+  readonly button: TerminalMouseButton;
+  readonly pointerId: number;
+  lastCell: TerminalCell;
+  lastModifiers: MouseModifiers;
+}
+
+const buttonMask = (button: TerminalMouseButton): number =>
+  button === 0 ? 1 : button === 1 ? 4 : 2;
+
+const reportModifiers = (
+  event: Pick<MouseEvent, "altKey" | "ctrlKey">,
+): MouseModifiers => ({
+  altKey: event.altKey,
+  ctrlKey: event.ctrlKey,
+  // Shift is reserved as the browser selection/scrollback escape hatch.
+  shiftKey: false,
+});
+
 export class TerminalInput {
   private composing = false;
+  private focused = false;
+  private activePointer: ActivePointer | undefined;
+  private readonly hitTestCell:
+    | ((clientX: number, clientY: number) => TerminalCell | undefined)
+    | undefined;
+  private readonly sendProtocol: (data: EncodedTerminalInput) => void;
 
   public constructor(
     private readonly root: HTMLElement,
     private readonly textarea: HTMLTextAreaElement,
     private readonly core: TerminalCore,
-    private readonly send: (data: string) => void,
+    private readonly send: (data: EncodedTerminalInput) => void,
+    options: TerminalInputOptions = {},
   ) {
+    this.hitTestCell = options.hitTestCell;
+    this.sendProtocol = options.sendProtocol ?? send;
     textarea.addEventListener("keydown", this.onKeyDown);
     textarea.addEventListener("paste", this.onPaste);
     textarea.addEventListener("compositionstart", this.onCompositionStart);
@@ -128,11 +208,22 @@ export class TerminalInput {
     textarea.addEventListener("input", this.onInput);
     textarea.addEventListener("focus", this.onFocus);
     textarea.addEventListener("blur", this.onBlur);
-    root.addEventListener("pointerup", this.onPointerUp);
+    root.addEventListener("pointerdown", this.onPointerDown);
+    root.addEventListener("pointermove", this.onPointerMove);
+    root.addEventListener("pointerup", this.onPointerRelease);
+    root.addEventListener("pointercancel", this.onPointerCancel);
+    root.addEventListener("lostpointercapture", this.onLostPointerCapture);
+    root.addEventListener("contextmenu", this.onContextMenu);
+    root.addEventListener("pointerup", this.onPointerFocus);
   }
 
   public focus(): void {
     this.textarea.focus({ preventScroll: true });
+  }
+
+  /** Release an application-owned pointer while its last cell is still valid. */
+  public releaseActivePointer(): void {
+    this.finishActivePointer();
   }
 
   public destroy(): void {
@@ -146,19 +237,68 @@ export class TerminalInput {
     this.textarea.removeEventListener("input", this.onInput);
     this.textarea.removeEventListener("focus", this.onFocus);
     this.textarea.removeEventListener("blur", this.onBlur);
-    this.root.removeEventListener("pointerup", this.onPointerUp);
+    this.root.removeEventListener("pointerdown", this.onPointerDown);
+    this.root.removeEventListener("pointermove", this.onPointerMove);
+    this.root.removeEventListener("pointerup", this.onPointerRelease);
+    this.root.removeEventListener("pointercancel", this.onPointerCancel);
+    this.root.removeEventListener(
+      "lostpointercapture",
+      this.onLostPointerCapture,
+    );
+    this.root.removeEventListener("contextmenu", this.onContextMenu);
+    this.root.removeEventListener("pointerup", this.onPointerFocus);
+    this.clearActivePointer();
+    this.focused = false;
   }
 
-  private readonly onPointerUp = (): void => {
+  /** Route a wheel event to an application mouse mode, or return false locally. */
+  public handleWheel(event: WheelEvent): boolean {
+    if (
+      this.mouseTrackingMode() === 0 ||
+      event.shiftKey ||
+      event.ctrlKey ||
+      event.metaKey
+    ) {
+      return false;
+    }
+
+    event.preventDefault();
+    if (event.deltaY === 0) return true;
+    const cell = this.hitTestCell?.(event.clientX, event.clientY);
+    if (cell === undefined) return true;
+    this.sendMouseReport({
+      kind: event.deltaY < 0 ? "wheel-up" : "wheel-down",
+      cell,
+      modifiers: reportModifiers(event),
+    });
+    return true;
+  }
+
+  private readonly onPointerFocus = (event: PointerEvent): void => {
+    // A browser-owned gesture must remain browser-owned through pointerup.
+    // Focusing the hidden textarea here can collapse a Shift selection before
+    // Chromium completes its native selection default action.
+    if (event.shiftKey || event.metaKey) return;
     if (shouldFocusAfterPointerUp(window.getSelection())) this.focus();
   };
 
   private readonly onFocus = (): void => {
     this.root.classList.add("is-focused");
+    if (this.focused) return;
+    this.focused = true;
+    if (this.core.focusEvents?.() ?? false) {
+      this.sendProtocol(focusReport(true));
+    }
   };
 
   private readonly onBlur = (): void => {
+    this.finishActivePointer();
     this.root.classList.remove("is-focused");
+    if (!this.focused) return;
+    this.focused = false;
+    if (this.core.focusEvents?.() ?? false) {
+      this.sendProtocol(focusReport(false));
+    }
   };
 
   private readonly onCompositionStart = (): void => {
@@ -201,4 +341,181 @@ export class TerminalInput {
     event.preventDefault();
     this.send(sequence);
   };
+
+  private readonly onPointerDown = (event: PointerEvent): void => {
+    if (event.pointerType !== "mouse" || this.activePointer !== undefined) {
+      return;
+    }
+
+    const trackingMode = this.mouseTrackingMode();
+    if (event.shiftKey) {
+      if (trackingMode !== 0 && event.button === 0) {
+        prepareNativeSelection(this.root, event.clientX, event.clientY);
+      }
+      return;
+    }
+    if (event.metaKey || trackingMode === 0) return;
+
+    // Mouse mode owns every unmodified pointer gesture, including pixels that
+    // cannot map to a reportable cell (for example an outgoing animated row).
+    event.preventDefault();
+    const button = terminalMouseButton(event.button);
+    const cell = this.hitTestCell?.(event.clientX, event.clientY);
+    if (button === undefined || cell === undefined) return;
+    const modifiers = reportModifiers(event);
+    const encoded = this.encodeMouseReport({
+      kind: "press",
+      button,
+      cell,
+      modifiers,
+    });
+    if (encoded === undefined) return;
+
+    this.focus();
+    this.activePointer = {
+      button,
+      pointerId: event.pointerId,
+      lastCell: cell,
+      lastModifiers: modifiers,
+    };
+    try {
+      this.root.setPointerCapture(event.pointerId);
+    } catch {
+      // Capture can fail if the browser has already cancelled the pointer.
+    }
+    this.send(encoded);
+  };
+
+  private readonly onPointerMove = (event: PointerEvent): void => {
+    const active = this.activePointer;
+    if (active === undefined || active.pointerId !== event.pointerId) return;
+
+    event.preventDefault();
+    if (
+      this.mouseTrackingMode() !== 1002 ||
+      (event.buttons & buttonMask(active.button)) === 0
+    ) {
+      return;
+    }
+
+    const cell = this.hitTestCell?.(event.clientX, event.clientY);
+    if (cell === undefined) return;
+    const modifiers = reportModifiers(event);
+    if (
+      cell.column === active.lastCell.column &&
+      cell.row === active.lastCell.row &&
+      modifiers.altKey === active.lastModifiers.altKey &&
+      modifiers.ctrlKey === active.lastModifiers.ctrlKey
+    ) {
+      return;
+    }
+    if (
+      !this.sendMouseReport({
+        kind: "move",
+        button: active.button,
+        cell,
+        modifiers,
+      })
+    ) {
+      return;
+    }
+    active.lastCell = cell;
+    active.lastModifiers = modifiers;
+  };
+
+  private readonly onPointerRelease = (event: PointerEvent): void => {
+    if (this.activePointer?.pointerId !== event.pointerId) return;
+    event.preventDefault();
+    this.finishActivePointer(event);
+  };
+
+  private readonly onPointerCancel = (event: PointerEvent): void => {
+    if (this.activePointer?.pointerId !== event.pointerId) return;
+    this.finishActivePointer(event);
+  };
+
+  private readonly onLostPointerCapture = (event: PointerEvent): void => {
+    if (this.activePointer?.pointerId !== event.pointerId) return;
+    this.finishActivePointer(event);
+  };
+
+  private readonly onContextMenu = (event: MouseEvent): void => {
+    if (
+      this.mouseTrackingMode() !== 0 &&
+      !event.shiftKey &&
+      !event.metaKey
+    ) {
+      event.preventDefault();
+    }
+  };
+
+  private finishActivePointer(event?: PointerEvent): void {
+    const active = this.activePointer;
+    if (active === undefined) return;
+
+    const hit =
+      event === undefined
+        ? undefined
+        : this.hitTestCell?.(event.clientX, event.clientY);
+    const modifiers =
+      event === undefined ? active.lastModifiers : reportModifiers(event);
+    const report: TerminalMouseReport = {
+      kind: "release",
+      button: active.button,
+      cell: hit ?? active.lastCell,
+      modifiers,
+    };
+    let encoded = this.encodeMouseReport(report);
+    if (encoded === undefined && hit !== undefined) {
+      encoded = this.encodeMouseReport({
+        ...report,
+        cell: active.lastCell,
+        modifiers: active.lastModifiers,
+      });
+    }
+
+    this.activePointer = undefined;
+    if (encoded !== undefined) this.send(encoded);
+    try {
+      if (this.root.hasPointerCapture(active.pointerId)) {
+        this.root.releasePointerCapture(active.pointerId);
+      }
+    } catch {
+      // Capture may already have been released by browser cancellation.
+    }
+  }
+
+  private clearActivePointer(): void {
+    const active = this.activePointer;
+    this.activePointer = undefined;
+    if (active === undefined) return;
+    try {
+      if (this.root.hasPointerCapture(active.pointerId)) {
+        this.root.releasePointerCapture(active.pointerId);
+      }
+    } catch {
+      // The element may no longer participate in pointer capture on teardown.
+    }
+  }
+
+  private mouseTrackingMode(): 0 | 1000 | 1002 {
+    return this.core.mouseTracking?.() ?? 0;
+  }
+
+  private encodeMouseReport(
+    report: TerminalMouseReport,
+  ): EncodedTerminalInput | undefined {
+    if (this.mouseTrackingMode() === 0) return undefined;
+    return encodeMouseReport(report, this.core.mouseSgr?.() ?? false, {
+      cols: this.core.getCols(),
+      rows: this.core.getRows(),
+    });
+  }
+
+  private sendMouseReport(report: TerminalMouseReport): boolean {
+    const encoded = this.encodeMouseReport(report);
+    if (encoded === undefined) return false;
+    this.send(encoded);
+    return true;
+  }
 }

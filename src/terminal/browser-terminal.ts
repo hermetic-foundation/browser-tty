@@ -2,6 +2,7 @@ import { WasmBridge, type TerminalCore } from "@wterm/core";
 import { rowRegion } from "../animation/index.js";
 import { measureTerminal, type TerminalGeometry } from "./geometry.js";
 import { TerminalInput } from "./input.js";
+import type { EncodedTerminalInput } from "./mouse-protocol.js";
 import {
   OrderedTerminalOutput,
   type OrderedTerminalOutputBatch,
@@ -145,6 +146,13 @@ export class BrowserTerminal {
         this.elements.input,
         core,
         (data) => this.sendUserInput(data),
+        {
+          hitTestCell: (clientX, clientY) =>
+            this.scrollbackOffset === 0
+              ? this.renderer?.hitTestCell(clientX, clientY)
+              : undefined,
+          sendProtocol: (data) => this.socket.sendInput(data),
+        },
       );
       this.observeSize();
       this.socket.resize(geometry.cols, geometry.rows);
@@ -186,6 +194,7 @@ export class BrowserTerminal {
         return;
       }
       this.geometry = next;
+      this.input?.releaseActivePointer();
       core.resize(next.cols, next.rows);
       this.scrollbackOffset = clampScrollbackOffset(
         this.scrollbackOffset,
@@ -271,7 +280,7 @@ export class BrowserTerminal {
     }
   }
 
-  private sendUserInput(data: string): void {
+  private sendUserInput(data: EncodedTerminalInput): void {
     if (data.length === 0) return;
     if (this.scrollbackOffset !== 0) {
       const previousOffset = this.scrollbackOffset;
@@ -343,6 +352,10 @@ export class BrowserTerminal {
   }
 
   private readonly onWheel = (event: WheelEvent): void => {
+    if (this.input?.handleWheel(event) ?? false) {
+      this.wheelRemainder = 0;
+      return;
+    }
     if (event.ctrlKey || event.metaKey) return;
 
     const core = this.core;

@@ -1,9 +1,10 @@
 import type { TerminalCore } from "@wterm/core";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   TerminalInput,
   isAltGraph,
   keyToSequence,
+  prepareNativeSelection,
   preparePaste,
   shouldFocusAfterPointerUp,
   type KeyStroke,
@@ -17,6 +18,119 @@ const stroke = (key: string, overrides: Partial<KeyStroke> = {}): KeyStroke => (
   shiftKey: false,
   ...overrides,
 });
+
+class FakePointerElement extends EventTarget {
+  public value = "";
+  public readonly classList = { add: vi.fn(), remove: vi.fn() };
+  public readonly capturedPointers = new Set<number>();
+  public readonly focus = vi.fn(() => this.dispatchEvent(new Event("focus")));
+
+  public setPointerCapture(pointerId: number): void {
+    this.capturedPointers.add(pointerId);
+  }
+
+  public hasPointerCapture(pointerId: number): boolean {
+    return this.capturedPointers.has(pointerId);
+  }
+
+  public releasePointerCapture(pointerId: number): void {
+    this.capturedPointers.delete(pointerId);
+  }
+}
+
+function pointerEvent(
+  type: string,
+  overrides: Partial<
+    Pick<
+      PointerEvent,
+      | "altKey"
+      | "button"
+      | "buttons"
+      | "clientX"
+      | "clientY"
+      | "ctrlKey"
+      | "metaKey"
+      | "pointerId"
+      | "pointerType"
+      | "shiftKey"
+    >
+  > = {},
+): PointerEvent {
+  const event = new Event(type, { cancelable: true });
+  Object.defineProperties(event, {
+    altKey: { value: false },
+    button: { value: 0 },
+    buttons: { value: 0 },
+    clientX: { value: 1 },
+    clientY: { value: 1 },
+    ctrlKey: { value: false },
+    metaKey: { value: false },
+    pointerId: { value: 1 },
+    pointerType: { value: "mouse" },
+    shiftKey: { value: false },
+    ...Object.fromEntries(
+      Object.entries(overrides).map(([key, value]) => [key, { value }]),
+    ),
+  });
+  return event as PointerEvent;
+}
+
+function wheelEvent(
+  deltaY: number,
+  overrides: Partial<
+    Pick<
+      WheelEvent,
+      "altKey" | "clientX" | "clientY" | "ctrlKey" | "metaKey" | "shiftKey"
+    >
+  > = {},
+): WheelEvent {
+  const event = new Event("wheel", { cancelable: true });
+  Object.defineProperties(event, {
+    altKey: { value: false },
+    clientX: { value: 6 },
+    clientY: { value: 8 },
+    ctrlKey: { value: false },
+    deltaY: { value: deltaY },
+    metaKey: { value: false },
+    shiftKey: { value: false },
+    ...Object.fromEntries(
+      Object.entries(overrides).map(([key, value]) => [key, { value }]),
+    ),
+  });
+  return event as WheelEvent;
+}
+
+function pointerInputFixture(
+  tracking: { mode: 0 | 1000 | 1002; sgr: boolean; focus: boolean },
+) {
+  const root = new FakePointerElement();
+  const textarea = new FakePointerElement();
+  const sent: (string | Uint8Array)[] = [];
+  const protocol: (string | Uint8Array)[] = [];
+  const core = {
+    focusEvents: () => tracking.focus,
+    getCols: () => 256,
+    getRows: () => 200,
+    mouseSgr: () => tracking.sgr,
+    mouseTracking: () => tracking.mode,
+  } as unknown as TerminalCore;
+  const input = new TerminalInput(
+    root as unknown as HTMLElement,
+    textarea as unknown as HTMLTextAreaElement,
+    core,
+    (data) => sent.push(data),
+    {
+      hitTestCell: (clientX, clientY) => ({
+        column: Math.floor(clientX),
+        row: Math.floor(clientY),
+      }),
+      sendProtocol: (data) => protocol.push(data),
+    },
+  );
+  return { input, protocol, root, sent, textarea };
+}
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe("terminal keyboard input", () => {
   it("maps ordinary and application cursor keys", () => {
@@ -56,6 +170,208 @@ describe("terminal pointer focus", () => {
     expect(shouldFocusAfterPointerUp({ isCollapsed: true })).toBe(true);
     expect(shouldFocusAfterPointerUp({ isCollapsed: false })).toBe(false);
     expect(shouldFocusAfterPointerUp(null)).toBe(true);
+  });
+
+  it("seeds an empty native selection at the pointer caret", () => {
+    const text = {} as Node;
+    const range = { startContainer: text } as Range;
+    const addRange = vi.fn();
+    const removeAllRanges = vi.fn();
+    const root = {
+      contains: (node: Node) => node === text,
+      ownerDocument: {
+        caretRangeFromPoint: () => range,
+        defaultView: {
+          getSelection: () => ({
+            addRange,
+            isCollapsed: true,
+            rangeCount: 0,
+            removeAllRanges,
+          }),
+        },
+      },
+    } as unknown as HTMLElement;
+
+    expect(prepareNativeSelection(root, 12, 34)).toBe(true);
+    expect(removeAllRanges).toHaveBeenCalledOnce();
+    expect(addRange).toHaveBeenCalledWith(range);
+  });
+});
+
+describe("terminal application mouse input", () => {
+  it("reports press and release in mode 1000 but suppresses motion", () => {
+    vi.stubGlobal("window", {
+      getSelection: () => ({ isCollapsed: true, toString: () => "" }),
+    });
+    const fixture = pointerInputFixture({ mode: 1000, sgr: true, focus: false });
+    const down = pointerEvent("pointerdown", {
+      buttons: 1,
+      clientX: 5,
+      clientY: 7,
+    });
+    const move = pointerEvent("pointermove", {
+      buttons: 1,
+      clientX: 11,
+      clientY: 8,
+    });
+    const up = pointerEvent("pointerup", {
+      clientX: 11,
+      clientY: 8,
+    });
+
+    fixture.root.dispatchEvent(down);
+    fixture.root.dispatchEvent(move);
+    fixture.root.dispatchEvent(up);
+
+    expect(fixture.sent).toEqual([
+      "\u001b[<0;5;7M",
+      "\u001b[<0;11;8m",
+    ]);
+    expect(down.defaultPrevented).toBe(true);
+    expect(move.defaultPrevented).toBe(true);
+    expect(up.defaultPrevented).toBe(true);
+    expect(fixture.root.capturedPointers.size).toBe(0);
+    fixture.input.destroy();
+  });
+
+  it("adds deduplicated held-button motion in mode 1002", () => {
+    vi.stubGlobal("window", {
+      getSelection: () => ({ isCollapsed: true, toString: () => "" }),
+    });
+    const fixture = pointerInputFixture({ mode: 1002, sgr: true, focus: false });
+    fixture.root.dispatchEvent(
+      pointerEvent("pointerdown", { buttons: 1, clientX: 3, clientY: 4 }),
+    );
+    fixture.root.dispatchEvent(
+      pointerEvent("pointermove", { buttons: 1, clientX: 3, clientY: 4 }),
+    );
+    fixture.root.dispatchEvent(
+      pointerEvent("pointermove", { buttons: 1, clientX: 9, clientY: 6 }),
+    );
+    fixture.root.dispatchEvent(
+      pointerEvent("pointerup", { clientX: 9, clientY: 6 }),
+    );
+
+    expect(fixture.sent).toEqual([
+      "\u001b[<0;3;4M",
+      "\u001b[<32;9;6M",
+      "\u001b[<0;9;6m",
+    ]);
+    fixture.input.destroy();
+  });
+
+  it("claims active-mode presses that cannot encode a terminal cell", () => {
+    const fixture = pointerInputFixture({ mode: 1000, sgr: true, focus: false });
+    const down = pointerEvent("pointerdown", {
+      buttons: 1,
+      clientX: 0,
+      clientY: 0,
+    });
+
+    fixture.root.dispatchEvent(down);
+
+    expect(down.defaultPrevented).toBe(true);
+    expect(fixture.sent).toEqual([]);
+    expect(fixture.root.capturedPointers.size).toBe(0);
+    fixture.input.destroy();
+  });
+
+  it("can release a captured pointer before its grid is resized", () => {
+    const fixture = pointerInputFixture({ mode: 1002, sgr: true, focus: false });
+    fixture.root.dispatchEvent(
+      pointerEvent("pointerdown", { buttons: 1, clientX: 200, clientY: 150 }),
+    );
+
+    fixture.input.releaseActivePointer();
+
+    expect(fixture.sent).toEqual([
+      "\u001b[<0;200;150M",
+      "\u001b[<0;200;150m",
+    ]);
+    expect(fixture.root.capturedPointers.size).toBe(0);
+    fixture.input.destroy();
+  });
+
+  it("keeps Shift pointer gestures native", () => {
+    const fixture = pointerInputFixture({ mode: 1002, sgr: true, focus: false });
+    const down = pointerEvent("pointerdown", {
+      buttons: 1,
+      clientX: 3,
+      clientY: 4,
+      shiftKey: true,
+    });
+    const up = pointerEvent("pointerup", {
+      clientX: 9,
+      clientY: 6,
+      shiftKey: true,
+    });
+
+    fixture.root.dispatchEvent(down);
+    fixture.root.dispatchEvent(up);
+
+    expect(down.defaultPrevented).toBe(false);
+    expect(up.defaultPrevented).toBe(false);
+    expect(fixture.sent).toEqual([]);
+    expect(fixture.root.capturedPointers.size).toBe(0);
+    expect(fixture.textarea.focus).not.toHaveBeenCalled();
+    fixture.input.destroy();
+  });
+
+  it("claims application wheel events and lets Shift wheel fall through", () => {
+    const fixture = pointerInputFixture({ mode: 1000, sgr: true, focus: false });
+    const up = wheelEvent(-120);
+    const down = wheelEvent(120);
+    const shifted = wheelEvent(-120, { shiftKey: true });
+
+    expect(fixture.input.handleWheel(up)).toBe(true);
+    expect(fixture.input.handleWheel(down)).toBe(true);
+    expect(fixture.input.handleWheel(shifted)).toBe(false);
+
+    expect(fixture.sent).toEqual([
+      "\u001b[<64;6;8M",
+      "\u001b[<65;6;8M",
+    ]);
+    expect(up.defaultPrevented).toBe(true);
+    expect(down.defaultPrevented).toBe(true);
+    expect(shifted.defaultPrevented).toBe(false);
+    fixture.input.destroy();
+  });
+
+  it("releases legacy capture at the last encodable cell", () => {
+    vi.stubGlobal("window", {
+      getSelection: () => ({ isCollapsed: true, toString: () => "" }),
+    });
+    const fixture = pointerInputFixture({ mode: 1002, sgr: false, focus: false });
+    fixture.root.dispatchEvent(
+      pointerEvent("pointerdown", { buttons: 1, clientX: 96, clientY: 1 }),
+    );
+    fixture.root.dispatchEvent(
+      pointerEvent("pointermove", { buttons: 1, clientX: 224, clientY: 1 }),
+    );
+    fixture.root.dispatchEvent(
+      pointerEvent("pointerup", { clientX: 224, clientY: 1 }),
+    );
+
+    expect(fixture.sent).toEqual([
+      Uint8Array.of(0x1b, 0x5b, 0x4d, 0x20, 0x80, 0x21),
+      Uint8Array.of(0x1b, 0x5b, 0x4d, 0x23, 0x80, 0x21),
+    ]);
+    fixture.input.destroy();
+  });
+});
+
+describe("terminal application focus input", () => {
+  it("reports real focus transitions through the protocol-only path", () => {
+    const fixture = pointerInputFixture({ mode: 0, sgr: true, focus: true });
+
+    fixture.textarea.dispatchEvent(new Event("focus"));
+    fixture.textarea.dispatchEvent(new Event("focus"));
+    fixture.textarea.dispatchEvent(new Event("blur"));
+    fixture.textarea.dispatchEvent(new Event("blur"));
+
+    expect(fixture.protocol).toEqual(["\u001b[I", "\u001b[O"]);
+    expect(fixture.sent).toEqual([]);
+    fixture.input.destroy();
   });
 });
 
