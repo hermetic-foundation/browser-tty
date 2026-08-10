@@ -6,6 +6,11 @@ const ENABLE_BRACKETED_PASTE = "\u001b[?2004h";
 const DISABLE_BRACKETED_PASTE = "\u001b[?2004l";
 const BRACKETED_PASTE_START = "\u001b[200~";
 const BRACKETED_PASTE_END = "\u001b[201~";
+const DISABLE_MOUSE_REPORTING =
+  "\u001b[?1000l\u001b[?1002l\u001b[?1006l";
+const ENABLE_FOCUS_REPORTING = "\u001b[?1004h";
+const DISABLE_FOCUS_REPORTING = "\u001b[?1004l";
+const INPUT_REPORT_PATTERN = /\u001b\[<\d+;\d+;\d+[Mm]|\u001b\[[IO]/g;
 const WIDE_TEXT = "A界B🙂C café";
 const SCENARIO_INTERVAL_MS = 24;
 const MAX_HISTORY_ROWS = 2_000;
@@ -22,6 +27,10 @@ let synchronizedReleaseGeneration;
 let usingAlternateScreen = false;
 let usingScrollMargins = false;
 let usingSynchronizedOutput = false;
+let mouseReportingMode;
+let usingSgrMouseReporting = false;
+let usingFocusReporting = false;
+const capturedInputReports = [];
 const scenarioTimers = new Set();
 
 function writeLine(value) {
@@ -36,6 +45,38 @@ function screenRows() {
   return Math.max(2, process.stdout.rows ?? 24);
 }
 
+function disableMouseReporting() {
+  process.stdout.write(DISABLE_MOUSE_REPORTING);
+  mouseReportingMode = undefined;
+  usingSgrMouseReporting = false;
+}
+
+function setMouseReporting(mode) {
+  if (mouseReportingMode !== undefined && mouseReportingMode !== mode) {
+    process.stdout.write(`\u001b[?${mouseReportingMode}l`);
+  }
+  process.stdout.write(`\u001b[?1006h\u001b[?${mode}h`);
+  mouseReportingMode = mode;
+  usingSgrMouseReporting = true;
+}
+
+function setFocusReporting(enabled) {
+  process.stdout.write(
+    enabled ? ENABLE_FOCUS_REPORTING : DISABLE_FOCUS_REPORTING,
+  );
+  usingFocusReporting = enabled;
+}
+
+function resetInputReporting() {
+  if (mouseReportingMode !== undefined || usingSgrMouseReporting) {
+    disableMouseReporting();
+  }
+  if (usingFocusReporting) {
+    setFocusReporting(false);
+  }
+  capturedInputReports.length = 0;
+}
+
 function clearScenarioTimers() {
   scenarioGeneration += 1;
   saturatedReleaseGeneration = undefined;
@@ -44,6 +85,7 @@ function clearScenarioTimers() {
     clearTimeout(timer);
   }
   scenarioTimers.clear();
+  resetInputReporting();
 }
 
 function beginScenario() {
@@ -429,6 +471,52 @@ function writeHistory(count) {
   process.stdout.write(`\r${lines.join("\r\n")}\r\n`);
 }
 
+function startMouseHistoryScenario() {
+  beginScenario();
+  resetScrollMargins();
+  const lineCount = Math.max(80, screenRows() * 3);
+  const lines = Array.from({ length: lineCount }, (_, index) =>
+    numberedLabel("MOUSE_HISTORY", index + 1),
+  );
+  process.stdout.write(`\r${lines.join("\r\n")}\r\n`);
+  setMouseReporting(1000);
+  writeLine("MOUSE_HISTORY_READY");
+}
+
+function startMouseAnimationScenario() {
+  const generation = beginScenario();
+  resetScrollMargins();
+  const rows = screenRows();
+  fillScreen((index) => {
+    if (index === rows) return "MOUSE_ANIMATION_READY";
+    if (index === Math.max(2, Math.floor(rows / 2))) {
+      return "MOUSE_ANIMATION_TARGET";
+    }
+    return numberedLabel("MOUSE_ANIMATION_ROW", index);
+  });
+  setMouseReporting(1000);
+
+  const timer = setTimeout(() => {
+    scenarioTimers.delete(timer);
+    if (exiting || generation !== scenarioGeneration) {
+      return;
+    }
+    process.stdout.write(
+      "\u001b]0;MOUSE_ANIMATION_MOVING\u0007\u001b[1;1H\u001bM",
+    );
+  }, SCENARIO_INTERVAL_MS * 4);
+  timer.unref();
+  scenarioTimers.add(timer);
+}
+
+function writeCapturedInputReports(token) {
+  const reports = capturedInputReports.splice(0);
+  reports.forEach((hex, index) => {
+    writeLine(`PTY_INPUT_REPORT:${token}:${index}:${hex}`);
+  });
+  writeLine(`PTY_INPUT_REPORTS_DONE:${token}:${reports.length}`);
+}
+
 function cleanExit(code = 0) {
   if (exiting) {
     return;
@@ -461,6 +549,52 @@ function respond(line) {
 
   if (command === "unicode") {
     writeLine(`PTY_UNICODE:${WIDE_TEXT}`);
+    return;
+  }
+
+  if (command === "mouse-1000") {
+    setMouseReporting(1000);
+    writeLine("MOUSE_1000_READY");
+    return;
+  }
+
+  if (command === "mouse-1002") {
+    setMouseReporting(1002);
+    writeLine("MOUSE_1002_READY");
+    return;
+  }
+
+  if (command === "mouse-off") {
+    disableMouseReporting();
+    writeLine("MOUSE_OFF_READY");
+    return;
+  }
+
+  if (command === "focus-on") {
+    setFocusReporting(true);
+    writeLine("FOCUS_ON_READY");
+    return;
+  }
+
+  if (command === "focus-off") {
+    setFocusReporting(false);
+    writeLine("FOCUS_OFF_READY");
+    return;
+  }
+
+  if (command === "mouse-history") {
+    startMouseHistoryScenario();
+    return;
+  }
+
+  if (command === "mouse-animation") {
+    startMouseAnimationScenario();
+    return;
+  }
+
+  const inputReports = /^input-reports\s+(\S+)$/.exec(command);
+  if (inputReports !== null) {
+    writeCapturedInputReports(inputReports[1]);
     return;
   }
 
@@ -575,6 +709,30 @@ function markerPrefixLength(value, marker) {
   return 0;
 }
 
+function inputReportPrefixLength(value) {
+  const escapeIndex = value.lastIndexOf("\u001b");
+  if (escapeIndex < 0) {
+    return 0;
+  }
+
+  const suffix = value.slice(escapeIndex);
+  if (
+    suffix === "\u001b" ||
+    suffix === "\u001b[" ||
+    suffix === "\u001b[<" ||
+    /^\u001b\[<\d+(?:;\d*)?(?:;\d*)?$/.test(suffix)
+  ) {
+    return suffix.length;
+  }
+
+  return 0;
+}
+
+function nextInputReport(value) {
+  INPUT_REPORT_PATTERN.lastIndex = 0;
+  return INPUT_REPORT_PATTERN.exec(value);
+}
+
 function processCommandInput(value) {
   for (const character of value) {
     if (character === "\r") {
@@ -631,7 +789,13 @@ function processPendingInput() {
     }
 
     const markerIndex = pendingInput.indexOf(BRACKETED_PASTE_START);
-    if (markerIndex >= 0) {
+    const inputReport = nextInputReport(pendingInput);
+    const reportIndex = inputReport?.index ?? -1;
+
+    if (
+      markerIndex >= 0 &&
+      (reportIndex < 0 || markerIndex < reportIndex)
+    ) {
       processCommandInput(pendingInput.slice(0, markerIndex));
       pendingInput = pendingInput.slice(
         markerIndex + BRACKETED_PASTE_START.length,
@@ -640,7 +804,19 @@ function processPendingInput() {
       continue;
     }
 
-    const retained = markerPrefixLength(pendingInput, BRACKETED_PASTE_START);
+    if (inputReport !== null) {
+      processCommandInput(pendingInput.slice(0, reportIndex));
+      capturedInputReports.push(
+        Buffer.from(inputReport[0], "ascii").toString("hex"),
+      );
+      pendingInput = pendingInput.slice(reportIndex + inputReport[0].length);
+      continue;
+    }
+
+    const retained = Math.max(
+      markerPrefixLength(pendingInput, BRACKETED_PASTE_START),
+      inputReportPrefixLength(pendingInput),
+    );
     processCommandInput(pendingInput.slice(0, pendingInput.length - retained));
     pendingInput = pendingInput.slice(pendingInput.length - retained);
     return;

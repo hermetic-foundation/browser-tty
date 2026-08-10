@@ -86,6 +86,61 @@ async function sendDebugInput(page: Page, data: string): Promise<void> {
   }, data);
 }
 
+function asciiHex(value: string): string {
+  return Buffer.from(value, "ascii").toString("hex");
+}
+
+async function terminalCellPoint(
+  terminal: Locator,
+  column: number,
+  row: number,
+): Promise<{ x: number; y: number }> {
+  return terminal.locator(".terminal-rows").evaluate(
+    (rows, cell) => {
+      const bounds = rows.getBoundingClientRect();
+      const style = getComputedStyle(rows);
+      const columns = Number(style.getPropertyValue("--terminal-cols"));
+      const rowCount = Number(style.getPropertyValue("--terminal-rows"));
+      if (
+        cell.column < 1 ||
+        cell.column > columns ||
+        cell.row < 1 ||
+        cell.row > rowCount
+      ) {
+        throw new Error("Requested terminal cell is outside the grid");
+      }
+      return {
+        x: bounds.left + ((cell.column - 0.5) * bounds.width) / columns,
+        y: bounds.top + ((cell.row - 0.5) * bounds.height) / rowCount,
+      };
+    },
+    { column, row },
+  );
+}
+
+async function inputReports(
+  page: Page,
+  terminal: Locator,
+  token: string,
+  input?: Locator,
+): Promise<string[]> {
+  const command = `input-reports ${token}`;
+  if (input === undefined) {
+    await sendDebugInput(page, `${command}\r`);
+  } else {
+    await sendCommand(page, input, command);
+  }
+  await expect(terminal).toContainText(
+    new RegExp(`PTY_INPUT_REPORTS_DONE:${token}:\\d+`),
+  );
+  const text = (await terminal.textContent()) ?? "";
+  return [
+    ...text.matchAll(
+      new RegExp(`PTY_INPUT_REPORT:${token}:\\d+:([0-9a-f]+)`, "g"),
+    ),
+  ].map((match) => match[1] ?? "");
+}
+
 async function activeRowTexts(page: Page): Promise<string[]> {
   return page.locator(".terminal-row[data-row]").evaluateAll((rows) =>
     rows
@@ -438,6 +493,351 @@ test("keeps mouse-dragged terminal text selected", async ({ page }) => {
     .poll(() => page.evaluate(() => window.getSelection()?.toString() ?? ""))
     .toMatch(/PTY_(?:READ|READY)/);
   await expect(input).not.toBeFocused();
+});
+
+test("reports SGR press and release without motion in mode 1000", async ({
+  page,
+}) => {
+  const { input, terminal } = await openTerminal(page, "/?debug=1");
+  await sendCommand(page, input, "mouse-1000");
+  await expect(terminal).toContainText("MOUSE_1000_READY");
+
+  const press = await terminalCellPoint(terminal, 5, 7);
+  const release = await terminalCellPoint(terminal, 11, 8);
+  await page.mouse.move(press.x, press.y);
+  await page.mouse.down();
+  await page.mouse.move(release.x, release.y);
+  await page.mouse.up();
+
+  expect(await inputReports(page, terminal, "mouse1000")).toEqual([
+    asciiHex("\u001b[<0;5;7M"),
+    asciiHex("\u001b[<0;11;8m"),
+  ]);
+
+  const unreportablePressClaimed = await terminal.evaluate((root) => {
+    const rows = root.querySelector<HTMLElement>(".terminal-rows");
+    if (!rows) throw new Error("Terminal rows are unavailable");
+    const rootBounds = root.getBoundingClientRect();
+    const rowBounds = rows.getBoundingClientRect();
+    const event = new PointerEvent("pointerdown", {
+      bubbles: true,
+      button: 0,
+      buttons: 1,
+      cancelable: true,
+      clientX: rootBounds.left + (rowBounds.left - rootBounds.left) / 2,
+      clientY: rowBounds.top + rowBounds.height / 2,
+      pointerId: 81,
+      pointerType: "mouse",
+    });
+    root.dispatchEvent(event);
+    return event.defaultPrevented;
+  });
+  expect(unreportablePressClaimed).toBe(true);
+  expect(await inputReports(page, terminal, "mouse1000-unreportable")).toEqual(
+    [],
+  );
+});
+
+test("reports held-button SGR motion only in mode 1002", async ({ page }) => {
+  const { input, terminal } = await openTerminal(page, "/?debug=1");
+  await sendCommand(page, input, "mouse-1002");
+  await expect(terminal).toContainText("MOUSE_1002_READY");
+
+  const press = await terminalCellPoint(terminal, 3, 4);
+  const drag = await terminalCellPoint(terminal, 9, 6);
+  await page.mouse.move(press.x, press.y);
+  await page.mouse.down();
+  await page.mouse.move(drag.x, drag.y);
+  await page.mouse.up();
+
+  expect(await inputReports(page, terminal, "mouse1002")).toEqual([
+    asciiHex("\u001b[<0;3;4M"),
+    asciiHex("\u001b[<32;9;6M"),
+    asciiHex("\u001b[<0;9;6m"),
+  ]);
+});
+
+test("releases an active application pointer before terminal resize", async ({
+  page,
+}) => {
+  const { input, terminal } = await openTerminal(page, "/?debug=1");
+  await sendCommand(page, input, "mouse-1002");
+  await expect(terminal).toContainText("MOUSE_1002_READY");
+
+  const grid = await terminal.locator(".terminal-rows").evaluate((rows) => {
+    const style = getComputedStyle(rows);
+    return {
+      columns: Number(style.getPropertyValue("--terminal-cols")),
+      rows: Number(style.getPropertyValue("--terminal-rows")),
+    };
+  });
+  const pressedCell = {
+    column: Math.max(1, grid.columns - 2),
+    row: Math.max(1, grid.rows - 2),
+  };
+  const press = await terminalCellPoint(
+    terminal,
+    pressedCell.column,
+    pressedCell.row,
+  );
+  await page.mouse.move(press.x, press.y);
+  await page.mouse.down();
+
+  await page.setViewportSize({ width: 420, height: 260 });
+  await expect
+    .poll(async () => {
+      const style = await terminal.locator(".terminal-rows").evaluate((rows) =>
+        getComputedStyle(rows).getPropertyValue("--terminal-cols"),
+      );
+      return Number(style);
+    })
+    .toBeLessThan(pressedCell.column);
+  await page.mouse.up();
+
+  expect(await inputReports(page, terminal, "mouse-resize-release")).toEqual([
+    asciiHex(
+      `\u001b[<0;${pressedCell.column};${pressedCell.row}M`,
+    ),
+    asciiHex(
+      `\u001b[<0;${pressedCell.column};${pressedCell.row}m`,
+    ),
+  ]);
+});
+
+test("routes wheel reports to the application and Shift wheel to scrollback", async ({
+  page,
+}) => {
+  const { input, terminal } = await openTerminal(page, "/?debug=1");
+  await sendCommand(page, input, "mouse-history");
+  await expect(terminal).toContainText("MOUSE_HISTORY_READY");
+  await waitForAnimationToSettle(page);
+
+  const cell = await terminalCellPoint(terminal, 6, 8);
+  await page.mouse.move(cell.x, cell.y);
+  await page.mouse.wheel(0, -120);
+  await page.mouse.wheel(0, 120);
+
+  await expect(terminal).toHaveAttribute("data-scrollback-offset", "0");
+  expect(await inputReports(page, terminal, "wheel-app")).toEqual([
+    asciiHex("\u001b[<64;6;8M"),
+    asciiHex("\u001b[<65;6;8M"),
+  ]);
+
+  await waitForAnimationToSettle(page);
+  await clearDebugFrames(page);
+  await page.keyboard.down("Shift");
+  await page.mouse.wheel(0, -180);
+  await page.keyboard.up("Shift");
+  await expect
+    .poll(async () =>
+      Number(await terminal.getAttribute("data-scrollback-offset")),
+    )
+    .toBeGreaterThan(0);
+  await expect
+    .poll(async () =>
+      (await debugFrames(page)).some(
+        (frame) =>
+          frame.scrollbackOffset > 0 &&
+          frame.rows.some((row) => isFractional(row.y)),
+      ),
+    )
+    .toBe(true);
+
+  await page.keyboard.down("Shift");
+  await page.mouse.wheel(0, 10_000);
+  await page.keyboard.up("Shift");
+  await expect(terminal).toHaveAttribute("data-scrollback-offset", "0");
+  expect(await inputReports(page, terminal, "wheel-shift")).toEqual([]);
+});
+
+test("keeps Shift selection native while application mouse tracking is active", async ({
+  page,
+}) => {
+  const { input, terminal } = await openTerminal(page, "/?debug=1");
+  await sendCommand(page, input, "mouse-1002");
+  await expect(terminal).toContainText("MOUSE_1002_READY");
+  const marker = terminal
+    .locator(".terminal-row", { hasText: "MOUSE_1002_READY" })
+    .locator("span", { hasText: "MOUSE_1002_READY" })
+    .first();
+  const bounds = await marker.boundingBox();
+  expect(bounds).not.toBeNull();
+  if (bounds === null) return;
+
+  await page.evaluate(() => window.getSelection()?.removeAllRanges());
+  const y = bounds.y + bounds.height / 2;
+  await page.keyboard.down("Shift");
+  await page.mouse.move(bounds.x + 0.5, y);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + bounds.width - 0.5, y, { steps: 8 });
+  await page.mouse.up();
+  await page.keyboard.up("Shift");
+
+  await expect
+    .poll(() => page.evaluate(() => window.getSelection()?.toString() ?? ""))
+    .toContain("MOUSE_1002");
+  await expect(input).not.toBeFocused();
+  expect(await inputReports(page, terminal, "shift-select")).toEqual([]);
+});
+
+test("restores native selection and smooth scrollback when mouse mode is disabled", async ({
+  page,
+}) => {
+  const { input, terminal } = await openTerminal(page, "/?debug=1");
+  await sendCommand(page, input, "mouse-history");
+  await expect(terminal).toContainText("MOUSE_HISTORY_READY");
+  await sendCommand(page, input, "mouse-off");
+  await expect(terminal).toContainText("MOUSE_OFF_READY");
+  await waitForAnimationToSettle(page);
+
+  const marker = terminal
+    .locator(".terminal-row", { hasText: "MOUSE_OFF_READY" })
+    .locator("span", { hasText: "MOUSE_OFF_READY" })
+    .first();
+  const bounds = await marker.boundingBox();
+  expect(bounds).not.toBeNull();
+  if (bounds === null) return;
+  await page.evaluate(() => window.getSelection()?.removeAllRanges());
+  const y = bounds.y + bounds.height / 2;
+  await page.mouse.move(bounds.x + 0.5, y);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + bounds.width - 0.5, y, { steps: 8 });
+  await page.mouse.up();
+  await expect
+    .poll(() => page.evaluate(() => window.getSelection()?.toString() ?? ""))
+    .toContain("MOUSE_OFF");
+
+  await clearDebugFrames(page);
+  await terminal.hover();
+  await page.mouse.wheel(0, -180);
+  await expect
+    .poll(async () =>
+      Number(await terminal.getAttribute("data-scrollback-offset")),
+    )
+    .toBeGreaterThan(0);
+  await expect
+    .poll(async () =>
+      (await debugFrames(page)).some(
+        (frame) =>
+          frame.scrollbackOffset > 0 &&
+          frame.rows.some((row) => isFractional(row.y)),
+      ),
+    )
+    .toBe(true);
+  expect(await inputReports(page, terminal, "mouse-disabled", input)).toEqual(
+    [],
+  );
+  await expect(terminal).toHaveAttribute("data-scrollback-offset", "0");
+});
+
+test("reports focus transitions only while DECSET 1004 is enabled", async ({
+  page,
+}) => {
+  const { input, terminal } = await openTerminal(page, "/?debug=1");
+  await sendCommand(page, input, "focus-on");
+  await expect(terminal).toContainText("FOCUS_ON_READY");
+  await page.evaluate(() => {
+    const sink = document.createElement("button");
+    sink.dataset.testid = "focus-sink";
+    sink.textContent = "Focus sink";
+    document.body.append(sink);
+  });
+  const sink = page.getByTestId("focus-sink");
+
+  await sink.focus();
+  await input.focus();
+  expect(await inputReports(page, terminal, "focus-enabled")).toEqual([
+    asciiHex("\u001b[O"),
+    asciiHex("\u001b[I"),
+  ]);
+
+  await sendDebugInput(page, "focus-off\r");
+  await expect(terminal).toContainText("FOCUS_OFF_READY");
+  await sink.focus();
+  await input.focus();
+  expect(await inputReports(page, terminal, "focus-disabled")).toEqual([]);
+});
+
+test("targets the canonical row identity while smooth rows are moving", async ({
+  page,
+}) => {
+  const { input, terminal } = await openTerminal(page, "/?debug=1");
+  await sendCommand(page, input, "mouse-animation");
+  await expect(terminal).toContainText("MOUSE_ANIMATION_READY");
+  await expect(page).toHaveTitle(/MOUSE_ANIMATION_MOVING/);
+
+  let clicked:
+    | { canonicalRow: number; column: number; geometricRow: number }
+    | undefined;
+  await expect
+    .poll(async () => {
+      clicked = await page.evaluate(() => {
+        const terminal = document.querySelector<HTMLElement>(".terminal");
+        const rows = document.querySelector<HTMLElement>(".terminal-rows");
+        if (!terminal || !rows) return undefined;
+        const grid = rows.getBoundingClientRect();
+        const style = getComputedStyle(rows);
+        const columns = Number(style.getPropertyValue("--terminal-cols"));
+        const rowCount = Number(style.getPropertyValue("--terminal-rows"));
+        const column = 9;
+        const x = grid.left + ((column - 0.5) * grid.width) / columns;
+
+        for (const element of rows.querySelectorAll<HTMLElement>(
+          ".terminal-row[data-row]",
+        )) {
+          if (element.style.willChange !== "transform") continue;
+          const canonicalRow = Number(element.dataset.row) + 1;
+          if (canonicalRow <= 2 || canonicalRow >= rowCount - 1) continue;
+          const bounds = element.getBoundingClientRect();
+          const y = bounds.top + bounds.height / 2;
+          if (y < grid.top || y >= grid.bottom) continue;
+          const geometricRow =
+            Math.floor(((y - grid.top) * rowCount) / grid.height) + 1;
+          if (geometricRow === canonicalRow) continue;
+          if (
+            document.elementFromPoint(x, y)?.closest(".terminal-row") !==
+            element
+          ) {
+            continue;
+          }
+
+          terminal.dispatchEvent(
+            new PointerEvent("pointerdown", {
+              bubbles: true,
+              button: 0,
+              buttons: 1,
+              cancelable: true,
+              clientX: x,
+              clientY: y,
+              pointerId: 91,
+              pointerType: "mouse",
+            }),
+          );
+          terminal.dispatchEvent(
+            new PointerEvent("pointerup", {
+              bubbles: true,
+              button: 0,
+              buttons: 0,
+              cancelable: true,
+              clientX: x,
+              clientY: y,
+              pointerId: 91,
+              pointerType: "mouse",
+            }),
+          );
+          return { canonicalRow, column, geometricRow };
+        }
+        return undefined;
+      });
+      return clicked !== undefined;
+    })
+    .toBe(true);
+
+  expect(clicked?.canonicalRow).not.toBe(clicked?.geometricRow);
+  expect(await inputReports(page, terminal, "animated-hit")).toEqual([
+    asciiHex(`\u001b[<0;${clicked?.column};${clicked?.canonicalRow}M`),
+    asciiHex(`\u001b[<0;${clicked?.column};${clicked?.canonicalRow}m`),
+  ]);
 });
 
 test("reports the terminal process exit state", async ({ page }) => {
