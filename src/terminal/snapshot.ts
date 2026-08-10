@@ -3,6 +3,7 @@ import type { CellData, CursorState, TerminalCore } from "@wterm/core";
 export interface TerminalRowSnapshot {
   index: number;
   cells: CellData[];
+  fingerprint: string;
   text: string;
 }
 
@@ -12,8 +13,17 @@ export interface TerminalSnapshot {
   cursor: CursorState;
   usingAltScreen: boolean;
   scrollbackCount: number;
+  scrollbackOffset: number;
   viewport: TerminalRowSnapshot[];
 }
+
+const BLANK_CELL: Readonly<CellData> = Object.freeze({
+  bg: 256,
+  char: 0,
+  fg: 256,
+  flags: 0,
+  width: 1,
+});
 
 export function cellToText(cell: CellData): string {
   if (cell.width === 0) return "";
@@ -27,37 +37,96 @@ export function cellToText(cell: CellData): string {
   }
 }
 
-export function snapshotTerminal(core: TerminalCore): TerminalSnapshot {
+/** Include every visual cell field so styled rows cannot be mistaken as equal. */
+export function fingerprintCells(cells: readonly CellData[]): string {
+  return cells
+    .map((cell) =>
+      [
+        cell.char,
+        cell.fg,
+        cell.bg,
+        cell.flags,
+        cell.width ?? 1,
+        cell.fgRgb ?? "",
+        cell.bgRgb ?? "",
+      ].join(":"),
+    )
+    .join("|");
+}
+
+export function snapshotTerminal(
+  core: TerminalCore,
+  requestedScrollbackOffset = 0,
+): TerminalSnapshot {
   const rows = core.getRows();
   const cols = core.getCols();
+  const usingAltScreen = core.usingAltScreen();
+  const scrollbackCount = core.getScrollbackCount();
+  const scrollbackOffset = usingAltScreen
+    ? 0
+    : clampScrollbackOffset(requestedScrollbackOffset, scrollbackCount);
   const viewport: TerminalRowSnapshot[] = [];
 
-  for (let row = 0; row < rows; row += 1) {
+  for (let displayRow = 0; displayRow < rows; displayRow += 1) {
+    const logicalRow = scrollbackCount - scrollbackOffset + displayRow;
+    const historyOffset =
+      logicalRow < scrollbackCount
+        ? scrollbackCount - logicalRow - 1
+        : undefined;
+    const historyLineLength =
+      historyOffset === undefined
+        ? undefined
+        : core.getScrollbackLineLen(historyOffset);
     const cells: CellData[] = [];
     let text = "";
     for (let col = 0; col < cols; col += 1) {
-      const source = core.getCell(row, col);
-      const cell: CellData = {
-        char: source.char,
-        fg: source.fg,
-        bg: source.bg,
-        flags: source.flags,
-        ...(source.width === undefined ? {} : { width: source.width }),
-        ...(source.fgRgb === undefined ? {} : { fgRgb: source.fgRgb }),
-        ...(source.bgRgb === undefined ? {} : { bgRgb: source.bgRgb }),
-      };
+      const source =
+        historyOffset !== undefined
+          ? col < (historyLineLength ?? 0)
+            ? core.getScrollbackCell(historyOffset, col)
+            : BLANK_CELL
+          : core.getCell(logicalRow - scrollbackCount, col);
+      const cell = cloneCell(source);
       cells.push(cell);
       text += cellToText(cell);
     }
-    viewport.push({ index: row, cells, text });
+    viewport.push({
+      cells,
+      fingerprint: fingerprintCells(cells),
+      index: displayRow,
+      text,
+    });
   }
+
+  const cursor = core.getCursor();
 
   return {
     cols,
     rows,
-    cursor: { ...core.getCursor() },
-    usingAltScreen: core.usingAltScreen(),
-    scrollbackCount: core.getScrollbackCount(),
+    cursor: {
+      ...cursor,
+      visible: cursor.visible && scrollbackOffset === 0,
+    },
+    usingAltScreen,
+    scrollbackCount,
+    scrollbackOffset,
     viewport,
+  };
+}
+
+function clampScrollbackOffset(requested: number, available: number): number {
+  if (!Number.isFinite(requested)) return 0;
+  return Math.max(0, Math.min(available, Math.trunc(requested)));
+}
+
+function cloneCell(source: CellData): CellData {
+  return {
+    bg: source.bg,
+    char: source.char,
+    fg: source.fg,
+    flags: source.flags,
+    ...(source.width === undefined ? {} : { width: source.width }),
+    ...(source.fgRgb === undefined ? {} : { fgRgb: source.fgRgb }),
+    ...(source.bgRgb === undefined ? {} : { bgRgb: source.bgRgb }),
   };
 }
