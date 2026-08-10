@@ -1,16 +1,76 @@
 import type { CellData } from "@wterm/core";
+import { clipRowToRegion } from "../animation/index.js";
 import {
   appearanceKey,
   resolveCellAppearance,
   type CellAppearance,
 } from "./colors.js";
+import { SnapshotMailbox } from "./snapshot-mailbox.js";
 import { cellToText, type TerminalSnapshot } from "./snapshot.js";
+import {
+  advanceVisualRows,
+  createVisualRows,
+  reconcileVisualRows,
+  visualRowsMoving,
+  type VisualRow,
+  type VisualRowShift,
+  type VisualRowsState,
+} from "./visual-rows.js";
 
 interface CellRun {
   text: string;
   appearance: CellAppearance;
   cursor: boolean;
 }
+
+export interface TerminalFrameRowSample {
+  id: string;
+  phase: VisualRow["motion"]["phase"];
+  region: { start: number; end: number };
+  row: number | null;
+  targetY: number;
+  text: string;
+  velocity: number;
+  y: number;
+}
+
+export interface TerminalFrameSample {
+  rows: TerminalFrameRowSample[];
+  scrollbackCount: number;
+  scrollbackOffset: number;
+  timestamp: number;
+  usingAltScreen: boolean;
+}
+
+export interface BrowserTtyDebug {
+  clear(): void;
+  /** Samples are capped so leaving debug mode open cannot grow memory forever. */
+  frames: TerminalFrameSample[];
+  /** Test-only transport hook, available only when `?debug=1` is explicit. */
+  sendRawInput(data: string): void;
+}
+
+export interface TerminalSnapshotDescriptor {
+  readonly cols: number;
+  readonly rows: number;
+  readonly usingAltScreen: boolean;
+}
+
+interface LazyTerminalPresentation {
+  readonly descriptor: TerminalSnapshotDescriptor;
+  readonly provideSnapshot: () => TerminalSnapshot;
+  readonly reset: boolean;
+  readonly shift: VisualRowShift | null;
+}
+
+declare global {
+  interface Window {
+    __browserTtyDebug?: BrowserTtyDebug;
+  }
+}
+
+const DEBUG_FRAME_LIMIT = 360;
+const DEBUG_ROW_SAMPLE_LIMIT = 4_096;
 
 function styleRun(element: HTMLElement, appearance: CellAppearance): void {
   if (appearance.color !== undefined) element.style.color = appearance.color;
@@ -23,7 +83,9 @@ function styleRun(element: HTMLElement, appearance: CellAppearance): void {
   if (appearance.fontStyle !== undefined) {
     element.style.fontStyle = appearance.fontStyle;
   }
-  if (appearance.opacity !== undefined) element.style.opacity = appearance.opacity;
+  if (appearance.opacity !== undefined) {
+    element.style.opacity = appearance.opacity;
+  }
   if (appearance.textDecoration !== undefined) {
     element.style.textDecoration = appearance.textDecoration;
   }
@@ -60,53 +122,513 @@ function makeRuns(
 }
 
 export class TerminalRenderer {
+  private readonly debug: BrowserTtyDebug | undefined;
+  private readonly elements = new Map<string, HTMLElement>();
+  private readonly motionKeys = new Map<string, string>();
+  private readonly renderKeys = new Map<string, string>();
+  private readonly reducedMotionQuery: MediaQueryList | undefined;
+  private destroyed = false;
   private frame: number | undefined;
-  private pending: TerminalSnapshot | undefined;
+  private lastTimestamp: number | undefined;
+  private lazyPending: LazyTerminalPresentation | undefined;
+  private needsFullPosition = false;
+  private readonly pending = new SnapshotMailbox();
+  private rowHeight = 20;
+  private snapshot: TerminalSnapshot | undefined;
+  private visualRows: VisualRowsState | undefined;
 
-  public constructor(private readonly rowsElement: HTMLElement) {}
+  public constructor(
+    private readonly rowsElement: HTMLElement,
+    debugSendRawInput?: (data: string) => void,
+  ) {
+    this.reducedMotionQuery =
+      typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-reduced-motion: reduce)")
+        : undefined;
+    this.reducedMotionQuery?.addEventListener(
+      "change",
+      this.onReducedMotionChange,
+    );
 
-  public schedule(snapshot: TerminalSnapshot): void {
-    this.pending = snapshot;
-    if (this.frame !== undefined) return;
-    this.frame = requestAnimationFrame(() => {
-      this.frame = undefined;
-      const pending = this.pending;
-      this.pending = undefined;
-      if (pending !== undefined) this.render(pending);
-    });
+    if (new URLSearchParams(window.location.search).get("debug") === "1") {
+      const frames: TerminalFrameSample[] = [];
+      this.debug = {
+        clear: () => {
+          frames.length = 0;
+        },
+        frames,
+        sendRawInput: (data) => {
+          if (debugSendRawInput === undefined) {
+            throw new Error("Raw debug input is unavailable");
+          }
+          debugSendRawInput(data);
+        },
+      };
+      window.__browserTtyDebug = this.debug;
+    } else {
+      delete window.__browserTtyDebug;
+    }
   }
 
-  public render(snapshot: TerminalSnapshot): void {
-    const fragment = document.createDocumentFragment();
+  public getRowHeight(): number {
+    return this.rowHeight;
+  }
+
+  /** Remeasure responsive font metrics and repaint without changing grid state. */
+  public remeasure(): boolean {
+    if (this.destroyed) return false;
+    const nextRowHeight = measureRowHeight(this.rowsElement);
+    if (Math.abs(nextRowHeight - this.rowHeight) < 0.001) return false;
+
+    this.rowHeight = nextRowHeight;
+    this.paint(performance.now(), true);
+    return true;
+  }
+
+  public schedule(
+    snapshot: TerminalSnapshot,
+    shift: VisualRowShift | null = null,
+    forceReset = false,
+  ): void {
+    if (this.destroyed) return;
+    this.pending.replace(snapshot, shift, forceReset);
+    this.ensureFrame();
+  }
+
+  /**
+   * Coalesce terminal updates without materializing the full cell grid until
+   * the animation frame that will actually consume it.
+   */
+  public scheduleLatest(
+    descriptor: TerminalSnapshotDescriptor,
+    provideSnapshot: () => TerminalSnapshot,
+    shift: VisualRowShift | null = null,
+    forceReset = false,
+  ): void {
+    if (this.destroyed) return;
+    const incoming: LazyTerminalPresentation = {
+      descriptor,
+      provideSnapshot,
+      reset: forceReset,
+      shift,
+    };
+    this.lazyPending =
+      this.lazyPending === undefined
+        ? incoming
+        : coalesceLazyPresentations(this.lazyPending, incoming);
+    this.ensureFrame();
+  }
+
+  public render(
+    snapshot: TerminalSnapshot,
+    shift: VisualRowShift | null = null,
+    forceReset = false,
+  ): void {
+    if (this.destroyed) return;
+    this.pending.replace(snapshot, shift, forceReset);
+    this.flushSnapshots();
+    this.paint(performance.now());
+    if (this.isMoving()) this.ensureFrame();
+  }
+
+  public destroy(): void {
+    this.destroyed = true;
+    if (this.frame !== undefined) cancelAnimationFrame(this.frame);
+    this.frame = undefined;
+    this.lastTimestamp = undefined;
+    this.pending.clear();
+    this.lazyPending = undefined;
+    this.reducedMotionQuery?.removeEventListener(
+      "change",
+      this.onReducedMotionChange,
+    );
+    if (window.__browserTtyDebug === this.debug) {
+      delete window.__browserTtyDebug;
+    }
+  }
+
+  private readonly onReducedMotionChange = (): void => {
+    if (this.visualRows !== undefined && this.prefersReducedMotion()) {
+      this.visualRows = advanceVisualRows(this.visualRows, 0, {
+        reducedMotion: true,
+      });
+      this.paint(performance.now());
+    }
+    if (this.isMoving()) this.ensureFrame();
+  };
+
+  private ensureFrame(): void {
+    if (this.frame !== undefined || this.destroyed) return;
+    this.frame = requestAnimationFrame(this.onFrame);
+  }
+
+  private readonly onFrame = (timestamp: number): void => {
+    this.frame = undefined;
+    if (this.destroyed) return;
+
+    const deltaSeconds =
+      this.lastTimestamp === undefined
+        ? 0
+        : Math.max(0, (timestamp - this.lastTimestamp) / 1_000);
+    this.lastTimestamp = timestamp;
+
+    if (this.visualRows !== undefined && deltaSeconds > 0) {
+      this.visualRows = advanceVisualRows(this.visualRows, deltaSeconds, {
+        reducedMotion: this.prefersReducedMotion(),
+      });
+    }
+    this.flushSnapshots();
+    this.paint(timestamp);
+
+    if (
+      this.pending.size > 0 ||
+      this.lazyPending !== undefined ||
+      this.isMoving()
+    ) {
+      this.ensureFrame();
+    } else {
+      this.lastTimestamp = undefined;
+    }
+  };
+
+  private flushSnapshots(): void {
+    const lazy = this.lazyPending;
+    if (lazy !== undefined) {
+      this.lazyPending = undefined;
+      this.pending.replace(
+        lazy.provideSnapshot(),
+        lazy.shift,
+        lazy.reset,
+      );
+    }
+    const pending = this.pending.take();
+    if (pending !== undefined) {
+      this.applySnapshot(pending.snapshot, pending.shift, pending.reset);
+    }
+  }
+
+  private applySnapshot(
+    next: TerminalSnapshot,
+    shift: VisualRowShift | null,
+    forceReset: boolean,
+  ): void {
+    const previous = this.snapshot;
+    const currentRows = this.visualRows;
+    const mustReset =
+      forceReset ||
+      previous === undefined ||
+      currentRows === undefined ||
+      previous.cols !== next.cols ||
+      previous.rows !== next.rows ||
+      previous.usingAltScreen !== next.usingAltScreen;
+
+    this.visualRows = mustReset
+      ? createVisualRows(next.viewport, currentRows?.nextId)
+      : reconcileVisualRows(
+          currentRows,
+          next.viewport,
+          shift,
+        );
+    this.snapshot = next;
+    this.rowHeight = measureRowHeight(this.rowsElement);
+
+    if (this.prefersReducedMotion()) {
+      this.visualRows = advanceVisualRows(this.visualRows, 0, {
+        reducedMotion: true,
+      });
+    }
+    this.reconcileElements();
+  }
+
+  /**
+   * Reconcile canonical DOM only when a new terminal snapshot arrives. Moving
+   * an existing absolute-positioned row does not require detaching it, so rAF
+   * animation frames can be limited to compositor style updates.
+   */
+  private reconcileElements(): void {
+    const state = this.visualRows;
+    const snapshot = this.snapshot;
+    if (state === undefined || snapshot === undefined) return;
+
     this.rowsElement.style.setProperty("--terminal-cols", String(snapshot.cols));
     this.rowsElement.style.setProperty("--terminal-rows", String(snapshot.rows));
+    this.rowsElement.style.height = `${snapshot.rows * this.rowHeight}px`;
+    this.rowsElement.style.width = `${snapshot.cols}ch`;
 
-    for (const row of snapshot.viewport) {
-      const rowElement = document.createElement("div");
-      rowElement.className = "terminal-row";
-      rowElement.dataset.row = String(row.index);
-      rowElement.setAttribute("role", "presentation");
+    this.pruneElements(state);
 
-      const cursorColumn =
-        snapshot.cursor.visible && snapshot.cursor.row === row.index
-          ? snapshot.cursor.col
-          : undefined;
-      for (const run of makeRuns(row.cells, cursorColumn)) {
+    // Keep active rows in canonical reading/selection order and hide retained
+    // outgoing rows at the end. Move only nodes that are actually out of
+    // order; the common upward-scroll path inserts one new edge row and moves
+    // one outgoing row instead of detaching the entire viewport.
+    const orderedRows = [...state.rows].sort((left, right) => {
+      if (left.slot === null) return right.slot === null ? 0 : 1;
+      if (right.slot === null) return -1;
+      return left.slot - right.slot;
+    });
+    let nextElement = this.rowsElement.firstElementChild;
+    for (const row of orderedRows) {
+      const element = this.elementFor(row);
+      this.updateRowContent(element, row, snapshot);
+      this.updateMotionMetadata(element, row);
+      if (element === nextElement) {
+        nextElement = nextElement.nextElementSibling;
+      } else {
+        this.rowsElement.insertBefore(element, nextElement);
+      }
+    }
+    this.needsFullPosition = true;
+  }
+
+  private paint(timestamp: number, forceAll = false): void {
+    const state = this.visualRows;
+    const snapshot = this.snapshot;
+    if (state === undefined || snapshot === undefined) return;
+
+    if (this.elements.size !== state.rows.length) this.pruneElements(state);
+    forceAll ||= this.needsFullPosition;
+    this.needsFullPosition = false;
+
+    for (const row of state.rows) {
+      const element = this.elements.get(row.id);
+      if (element === undefined) continue;
+      this.updateMotionMetadata(element, row);
+      const moving =
+        row.motion.y !== row.motion.targetY || row.motion.velocity !== 0;
+      if (
+        forceAll ||
+        moving ||
+        this.motionKeys.get(row.id) !== motionKey(row, this.rowHeight)
+      ) {
+        this.positionRow(element, row);
+      }
+    }
+    this.recordFrame(timestamp, state, snapshot);
+  }
+
+  private pruneElements(state: VisualRowsState): void {
+    const currentIds = new Set(state.rows.map((row) => row.id));
+    for (const [id, element] of this.elements) {
+      if (currentIds.has(id)) continue;
+      element.remove();
+      this.elements.delete(id);
+      this.motionKeys.delete(id);
+      this.renderKeys.delete(id);
+    }
+  }
+
+  private elementFor(row: VisualRow): HTMLElement {
+    const existing = this.elements.get(row.id);
+    if (existing !== undefined) return existing;
+
+    const element = document.createElement("div");
+    element.className = "terminal-row";
+    element.dataset.visualRow = row.id;
+    element.setAttribute("role", "presentation");
+    element.style.position = "absolute";
+    element.style.top = "0";
+    element.style.right = "0";
+    element.style.left = "0";
+    this.elements.set(row.id, element);
+    return element;
+  }
+
+  private updateRowContent(
+    element: HTMLElement,
+    row: VisualRow,
+    snapshot: TerminalSnapshot,
+  ): void {
+    const cursorColumn =
+      row.slot !== null &&
+      snapshot.cursor.visible &&
+      snapshot.cursor.row === row.slot
+        ? snapshot.cursor.col
+        : undefined;
+    const renderKey = `${row.row.fingerprint}\u0000${cursorColumn ?? -1}`;
+
+    if (this.renderKeys.get(row.id) !== renderKey) {
+      const content = document.createDocumentFragment();
+      for (const run of makeRuns(row.row.cells, cursorColumn)) {
         const span = document.createElement("span");
         if (run.cursor) span.classList.add("terminal-cursor");
         styleRun(span, run.appearance);
         span.textContent = run.text;
-        rowElement.append(span);
+        content.append(span);
       }
-      fragment.append(rowElement);
+      element.replaceChildren(content);
+      this.renderKeys.set(row.id, renderKey);
     }
 
-    this.rowsElement.replaceChildren(fragment);
+    if (row.slot === null) {
+      delete element.dataset.row;
+      element.setAttribute("aria-hidden", "true");
+    } else {
+      element.dataset.row = String(row.slot);
+      element.removeAttribute("aria-hidden");
+    }
   }
 
-  public destroy(): void {
-    if (this.frame !== undefined) cancelAnimationFrame(this.frame);
-    this.frame = undefined;
-    this.pending = undefined;
+  private updateMotionMetadata(element: HTMLElement, row: VisualRow): void {
+    setDatasetValue(element, "phase", row.motion.phase);
+    setDatasetValue(element, "regionEnd", String(row.motion.region.end));
+    setDatasetValue(element, "regionStart", String(row.motion.region.start));
   }
+
+  private positionRow(element: HTMLElement, row: VisualRow): void {
+    const pixelY = row.motion.y * this.rowHeight;
+    const clip = clipRowToRegion(
+      row.motion.y,
+      row.motion.region,
+      this.rowHeight,
+    );
+
+    setStyle(element, "height", `${this.rowHeight}px`);
+    setStyle(element, "minHeight", `${this.rowHeight}px`);
+    setStyle(
+      element,
+      "transform",
+      `translate3d(0, ${pixelY.toFixed(4)}px, 0)`,
+    );
+    setStyle(
+      element,
+      "clipPath",
+      clip.insetTop <= 0 && clip.insetBottom <= 0
+        ? "none"
+        : `inset(${clip.insetTop.toFixed(4)}px 0 ${clip.insetBottom.toFixed(4)}px 0)`,
+    );
+    setStyle(element, "visibility", clip.visible ? "" : "hidden");
+    setStyle(
+      element,
+      "willChange",
+      row.motion.y === row.motion.targetY && row.motion.velocity === 0
+        ? "auto"
+        : "transform",
+    );
+    this.motionKeys.set(row.id, motionKey(row, this.rowHeight));
+  }
+
+  private recordFrame(
+    timestamp: number,
+    state: VisualRowsState,
+    snapshot: TerminalSnapshot,
+  ): void {
+    if (this.debug === undefined) return;
+
+    this.debug.frames.push({
+      rows: state.rows.map((row) => ({
+        id: row.id,
+        phase: row.motion.phase,
+        region: { ...row.motion.region },
+        row: row.slot,
+        targetY: row.motion.targetY,
+        text: row.row.text,
+        velocity: row.motion.velocity,
+        y: row.motion.y,
+      })),
+      scrollbackCount: snapshot.scrollbackCount,
+      scrollbackOffset: snapshot.scrollbackOffset,
+      timestamp,
+      usingAltScreen: snapshot.usingAltScreen,
+    });
+    const frameLimit = Math.max(
+      2,
+      Math.min(
+        DEBUG_FRAME_LIMIT,
+        Math.floor(DEBUG_ROW_SAMPLE_LIMIT / Math.max(1, state.rows.length)),
+      ),
+    );
+    if (this.debug.frames.length > frameLimit) {
+      this.debug.frames.splice(
+        0,
+        this.debug.frames.length - frameLimit,
+      );
+    }
+  }
+
+  private isMoving(): boolean {
+    return (
+      this.visualRows !== undefined &&
+      visualRowsMoving(this.visualRows, {
+        reducedMotion: this.prefersReducedMotion(),
+      })
+    );
+  }
+
+  private prefersReducedMotion(): boolean {
+    return this.reducedMotionQuery?.matches ?? false;
+  }
+}
+
+function coalesceLazyPresentations(
+  previous: LazyTerminalPresentation,
+  next: LazyTerminalPresentation,
+): LazyTerminalPresentation {
+  if (
+    previous.reset ||
+    next.reset ||
+    previous.descriptor.cols !== next.descriptor.cols ||
+    previous.descriptor.rows !== next.descriptor.rows ||
+    previous.descriptor.usingAltScreen !== next.descriptor.usingAltScreen
+  ) {
+    return { ...next, reset: true, shift: null };
+  }
+  if (next.shift === null) return { ...next, shift: previous.shift };
+  if (previous.shift === null) return next;
+  if (
+    previous.shift.region.start !== next.shift.region.start ||
+    previous.shift.region.end !== next.shift.region.end
+  ) {
+    return { ...next, reset: true, shift: null };
+  }
+
+  const deltaRows = previous.shift.deltaRows + next.shift.deltaRows;
+  const regionSize = next.shift.region.end - next.shift.region.start;
+  if (deltaRows === 0) return { ...next, shift: null };
+  if (Math.abs(deltaRows) >= regionSize) {
+    return { ...next, reset: true, shift: null };
+  }
+  return {
+    ...next,
+    shift: { deltaRows, region: next.shift.region },
+  };
+}
+
+function motionKey(row: VisualRow, rowHeight: number): string {
+  return [
+    row.motion.y,
+    row.motion.targetY,
+    row.motion.velocity,
+    rowHeight,
+  ].join(":");
+}
+
+function setDatasetValue(
+  element: HTMLElement,
+  key: "phase" | "regionEnd" | "regionStart",
+  value: string,
+): void {
+  if (element.dataset[key] !== value) element.dataset[key] = value;
+}
+
+function setStyle(
+  element: HTMLElement,
+  property:
+    | "clipPath"
+    | "height"
+    | "minHeight"
+    | "transform"
+    | "visibility"
+    | "willChange",
+  value: string,
+): void {
+  if (element.style[property] !== value) element.style[property] = value;
+}
+
+function measureRowHeight(rowsElement: HTMLElement): number {
+  const style = getComputedStyle(rowsElement);
+  const lineHeight = Number.parseFloat(style.lineHeight);
+  if (Number.isFinite(lineHeight) && lineHeight > 0) return lineHeight;
+
+  const fontSize = Number.parseFloat(style.fontSize);
+  return Number.isFinite(fontSize) && fontSize > 0 ? fontSize * 1.4 : 20;
 }
