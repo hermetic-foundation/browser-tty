@@ -8,6 +8,12 @@ import {
 import { SnapshotMailbox } from "./snapshot-mailbox.js";
 import { cellToText, type TerminalSnapshot } from "./snapshot.js";
 import {
+  pointInsideTerminalBounds,
+  terminalCellForVisualRow,
+  terminalColumnAtPoint,
+} from "./hit-test.js";
+import type { TerminalCell } from "./mouse-protocol.js";
+import {
   advanceVisualRows,
   createVisualRows,
   reconcileVisualRows,
@@ -172,6 +178,44 @@ export class TerminalRenderer {
 
   public getRowHeight(): number {
     return this.rowHeight;
+  }
+
+  /** Map a painted, possibly moving visual row to its canonical terminal cell. */
+  public hitTestCell(clientX: number, clientY: number): TerminalCell | undefined {
+    if (this.destroyed) return undefined;
+    this.flushSnapshots();
+    if (this.needsFullPosition) this.paint(performance.now());
+
+    const snapshot = this.snapshot;
+    const visualRows = this.visualRows;
+    if (
+      snapshot === undefined ||
+      visualRows === undefined ||
+      snapshot.scrollbackOffset !== 0
+    ) {
+      return undefined;
+    }
+
+    const bounds = this.rowsElement.getBoundingClientRect();
+    if (!pointInsideTerminalBounds(clientX, clientY, bounds)) return undefined;
+    const column = terminalColumnAtPoint(clientX, bounds, snapshot.cols);
+    if (column === undefined) return undefined;
+
+    const target = this.rowsElement.ownerDocument.elementFromPoint(
+      clientX,
+      clientY,
+    );
+    const rowElement = target?.closest<HTMLElement>(".terminal-row");
+    if (rowElement?.parentElement !== this.rowsElement) return undefined;
+
+    const visualRowId = rowElement.dataset.visualRow;
+    if (
+      visualRowId === undefined ||
+      this.elements.get(visualRowId) !== rowElement
+    ) {
+      return undefined;
+    }
+    return terminalCellForVisualRow(visualRows, visualRowId, column);
   }
 
   /** Remeasure responsive font metrics and repaint without changing grid state. */
