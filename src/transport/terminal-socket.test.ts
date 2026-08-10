@@ -144,6 +144,34 @@ function socketFixture() {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("terminal input queue", () => {
+  it("reports a clean close initiated by the remote peer", () => {
+    const { client, callbacks } = socketFixture();
+    client.resize(80, 24);
+    client.connect();
+    const socket = sockets[0];
+    socket?.open();
+
+    socket?.close(1000, "Backend complete");
+
+    expect(callbacks.onState).toHaveBeenLastCalledWith(
+      "disconnected",
+      "Backend complete",
+    );
+  });
+
+  it("suppresses the close event caused by explicit client teardown", () => {
+    const { client, callbacks } = socketFixture();
+    client.resize(80, 24);
+    client.connect();
+    const socket = sockets[0];
+    socket?.open();
+    vi.mocked(callbacks.onState).mockClear();
+
+    client.close();
+
+    expect(callbacks.onState).not.toHaveBeenCalled();
+  });
+
   it("opens with measured geometry and flushes connecting data in order", () => {
     const { client } = socketFixture();
     client.resize(80, 24);

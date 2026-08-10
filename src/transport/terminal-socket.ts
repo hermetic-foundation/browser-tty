@@ -143,6 +143,7 @@ export class TerminalSocket {
   private readonly pendingInput: Uint8Array<ArrayBuffer>[] = [];
   private pendingInputBytes = 0;
   private acceptsPendingInput = false;
+  private receivedExitControl = false;
 
   public constructor(private readonly callbacks: TerminalSocketCallbacks) {}
 
@@ -190,6 +191,7 @@ export class TerminalSocket {
     socket.binaryType = "arraybuffer";
     this.socket = socket;
     this.acceptsPendingInput = true;
+    this.receivedExitControl = false;
 
     socket.addEventListener("open", () => {
       if (this.socket !== socket) return;
@@ -218,7 +220,7 @@ export class TerminalSocket {
       this.socket = undefined;
       this.acceptsPendingInput = false;
       this.clearPendingInput();
-      if (event.code !== 1000) {
+      if (!this.receivedExitControl) {
         this.callbacks.onState(
           "disconnected",
           event.reason || `Connection closed (${event.code})`,
@@ -295,7 +297,10 @@ export class TerminalSocket {
   private handleTextMessage(message: string): void {
     try {
       const control: unknown = JSON.parse(message);
-      if (isServerControl(control)) this.callbacks.onControl(control);
+      if (isServerControl(control)) {
+        if (control.type === "exit") this.receivedExitControl = true;
+        this.callbacks.onControl(control);
+      }
     } catch {
       this.callbacks.onState("error", "Received an invalid server message");
     }
