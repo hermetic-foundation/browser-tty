@@ -116,9 +116,20 @@ same listener through a different hostname requires an explicit
 
 ## Architecture
 
-- `@wterm/core` is the canonical WASM VT grid, cursor, modes, and scrollback.
+- `@wterm/core` is the canonical WASM VT grid, cursor, and modes. The flake
+  reproducibly builds its pinned Zig source with a 256-row native scrollback
+  ring, which is the recent in-memory tier.
 - `BrowserTerminal` connects input, resize observation, primary-screen
   scrollback, and the WebSocket transport.
+- Rows evicted from the native ring are encoded with their complete cell style
+  data and transferred to a dedicated IndexedDB worker in 64-row pages. A
+  bounded decoded-page LRU makes older pages available to the same smooth
+  viewport animation without retaining the full transcript in JavaScript or
+  WASM memory. Pending I/O, decoded pages, disk-maintenance work, and disk usage
+  (64 MiB per live session) are capped; storage failure falls back to a bounded
+  recent suffix without painting unavailable rows. The on-heap page index is
+  independently capped at 8,192 entries so highly compressible blank history
+  cannot trade a small disk footprint for unbounded metadata.
 - An ordered VT event layer isolates line motion, autowrap, and explicit scroll
   commands across transport chunks. Emulator dirty rows provide exact full or
   partial regions, so repeated content can move while look-alike redraws remain
@@ -135,17 +146,22 @@ same listener through a different hostname requires an explicit
 - The Node server serves the application, validates `/terminal` WebSocket
   upgrades, and connects each accepted socket to one `node-pty` process. Binary
   frames carry PTY bytes; text frames carry bounded control messages.
-- Disconnect and shutdown paths terminate their PTYs, and buffered output,
-  incoming message size, dimensions, and concurrent sessions are bounded.
+- Disconnect and shutdown paths terminate their PTYs and remove their
+  ephemeral scrollback stores. Each live store holds a Web Lock, allowing a
+  later terminal to distinguish active tabs from abandoned crash/reload data
+  and sweep only the latter. Buffered output, incoming message size,
+  dimensions, resident history, stored history, and concurrent sessions are
+  bounded.
 
 Appending `?debug=1` exposes a capped `window.__browserTtyDebug.frames` trace
-for animation E2E diagnostics; it is absent during normal use.
+and read-only scrollback statistics for E2E diagnostics; it is absent during
+normal use.
 
 ## Intentional limits
 
 - One terminal per page, with no tabs, splits, multiplexer, or saved sessions.
 - Sessions are ephemeral. Reloading or disconnecting terminates the PTY; there
-  is no reconnection or process persistence.
+  is no reconnection, transcript persistence, or process persistence.
 - This is a local process bridge, not an SSH client, shell sandbox, TLS
   terminator, or multi-user authorization service.
 - The current core advertises `xterm-256color` and limits the grid to 256

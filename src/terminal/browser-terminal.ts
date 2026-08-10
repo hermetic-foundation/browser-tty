@@ -1,6 +1,10 @@
 import { WasmBridge, type TerminalCore } from "@wterm/core";
 import { rowRegion } from "../animation/index.js";
 import { measureTerminal, type TerminalGeometry } from "./geometry.js";
+import {
+  cloneScrollbackRow,
+  HOT_SCROLLBACK_ROWS,
+} from "./history-row.js";
 import { TerminalInput } from "./input.js";
 import type { EncodedTerminalInput } from "./mouse-protocol.js";
 import {
@@ -16,7 +20,12 @@ import {
   clampScrollbackOffset,
   wheelDeltaInRows,
 } from "./scrollback.js";
-import { snapshotTerminal } from "./snapshot.js";
+import {
+  PagedScrollback,
+  type PagedScrollbackStats,
+  type ScrollbackStorageFailure,
+} from "./paged-scrollback.js";
+import { snapshotTerminal, type TerminalSnapshot } from "./snapshot.js";
 import { SynchronizedOutputGate } from "./synchronized-output-gate.js";
 import type { VisualRowShift } from "./visual-rows.js";
 import {
@@ -38,6 +47,28 @@ interface PendingTerminalRender {
   readonly reset: boolean;
   readonly scrollbackOffset: number;
   readonly shift: VisualRowShift | null;
+  readonly snapshot?: TerminalSnapshot;
+}
+
+interface PendingScrollbackPreparationRender {
+  readonly forceReset: boolean;
+  readonly shift: VisualRowShift | null;
+}
+
+export interface BrowserScrollbackStats extends PagedScrollbackStats {
+  readonly hotRows: number;
+  readonly hotRowLimit: number;
+  readonly peakResidentHistoryRows: number;
+  readonly residentHistoryRows: number;
+  readonly residentHistoryRowLimit: number;
+  readonly totalRows: number;
+}
+
+interface ScrollbackDebugApi {
+  awaitScrollbackIdle(): Promise<void>;
+  failNextScrollbackStorage(operation: ScrollbackStorageFailure): void;
+  scrollbackStats(): BrowserScrollbackStats;
+  scrollbackStoreIds(): Promise<string[]>;
 }
 
 function createTerminalElements(container: HTMLElement): TerminalElements {
@@ -92,8 +123,16 @@ export class BrowserTerminal {
   private input: TerminalInput | undefined;
   private resizeObserver: ResizeObserver | undefined;
   private geometry: TerminalGeometry | undefined;
+  private scrollback: PagedScrollback | undefined;
   private destroyed = false;
   private scrollbackOffset = 0;
+  private scheduledScrollbackOffset = 0;
+  private scrollbackChangeQueued = false;
+  private scrollbackPreparationAbort: AbortController | undefined;
+  private scrollbackPreparation: Promise<void> | undefined;
+  private pendingScrollbackPreparation:
+    | PendingScrollbackPreparationRender
+    | undefined;
   private wheelRemainder = 0;
 
   public constructor(container: HTMLElement) {
@@ -102,7 +141,10 @@ export class BrowserTerminal {
       onData: (data) => this.write(data),
       onControl: (control) => this.handleControl(control),
       onState: (state, detail) => {
-        if (state === "disconnected") this.finishOutput();
+        if (state === "disconnected") {
+          this.finishOutput();
+          void this.scrollback?.destroy();
+        }
         this.setConnectionState(state, detail);
       },
     });
@@ -114,31 +156,29 @@ export class BrowserTerminal {
   public async start(): Promise<void> {
     try {
       await document.fonts.ready;
-      const core = await WasmBridge.load();
+      const core = await WasmBridge.load("/wterm.wasm");
       if (this.destroyed) return;
 
       const geometry = measureTerminal(this.elements.screen);
       core.init(geometry.cols, geometry.rows);
       this.core = core;
       this.geometry = geometry;
+      this.scrollback = new PagedScrollback({
+        ...debugScrollbackOptions(),
+        onChange: () => this.scheduleScrollbackChange(),
+      });
       this.renderer = new TerminalRenderer(this.elements.rows, (data) => {
         this.socket.sendInput(data);
       });
+      this.installScrollbackDebug();
       this.output = new OrderedTerminalOutput(core);
       this.renderGate = new SynchronizedOutputGate({
         onRender: (presentation) => {
           this.pendingPresentation = undefined;
-          const currentCore = this.core;
-          if (currentCore === undefined) return;
-          this.renderer?.scheduleLatest(
-            presentation.descriptor,
-            () => snapshotTerminal(currentCore, presentation.scrollbackOffset),
-            presentation.shift,
-            presentation.reset,
-          );
+          this.present(presentation);
         },
       });
-      this.renderer.render(snapshotTerminal(core));
+      this.renderer.render(snapshotTerminal(core, 0, this.scrollback));
       core.clearDirty();
 
       this.input = new TerminalInput(
@@ -174,6 +214,10 @@ export class BrowserTerminal {
     this.renderGate = undefined;
     this.pendingPresentation = undefined;
     this.output = undefined;
+    this.scrollbackPreparationAbort?.abort();
+    this.scrollbackPreparationAbort = undefined;
+    this.pendingScrollbackPreparation = undefined;
+    void this.scrollback?.destroy();
     this.renderer?.destroy();
     this.renderer = undefined;
     this.elements.root.removeEventListener("wheel", this.onWheel);
@@ -195,10 +239,42 @@ export class BrowserTerminal {
       }
       this.geometry = next;
       this.input?.releaseActivePointer();
+      const previousRows = core.getRows();
+      const previousHistoryCount = core.getScrollbackCount();
+      const previousTotalHistoryCount = this.getScrollbackCount();
+      const previousCursor = core.getCursor();
+      const rowsAppendedByResize =
+        !core.usingAltScreen() && next.rows < previousRows
+          ? Math.max(0, previousCursor.row - next.rows + 1)
+          : 0;
+      const evictionCandidates = Array.from(
+        {
+          length: Math.min(rowsAppendedByResize, previousHistoryCount),
+        },
+        (_, index) =>
+          cloneScrollbackRow(core, previousHistoryCount - 1 - index),
+      );
       core.resize(next.cols, next.rows);
+      const historyCounterDelta = Math.max(
+        0,
+        core.getScrollbackCount() - previousHistoryCount,
+      );
+      const evictedRows = Math.max(
+        0,
+        rowsAppendedByResize - historyCounterDelta,
+      );
+      if (evictedRows > 0) {
+        this.scrollback?.append(evictionCandidates.slice(0, evictedRows));
+      }
+      if (this.scrollbackOffset > 0) {
+        this.scrollbackOffset +=
+          next.rows < previousRows
+            ? rowsAppendedByResize
+            : this.getScrollbackCount() - previousTotalHistoryCount;
+      }
       this.scrollbackOffset = clampScrollbackOffset(
         this.scrollbackOffset,
-        core.getScrollbackCount(),
+        this.getScrollbackCount(),
         core.usingAltScreen(),
       );
       this.wheelRemainder = 0;
@@ -216,6 +292,8 @@ export class BrowserTerminal {
     const wasUsingAltScreen = core.usingAltScreen();
     const batch = output.push(data, {
       afterCoreChunk: () => this.flushCoreResponse(),
+      onHistoryCleared: () => this.scrollback?.clear(),
+      onHistoryEvicted: (rows) => this.scrollback?.append(rows),
     });
     this.flushCoreResponse();
     this.applyOutputBatch(batch, wasUsingAltScreen);
@@ -229,6 +307,8 @@ export class BrowserTerminal {
     const wasUsingAltScreen = core.usingAltScreen();
     const batch = output.finish({
       afterCoreChunk: () => this.flushCoreResponse(),
+      onHistoryCleared: () => this.scrollback?.clear(),
+      onHistoryEvicted: (rows) => this.scrollback?.append(rows),
     });
     this.flushCoreResponse();
     this.applyOutputBatch(batch, wasUsingAltScreen);
@@ -243,7 +323,7 @@ export class BrowserTerminal {
     if (core === undefined || batch.unitsProcessed === 0) return;
 
     const usingAltScreen = core.usingAltScreen();
-    const scrollbackCount = core.getScrollbackCount();
+    const scrollbackCount = this.getScrollbackCount();
     let presentation = summarizeScrollEvents(
       batch.scrollEvents,
       batch.overflowed,
@@ -251,7 +331,14 @@ export class BrowserTerminal {
     if (batch.presentationInvalidated) {
       presentation = { forceReset: true, shift: null };
     }
-    if (batch.screenTransitioned || wasUsingAltScreen !== usingAltScreen) {
+    if (batch.historyCleared) {
+      this.scrollbackOffset = 0;
+      this.wheelRemainder = 0;
+      presentation = { forceReset: true, shift: null };
+    } else if (
+      batch.screenTransitioned ||
+      wasUsingAltScreen !== usingAltScreen
+    ) {
       this.scrollbackOffset = 0;
       this.wheelRemainder = 0;
       presentation = { forceReset: true, shift: null };
@@ -310,13 +397,86 @@ export class BrowserTerminal {
     if (core === undefined) return;
     this.scrollbackOffset = clampScrollbackOffset(
       this.scrollbackOffset,
-      core.getScrollbackCount(),
+      this.getScrollbackCount(),
       core.usingAltScreen(),
     );
     this.elements.root.dataset.scrollbackOffset = String(this.scrollbackOffset);
     this.elements.root.dataset.scrollbackCount = String(
-      core.getScrollbackCount(),
+      this.getScrollbackCount(),
     );
+    const range = this.coldRangeForViewport(this.scrollbackOffset);
+    const scrollback = this.scrollback;
+    if (
+      range !== undefined &&
+      scrollback !== undefined &&
+      !this.coldRangeIsResident(range.offset, range.count)
+    ) {
+      this.pendingScrollbackPreparation = {
+        forceReset:
+          forceReset ||
+          (this.pendingScrollbackPreparation?.forceReset ?? false),
+        shift: shift ?? this.pendingScrollbackPreparation?.shift ?? null,
+      };
+      if (this.scrollbackPreparation !== undefined) return;
+
+      const controller = new AbortController();
+      this.scrollbackPreparationAbort = controller;
+      let complete = false;
+      let preparation!: Promise<void>;
+      preparation = scrollback
+        .prepare(range.offset, range.count, controller.signal)
+        .then((prepared) => {
+          complete = prepared;
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (this.scrollbackPreparation !== preparation) return;
+          this.scrollbackPreparation = undefined;
+          this.scrollbackPreparationAbort = undefined;
+          const pending = this.pendingScrollbackPreparation;
+          this.pendingScrollbackPreparation = undefined;
+          if (this.destroyed) return;
+          if (controller.signal.aborted) {
+            if (pending !== undefined) {
+              this.render(pending.shift, pending.forceReset);
+            }
+            return;
+          }
+          if (!complete) return;
+          this.render(pending?.shift ?? null, pending?.forceReset ?? true);
+        });
+      this.scrollbackPreparation = preparation;
+      return;
+    }
+
+    this.scrollbackPreparationAbort?.abort();
+    this.scrollbackPreparationAbort = undefined;
+    this.pendingScrollbackPreparation = undefined;
+    this.queueRender(shift, forceReset);
+  }
+
+  private queueRender(
+    requestedShift: VisualRowShift | null,
+    requestedReset: boolean,
+  ): void {
+    const core = this.core;
+    if (core === undefined) return;
+    const offsetDelta =
+      this.scheduledScrollbackOffset - this.scrollbackOffset;
+    let shift = requestedShift;
+    let forceReset = requestedReset;
+    if (shift !== null && offsetDelta !== 0) {
+      if (Math.abs(offsetDelta) < core.getRows()) {
+        shift = {
+          deltaRows: offsetDelta,
+          region: rowRegion(0, core.getRows()),
+        };
+      } else {
+        shift = null;
+        forceReset = true;
+      }
+    }
+    this.scheduledScrollbackOffset = this.scrollbackOffset;
     const next: PendingTerminalRender = {
       descriptor: {
         cols: core.getCols(),
@@ -326,6 +486,15 @@ export class BrowserTerminal {
       reset: forceReset,
       scrollbackOffset: this.scrollbackOffset,
       shift,
+      ...(this.coldRangeForViewport(this.scrollbackOffset) === undefined
+        ? {}
+        : {
+            snapshot: snapshotTerminal(
+              core,
+              this.scrollbackOffset,
+              this.scrollback,
+            ),
+          }),
     };
     const presentation =
       this.pendingPresentation === undefined
@@ -335,12 +504,7 @@ export class BrowserTerminal {
     const gate = this.renderGate;
     if (gate === undefined) {
       this.pendingPresentation = undefined;
-      this.renderer?.scheduleLatest(
-        presentation.descriptor,
-        () => snapshotTerminal(core, presentation.scrollbackOffset),
-        presentation.shift,
-        presentation.reset,
-      );
+      this.present(presentation);
     } else {
       gate.submit({
         generation: core.synchronizedOutputGeneration?.() ?? 0,
@@ -349,6 +513,31 @@ export class BrowserTerminal {
       });
     }
     core.clearDirty();
+  }
+
+  private present(presentation: PendingTerminalRender): void {
+    const core = this.core;
+    const renderer = this.renderer;
+    if (core === undefined || renderer === undefined) return;
+    if (presentation.snapshot !== undefined) {
+      renderer.schedule(
+        presentation.snapshot,
+        presentation.shift,
+        presentation.reset,
+      );
+      return;
+    }
+    renderer.scheduleLatest(
+      presentation.descriptor,
+      () =>
+        snapshotTerminal(
+          core,
+          presentation.scrollbackOffset,
+          this.scrollback,
+        ),
+      presentation.shift,
+      presentation.reset,
+    );
   }
 
   private readonly onWheel = (event: WheelEvent): void => {
@@ -364,7 +553,7 @@ export class BrowserTerminal {
       core === undefined ||
       renderer === undefined ||
       core.usingAltScreen() ||
-      core.getScrollbackCount() === 0
+      this.getScrollbackCount() === 0
     ) {
       return;
     }
@@ -388,7 +577,7 @@ export class BrowserTerminal {
     this.wheelRemainder -= wholeRows;
     const nextOffset = clampScrollbackOffset(
       this.scrollbackOffset - wholeRows,
-      core.getScrollbackCount(),
+      this.getScrollbackCount(),
       false,
     );
     if (nextOffset === this.scrollbackOffset) {
@@ -418,6 +607,7 @@ export class BrowserTerminal {
         break;
       case "exit":
         this.finishOutput();
+        void this.scrollback?.destroy();
         this.setConnectionState(
           "exited",
           control.signal === undefined || control.signal === 0
@@ -445,6 +635,142 @@ export class BrowserTerminal {
       : label[state];
     this.elements.status.title = detail ?? label[state];
   }
+
+  private getScrollbackCount(): number {
+    return (
+      (this.core?.getScrollbackCount() ?? 0) +
+      (this.scrollback?.count ?? 0)
+    );
+  }
+
+  private scheduleScrollbackChange(): void {
+    if (this.scrollbackChangeQueued || this.destroyed) return;
+    this.scrollbackChangeQueued = true;
+    queueMicrotask(() => {
+      this.scrollbackChangeQueued = false;
+      if (this.destroyed || this.core === undefined) return;
+      const count = this.getScrollbackCount();
+      const previousCount = Number(
+        this.elements.root.dataset.scrollbackCount ?? "0",
+      );
+      const clampedOffset = clampScrollbackOffset(
+        this.scrollbackOffset,
+        count,
+        this.core.usingAltScreen(),
+      );
+      if (
+        count === previousCount &&
+        clampedOffset === this.scrollbackOffset
+      ) {
+        return;
+      }
+      const offsetChanged = clampedOffset !== this.scrollbackOffset;
+      this.scrollbackOffset = clampedOffset;
+      this.render(null, offsetChanged);
+    });
+  }
+
+  private coldRangeForViewport(
+    scrollbackOffset: number,
+  ): { count: number; offset: number } | undefined {
+    const core = this.core;
+    const cold = this.scrollback;
+    if (core === undefined || cold === undefined || cold.count === 0) {
+      return undefined;
+    }
+    const hotCount = core.getScrollbackCount();
+    const newestGlobalOffset = Math.max(
+      0,
+      scrollbackOffset - core.getRows(),
+    );
+    const oldestGlobalOffset = scrollbackOffset - 1;
+    if (oldestGlobalOffset < hotCount) return undefined;
+    const newestColdOffset = Math.max(hotCount, newestGlobalOffset) - hotCount;
+    const oldestColdOffset = Math.min(
+      cold.count - 1,
+      oldestGlobalOffset - hotCount,
+    );
+    if (oldestColdOffset < newestColdOffset) return undefined;
+    return {
+      count: oldestColdOffset - newestColdOffset + 1,
+      offset: newestColdOffset,
+    };
+  }
+
+  private coldRangeIsResident(offset: number, count: number): boolean {
+    const cold = this.scrollback;
+    if (cold === undefined) return true;
+    for (let index = 0; index < count; index += 1) {
+      if (cold.getRow(offset + index) === undefined) return false;
+    }
+    return true;
+  }
+
+  private installScrollbackDebug(): void {
+    const debug = window.__browserTtyDebug as
+      | (typeof window.__browserTtyDebug & ScrollbackDebugApi)
+      | undefined;
+    if (debug === undefined) return;
+    debug.awaitScrollbackIdle = async () => this.scrollback?.awaitIdle();
+    debug.failNextScrollbackStorage = (operation) => {
+      this.scrollback?.failNext(operation);
+    };
+    debug.scrollbackStats = () => this.getScrollbackStats();
+    debug.scrollbackStoreIds = async () =>
+      (await this.scrollback?.listSessionIds()) ?? [];
+  }
+
+  private getScrollbackStats(): BrowserScrollbackStats {
+    const cold = this.scrollback;
+    const hotRows = this.core?.getScrollbackCount() ?? 0;
+    const stats = cold?.stats() ?? emptyPagedScrollbackStats();
+    return {
+      ...stats,
+      hotRowLimit: HOT_SCROLLBACK_ROWS,
+      hotRows,
+      peakResidentHistoryRows:
+        HOT_SCROLLBACK_ROWS + stats.peakResidentRows,
+      residentHistoryRowLimit:
+        HOT_SCROLLBACK_ROWS + stats.residentRowLimit,
+      residentHistoryRows: hotRows + stats.residentRows,
+      totalRows: hotRows + stats.totalRows,
+    };
+  }
+}
+
+function emptyPagedScrollbackStats(): PagedScrollbackStats {
+  return {
+    degraded: false,
+    deleteFailures: 0,
+    diskBytes: 0,
+    diskReads: 0,
+    diskWrites: 0,
+    droppedRows: 0,
+    durableRows: 0,
+    generation: 0,
+    pageRows: 0,
+    peakResidentRows: 0,
+    pendingReads: 0,
+    pendingMaintenance: 0,
+    pendingWrites: 0,
+    persistedPageLimit: 0,
+    persistedPages: 0,
+    readFailures: 0,
+    residentRowLimit: 0,
+    residentRows: 0,
+    sessionId: "closed",
+    totalRows: 0,
+    writeFailures: 0,
+  };
+}
+
+function debugScrollbackOptions(): { maxDiskBytes?: number } {
+  const parameters = new URLSearchParams(window.location.search);
+  if (parameters.get("debug") !== "1") return {};
+  const value = Number(parameters.get("scrollbackDiskBytes"));
+  return Number.isSafeInteger(value) && value > 0
+    ? { maxDiskBytes: value }
+    : {};
 }
 
 function coalescePendingRenders(

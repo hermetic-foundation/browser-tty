@@ -33,9 +33,46 @@ interface DebugFrame {
 }
 
 interface DebugState {
+  awaitScrollbackIdle(): Promise<void>;
   clear(): void;
+  failNextScrollbackStorage(operation: "delete" | "read" | "write"): void;
   frames: DebugFrame[];
   sendRawInput(data: string): void;
+  scrollbackStats(): DebugScrollbackStats;
+  scrollbackStoreIds(): Promise<string[]>;
+}
+
+interface DebugScrollbackStats {
+  degraded: boolean;
+  deleteFailures: number;
+  diskBytes: number;
+  diskReads: number;
+  diskWrites: number;
+  droppedRows: number;
+  durableRows: number;
+  generation: number;
+  hotRowLimit: number;
+  hotRows: number;
+  pageRows: number;
+  peakResidentHistoryRows: number;
+  pendingMaintenance: number;
+  pendingReads: number;
+  pendingWrites: number;
+  persistedPageLimit: number;
+  persistedPages: number;
+  readFailures: number;
+  residentHistoryRowLimit: number;
+  residentHistoryRows: number;
+  sessionId: string;
+  totalRows: number;
+  writeFailures: number;
+}
+
+interface IndexedScrollbackFootprint {
+  bytes: number;
+  pageCount: number;
+  pageIds: number[];
+  sessionExists: boolean;
 }
 
 async function openTerminal(
@@ -84,6 +121,127 @@ async function sendDebugInput(page: Page, data: string): Promise<void> {
     if (!debug) throw new Error("Terminal debug instrumentation is unavailable");
     debug.sendRawInput(value);
   }, data);
+}
+
+async function awaitScrollbackIdle(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const debug = (window as Window & { __browserTtyDebug?: DebugState })
+      .__browserTtyDebug;
+    if (!debug) throw new Error("Terminal debug instrumentation is unavailable");
+    await debug.awaitScrollbackIdle();
+  });
+}
+
+async function scrollbackStats(page: Page): Promise<DebugScrollbackStats> {
+  return page.evaluate(() => {
+    const debug = (window as Window & { __browserTtyDebug?: DebugState })
+      .__browserTtyDebug;
+    if (!debug) throw new Error("Terminal debug instrumentation is unavailable");
+    return debug.scrollbackStats();
+  });
+}
+
+async function scrollbackStoreIds(page: Page): Promise<string[]> {
+  return page.evaluate(async () => {
+    const debug = (window as Window & { __browserTtyDebug?: DebugState })
+      .__browserTtyDebug;
+    if (!debug) throw new Error("Terminal debug instrumentation is unavailable");
+    return debug.scrollbackStoreIds();
+  });
+}
+
+async function waitForScrollbackDebug(page: Page): Promise<void> {
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const debug = (window as Window & { __browserTtyDebug?: DebugState })
+          .__browserTtyDebug;
+        return typeof debug?.scrollbackStoreIds === "function";
+      }),
+    )
+    .toBe(true);
+}
+
+async function indexedScrollbackFootprint(
+  page: Page,
+  sessionId: string,
+): Promise<IndexedScrollbackFootprint> {
+  return page.evaluate(async (targetSessionId) => {
+    const database = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open("browser-tty-scrollback-v1", 1);
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => resolve(request.result);
+    });
+    try {
+      const transaction = database.transaction(
+        ["pages", "sessions"],
+        "readonly",
+      );
+      const completion = new Promise<void>((resolve, reject) => {
+        transaction.oncomplete = () => resolve();
+        transaction.onabort = () => reject(transaction.error);
+        transaction.onerror = () => reject(transaction.error);
+      });
+      const sessionPromise = new Promise<boolean>((resolve, reject) => {
+        const request = transaction
+          .objectStore("sessions")
+          .get(targetSessionId);
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => resolve(request.result !== undefined);
+      });
+      const pagesPromise = new Promise<{
+        bytes: number;
+        pageIds: number[];
+      }>((resolve, reject) => {
+        let bytes = 0;
+        const pageIds: number[] = [];
+        const request = transaction
+          .objectStore("pages")
+          .index("by-session")
+          .openCursor(IDBKeyRange.only(targetSessionId));
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => {
+          const cursor = request.result;
+          if (cursor === null) {
+            resolve({ bytes, pageIds });
+            return;
+          }
+          const record = cursor.value as {
+            buffer: ArrayBuffer;
+            pageId: number;
+          };
+          bytes += record.buffer.byteLength;
+          pageIds.push(record.pageId);
+          cursor.continue();
+        };
+      });
+      const [sessionExists, pages] = await Promise.all([
+        sessionPromise,
+        pagesPromise,
+      ]);
+      await completion;
+      return {
+        bytes: pages.bytes,
+        pageCount: pages.pageIds.length,
+        pageIds: pages.pageIds.sort((left, right) => left - right),
+        sessionExists,
+      };
+    } finally {
+      database.close();
+    }
+  }, sessionId);
+}
+
+async function failNextScrollbackStorage(
+  page: Page,
+  operation: "delete" | "read" | "write",
+): Promise<void> {
+  await page.evaluate((value) => {
+    const debug = (window as Window & { __browserTtyDebug?: DebugState })
+      .__browserTtyDebug;
+    if (!debug) throw new Error("Terminal debug instrumentation is unavailable");
+    debug.failNextScrollbackStorage(value);
+  }, operation);
 }
 
 function asciiHex(value: string): string {
@@ -151,6 +309,24 @@ async function activeRowTexts(page: Page): Promise<string[]> {
       .sort((left, right) => left.index - right.index)
       .map(({ text }) => text),
   );
+}
+
+async function terminalTextColor(row: Locator, marker: string) {
+  return row.evaluate((element, text) => {
+    const content = element.textContent ?? "";
+    const markerOffset = content.indexOf(text);
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    let offset = 0;
+
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const length = node.textContent?.length ?? 0;
+      if (markerOffset >= offset && markerOffset < offset + length) {
+        return getComputedStyle(node.parentElement ?? element).color;
+      }
+      offset += length;
+    }
+    return undefined;
+  }, marker);
 }
 
 async function waitForLayoutFrames(page: Page): Promise<void> {
@@ -1339,8 +1515,464 @@ test("anchors history after the core scrollback ring is saturated", async ({
   await expect.poll(() => activeRowTexts(page)).toEqual(anchoredRows);
   await expect(terminal).toHaveAttribute(
     "data-scrollback-count",
-    String(saturatedCount),
+    String(saturatedCount + 3),
   );
+});
+
+test("pages old styled history while bounding resident rows and preserving anchors", async ({
+  page,
+}) => {
+  const token = "ARCHIVE_A";
+  const { input, terminal } = await openTerminal(page, "/?debug=1");
+  await scrollbackStoreIds(page);
+  const baseline = await scrollbackStats(page);
+  const rowCount = baseline.hotRowLimit + baseline.pageRows * 7;
+
+  await sendDebugInput(page, `paged-history ${token} ${rowCount}\r`);
+  await expect(page).toHaveTitle(
+    new RegExp(`PAGED_READY:${token}:${rowCount}`),
+  );
+  await awaitScrollbackIdle(page);
+
+  const persisted = await scrollbackStats(page);
+  expect(persisted).toMatchObject({
+    degraded: false,
+    droppedRows: 0,
+    hotRows: persisted.hotRowLimit,
+    pendingReads: 0,
+    pendingWrites: 0,
+    totalRows: baseline.totalRows + rowCount,
+    writeFailures: 0,
+  });
+  expect(persisted.durableRows).toBeGreaterThan(persisted.pageRows * 2);
+  expect(persisted.persistedPages).toBeGreaterThan(2);
+  expect(persisted.totalRows).toBeGreaterThan(
+    persisted.residentHistoryRows,
+  );
+  expect(persisted.residentHistoryRows).toBeLessThanOrEqual(
+    persisted.residentHistoryRowLimit,
+  );
+  expect(persisted.peakResidentHistoryRows).toBeLessThanOrEqual(
+    persisted.residentHistoryRowLimit,
+  );
+
+  const readsBefore = persisted.diskReads;
+  await terminal.hover();
+  await page.mouse.wheel(0, -1_000_000);
+  await expect(terminal).toHaveAttribute(
+    "data-scrollback-offset",
+    String(persisted.totalRows),
+  );
+  await awaitScrollbackIdle(page);
+  const readyRow = terminal.locator(".terminal-row", { hasText: "PTY_READY" });
+  await expect(readyRow).toHaveCount(1);
+  expect(await terminalTextColor(readyRow, "PTY_READY")).toBe(READY_RGB);
+  expect((await scrollbackStats(page)).diskReads).toBeGreaterThan(readsBefore);
+
+  const anchoredRows = await activeRowTexts(page);
+  const anchoredOffset = Number(
+    await terminal.getAttribute("data-scrollback-offset"),
+  );
+  await sendDebugInput(page, `paged-release ${token}\r`);
+  await expect(page).toHaveTitle(new RegExp(`PAGED_LIVE_DONE:${token}:3`));
+  await expect
+    .poll(async () =>
+      Number(await terminal.getAttribute("data-scrollback-offset")),
+    )
+    .toBe(anchoredOffset + 3);
+  await expect.poll(() => activeRowTexts(page)).toEqual(anchoredRows);
+
+  await sendCommand(page, input, "ping");
+  await expect(terminal).toHaveAttribute("data-scrollback-offset", "0");
+  await expect(terminal).toContainText(`PAGED_LIVE_${token}_003`);
+  await expect(terminal).toContainText("PTY_RESPONSE:pong");
+});
+
+test("physically clears disk history while keeping the live session", async ({
+  page,
+}) => {
+  const token = "ARCHIVE_CLEAR";
+  const terminalPage = await openTerminal(page, "/?debug=1");
+  const baseline = await scrollbackStats(page);
+  const rowCount = baseline.hotRowLimit + baseline.pageRows * 3;
+  await sendDebugInput(page, `paged-history ${token} ${rowCount}\r`);
+  await expect(page).toHaveTitle(
+    new RegExp(`PAGED_READY:${token}:${rowCount}`),
+  );
+  await awaitScrollbackIdle(page);
+  const populated = await scrollbackStats(page);
+  expect(populated.persistedPages).toBeGreaterThan(0);
+  const oldSessionId = populated.sessionId;
+  expect(await scrollbackStoreIds(page)).toContain(oldSessionId);
+  const stored = await indexedScrollbackFootprint(page, oldSessionId);
+  expect(stored).toMatchObject({
+    bytes: populated.diskBytes,
+    pageCount: populated.persistedPages,
+    sessionExists: true,
+  });
+  expect(stored.pageCount).toBeGreaterThan(0);
+
+  await sendDebugInput(page, `paged-clear ${token}\r`);
+  await expect(page).toHaveTitle(new RegExp(`PAGED_CLEARED:${token}`));
+  await awaitScrollbackIdle(page);
+  await expect(terminalPage.terminal).toHaveAttribute(
+    "data-scrollback-count",
+    "0",
+  );
+  await expect.poll(async () => (await scrollbackStats(page)).totalRows).toBe(0);
+  const cleared = await scrollbackStats(page);
+  expect(cleared).toMatchObject({
+    durableRows: 0,
+    persistedPages: 0,
+    residentHistoryRows: 0,
+    totalRows: 0,
+  });
+  await terminalPage.terminal.hover();
+  await page.mouse.wheel(0, -1_000_000);
+  await expect(terminalPage.terminal).toHaveAttribute(
+    "data-scrollback-offset",
+    "0",
+  );
+  expect(await indexedScrollbackFootprint(page, oldSessionId)).toEqual({
+    bytes: 0,
+    pageCount: 0,
+    pageIds: [],
+    sessionExists: true,
+  });
+});
+
+test("removes populated disk history on clean process exit", async ({
+  page,
+}) => {
+  const token = "ARCHIVE_EXIT";
+  const terminalPage = await openTerminal(page, "/?debug=1");
+  const baseline = await scrollbackStats(page);
+  const rowCount = baseline.hotRowLimit + baseline.pageRows * 3;
+  await sendDebugInput(page, `paged-history ${token} ${rowCount}\r`);
+  await expect(page).toHaveTitle(
+    new RegExp(`PAGED_READY:${token}:${rowCount}`),
+  );
+  await awaitScrollbackIdle(page);
+  const populated = await scrollbackStats(page);
+  const sessionId = populated.sessionId;
+  expect(
+    (await indexedScrollbackFootprint(page, sessionId)).pageCount,
+  ).toBeGreaterThan(0);
+
+  await sendCommand(page, terminalPage.input, "exit");
+  await expect(page.getByTestId("connection-status")).toHaveAttribute(
+    "data-state",
+    "exited",
+  );
+  await awaitScrollbackIdle(page);
+  await expect
+    .poll(async () => {
+      const footprint = await indexedScrollbackFootprint(page, sessionId);
+      return !footprint.sessionExists && footprint.pageCount === 0;
+    })
+    .toBe(true);
+  await expect.poll(() => terminalUpgradeStatus()).toBe(101);
+});
+
+test("recovers a failed exit cleanup on the next session", async ({ page }) => {
+  const token = "ARCHIVE_EXIT_FAIL";
+  const terminalPage = await openTerminal(page, "/?debug=1");
+  const baseline = await scrollbackStats(page);
+  const rowCount = baseline.hotRowLimit + baseline.pageRows * 2;
+  await sendDebugInput(page, `paged-history ${token} ${rowCount}\r`);
+  await expect(page).toHaveTitle(
+    new RegExp(`PAGED_READY:${token}:${rowCount}`),
+  );
+  await awaitScrollbackIdle(page);
+  const sessionId = (await scrollbackStats(page)).sessionId;
+  expect(
+    (await indexedScrollbackFootprint(page, sessionId)).pageCount,
+  ).toBeGreaterThan(0);
+  await failNextScrollbackStorage(page, "delete");
+
+  await sendCommand(page, terminalPage.input, "exit");
+  await expect(page.getByTestId("connection-status")).toHaveAttribute(
+    "data-state",
+    "exited",
+  );
+  await awaitScrollbackIdle(page);
+  expect((await scrollbackStats(page)).deleteFailures).toBe(1);
+  const orphan = await indexedScrollbackFootprint(page, sessionId);
+  expect(orphan.sessionExists).toBe(true);
+  expect(orphan.pageCount).toBeGreaterThan(0);
+
+  await expect.poll(() => terminalUpgradeStatus()).toBe(101);
+  await openTerminal(page, "/?debug=1");
+  await expect
+    .poll(async () => {
+      const footprint = await indexedScrollbackFootprint(page, sessionId);
+      return !footprint.sessionExists && footprint.pageCount === 0;
+    })
+    .toBe(true);
+  expect((await scrollbackStats(page)).sessionId).not.toBe(sessionId);
+});
+
+test("degrades to a bounded suffix when browser storage rejects a page", async ({
+  page,
+}) => {
+  const token = "ARCHIVE_FAIL";
+  const { input, terminal } = await openTerminal(page, "/?debug=1");
+  const baseline = await scrollbackStats(page);
+  await failNextScrollbackStorage(page, "write");
+  const rowCount = baseline.hotRowLimit + baseline.pageRows * 3;
+
+  await sendDebugInput(page, `paged-history ${token} ${rowCount}\r`);
+  await expect(page).toHaveTitle(
+    new RegExp(`PAGED_READY:${token}:${rowCount}`),
+  );
+  await awaitScrollbackIdle(page);
+
+  const failed = await scrollbackStats(page);
+  expect(failed).toMatchObject({
+    degraded: true,
+    writeFailures: 1,
+  });
+  expect(failed.droppedRows).toBeGreaterThan(0);
+  expect(failed.residentHistoryRows).toBeLessThanOrEqual(
+    failed.residentHistoryRowLimit,
+  );
+  expect(failed.peakResidentHistoryRows).toBeLessThanOrEqual(
+    failed.residentHistoryRowLimit,
+  );
+  await sendCommand(page, input, "ping");
+  await expect(terminal).toContainText("PTY_RESPONSE:pong");
+});
+
+test("never paints missing rows when a cold-page read fails", async ({
+  page,
+}) => {
+  const token = "ARCHIVE_READ_FAIL";
+  const { input, terminal } = await openTerminal(page, "/?debug=1");
+  const baseline = await scrollbackStats(page);
+  const rowCount = baseline.hotRowLimit + baseline.pageRows * 3;
+  await sendDebugInput(page, `paged-history ${token} ${rowCount}\r`);
+  await expect(page).toHaveTitle(
+    new RegExp(`PAGED_READY:${token}:${rowCount}`),
+  );
+  await awaitScrollbackIdle(page);
+  await failNextScrollbackStorage(page, "read");
+  await clearDebugFrames(page);
+
+  await terminal.hover();
+  await page.mouse.wheel(0, -1_000_000);
+  await expect
+    .poll(async () => (await scrollbackStats(page)).readFailures)
+    .toBe(1);
+  await awaitScrollbackIdle(page);
+
+  const failed = await scrollbackStats(page);
+  expect(failed).toMatchObject({
+    degraded: true,
+    pendingMaintenance: 0,
+    pendingReads: 0,
+    readFailures: 1,
+  });
+  expect(
+    Number(await terminal.getAttribute("data-scrollback-offset")),
+  ).toBeLessThanOrEqual(failed.totalRows);
+  await expect
+    .poll(async () => {
+      const rows = await activeRowTexts(page);
+      return (
+        rows.length > 0 &&
+        rows.every((row) => row.includes(`PAGED_${token}_`))
+      );
+    })
+    .toBe(true);
+  const frames = await debugFrames(page);
+  expect(frames.length).toBeGreaterThan(0);
+  expect(
+    frames.every((frame) =>
+      frame.rows.every((row) => row.text.includes(`PAGED_${token}_`)),
+    ),
+  ).toBe(true);
+  await sendCommand(page, input, "ping");
+  await expect(terminal).toHaveAttribute("data-scrollback-offset", "0");
+  await expect(terminal).toContainText("PTY_RESPONSE:pong");
+});
+
+test("sweeps an abandoned scrollback store without deleting a live tab", async ({
+  context,
+}) => {
+  const abandoned = await context.newPage();
+  await openTerminal(abandoned, "/?debug=1");
+  const baseline = await scrollbackStats(abandoned);
+  const rowCount = baseline.hotRowLimit + baseline.pageRows * 2;
+  await sendDebugInput(
+    abandoned,
+    `paged-history ARCHIVE_ORPHAN ${rowCount}\r`,
+  );
+  await expect(abandoned).toHaveTitle(
+    new RegExp(`PAGED_READY:ARCHIVE_ORPHAN:${rowCount}`),
+  );
+  await awaitScrollbackIdle(abandoned);
+  const abandonedId = (await scrollbackStats(abandoned)).sessionId;
+  expect(await scrollbackStoreIds(abandoned)).toContain(abandonedId);
+  const abandonedFootprint = await indexedScrollbackFootprint(
+    abandoned,
+    abandonedId,
+  );
+  expect(abandonedFootprint.pageCount).toBeGreaterThan(0);
+
+  const live = await context.newPage();
+  await live.routeWebSocket(/\/terminal(?:\?|$)/, () => {
+    // Keep this browser-side storage worker alive without consuming the one
+    // real PTY slot used by the abandoned page.
+  });
+  expect((await live.goto("/?debug=1"))?.ok()).toBe(true);
+  await waitForScrollbackDebug(live);
+  const liveId = (await scrollbackStats(live)).sessionId;
+  await expect.poll(() => scrollbackStoreIds(live)).toContain(abandonedId);
+  expect(await scrollbackStoreIds(live)).toContain(liveId);
+  expect(
+    await indexedScrollbackFootprint(live, abandonedId),
+  ).toEqual(abandonedFootprint);
+
+  await abandoned.close({ runBeforeUnload: false });
+  await expect.poll(() => terminalUpgradeStatus()).toBe(101);
+
+  const replacement = await context.newPage();
+  await openTerminal(replacement, "/?debug=1");
+  await expect
+    .poll(() => scrollbackStoreIds(replacement))
+    .not.toContain(abandonedId);
+  await expect
+    .poll(async () => {
+      const footprint = await indexedScrollbackFootprint(
+        replacement,
+        abandonedId,
+      );
+      return !footprint.sessionExists && footprint.pageCount === 0;
+    })
+    .toBe(true);
+  expect(await scrollbackStoreIds(replacement)).toContain(liveId);
+  expect(
+    (await indexedScrollbackFootprint(replacement, liveId)).sessionExists,
+  ).toBe(true);
+  expect((await scrollbackStats(replacement)).sessionId).not.toBe(abandonedId);
+});
+
+test("evicts the oldest disk pages without exceeding the configured cap", async ({
+  page,
+}) => {
+  const token = "ARCHIVE_DISK_CAP";
+  const diskCap = 100_000;
+  const { input, terminal } = await openTerminal(
+    page,
+    `/?debug=1&scrollbackDiskBytes=${diskCap}`,
+  );
+  const baseline = await scrollbackStats(page);
+  const rowCount = baseline.hotRowLimit + baseline.pageRows * 5;
+
+  await sendDebugInput(page, `paged-history ${token} ${rowCount}\r`);
+  await expect(page).toHaveTitle(
+    new RegExp(`PAGED_READY:${token}:${rowCount}`),
+  );
+  await awaitScrollbackIdle(page);
+
+  const capped = await scrollbackStats(page);
+  expect(capped).toMatchObject({
+    degraded: false,
+    deleteFailures: 0,
+    generation: baseline.generation,
+    pendingMaintenance: 0,
+    pendingReads: 0,
+    pendingWrites: 0,
+  });
+  expect(capped.diskBytes).toBeGreaterThan(0);
+  expect(capped.diskBytes).toBeLessThanOrEqual(diskCap);
+  expect(capped.droppedRows).toBeGreaterThan(0);
+  expect(capped.persistedPages).toBeGreaterThan(0);
+  expect(capped.totalRows).toBeLessThan(baseline.totalRows + rowCount);
+  await expect(terminal).toHaveAttribute(
+    "data-scrollback-count",
+    String(capped.totalRows),
+  );
+  const footprint = await indexedScrollbackFootprint(page, capped.sessionId);
+  expect(footprint).toMatchObject({
+    bytes: capped.diskBytes,
+    pageCount: capped.persistedPages,
+    sessionExists: true,
+  });
+  expect(
+    footprint.pageIds.every(
+      (pageId, index) =>
+        index === 0 || pageId === (footprint.pageIds[index - 1] ?? 0) + 1,
+    ),
+  ).toBe(true);
+
+  const readsBefore = capped.diskReads;
+  await terminal.hover();
+  await page.mouse.wheel(0, -1_000_000);
+  await awaitScrollbackIdle(page);
+  await expect
+    .poll(async () => (await scrollbackStats(page)).diskReads)
+    .toBeGreaterThan(readsBefore);
+  await expect
+    .poll(async () =>
+      (await activeRowTexts(page)).every((row) =>
+        row.includes(`PAGED_${token}_`),
+      ),
+    )
+    .toBe(true);
+  await sendCommand(page, input, "ping");
+  await expect(terminal).toContainText("PTY_RESPONSE:pong");
+});
+
+test("stops disk growth when page deletion and reset both fail", async ({
+  page,
+}) => {
+  const token = "ARCHIVE_DELETE_FAIL";
+  const { input, terminal } = await openTerminal(
+    page,
+    "/?debug=1&scrollbackDiskBytes=1",
+  );
+  const baseline = await scrollbackStats(page);
+  await failNextScrollbackStorage(page, "delete");
+  await failNextScrollbackStorage(page, "delete");
+  const rowCount = baseline.hotRowLimit + baseline.pageRows * 4;
+
+  await sendDebugInput(page, `paged-history ${token} ${rowCount}\r`);
+  await expect(page).toHaveTitle(
+    new RegExp(`PAGED_READY:${token}:${rowCount}`),
+  );
+  await awaitScrollbackIdle(page);
+
+  const failed = await scrollbackStats(page);
+  expect(failed).toMatchObject({
+    degraded: true,
+    deleteFailures: 2,
+    pendingMaintenance: 0,
+    pendingReads: 0,
+    pendingWrites: 0,
+  });
+  expect(failed.droppedRows).toBeGreaterThan(0);
+  expect(failed.diskBytes).toBeGreaterThan(1);
+  expect(
+    (await indexedScrollbackFootprint(page, failed.sessionId)).pageCount,
+  ).toBeGreaterThan(0);
+  expect(failed.residentHistoryRows).toBeLessThanOrEqual(
+    failed.residentHistoryRowLimit,
+  );
+
+  const writes = failed.diskWrites;
+  const retryToken = `${token}_RETRY`;
+  await sendDebugInput(
+    page,
+    `paged-history ${retryToken} ${baseline.pageRows * 2}\r`,
+  );
+  await expect(page).toHaveTitle(
+    new RegExp(`PAGED_READY:${retryToken}:${baseline.pageRows * 2}`),
+  );
+  await awaitScrollbackIdle(page);
+  expect((await scrollbackStats(page)).diskWrites).toBe(writes);
+  await sendCommand(page, input, "ping");
+  await expect(terminal).toContainText("PTY_RESPONSE:pong");
 });
 
 test("bounds presentation rows during a production output burst", async ({

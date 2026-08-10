@@ -15,12 +15,15 @@ const WIDE_TEXT = "A界B🙂C café";
 const SCENARIO_INTERVAL_MS = 24;
 const MAX_HISTORY_ROWS = 2_000;
 const SATURATED_HISTORY_ROWS = 1_100;
+const MAX_PAGED_HISTORY_ROWS = 10_000;
+const PAGED_TOKEN_PATTERN = /^[A-Z0-9_-]{1,32}$/;
 
 let input = "";
 let exiting = false;
 let ignoreLineFeed = false;
 let pendingInput = "";
 let pastedInput;
+let pagedReleaseToken;
 let scenarioGeneration = 0;
 let saturatedReleaseGeneration;
 let synchronizedReleaseGeneration;
@@ -79,6 +82,7 @@ function resetInputReporting() {
 
 function clearScenarioTimers() {
   scenarioGeneration += 1;
+  pagedReleaseToken = undefined;
   saturatedReleaseGeneration = undefined;
   synchronizedReleaseGeneration = undefined;
   for (const timer of scenarioTimers) {
@@ -445,6 +449,60 @@ function releaseSaturatedHistoryScenario() {
   );
 }
 
+function pagedLabel(token, index) {
+  return `PAGED_${token}_${String(index).padStart(6, "0")}`;
+}
+
+function startPagedHistoryScenario(token, count) {
+  const generation = beginScenario();
+  resetScrollMargins();
+  pagedReleaseToken = token;
+  process.stdout.write(`\u001b[${screenRows()};1H`);
+
+  let index = 1;
+  const writeBatch = () => {
+    if (exiting || generation !== scenarioGeneration) return;
+    const end = Math.min(count + 1, index + 64);
+    let output = "";
+    while (index < end) {
+      output += `\r\n${pagedLabel(token, index)}`;
+      index += 1;
+    }
+    process.stdout.write(output);
+    if (index <= count) {
+      const timer = setTimeout(() => {
+        scenarioTimers.delete(timer);
+        writeBatch();
+      }, 8);
+      timer.unref();
+      scenarioTimers.add(timer);
+    } else {
+      process.stdout.write(
+        `\u001b]0;PAGED_READY:${token}:${count}\u0007`,
+      );
+    }
+  };
+  writeBatch();
+}
+
+function releasePagedHistoryScenario(token) {
+  if (pagedReleaseToken !== token) return;
+  pagedReleaseToken = undefined;
+  process.stdout.write(
+    `\r\nPAGED_LIVE_${token}_001` +
+      `\r\nPAGED_LIVE_${token}_002` +
+      `\r\nPAGED_LIVE_${token}_003` +
+      `\u001b]0;PAGED_LIVE_DONE:${token}:3\u0007`,
+  );
+}
+
+function clearPagedHistoryScenario(token) {
+  pagedReleaseToken = undefined;
+  process.stdout.write(
+    `\u001b[3J\u001b]0;PAGED_CLEARED:${token}\u0007`,
+  );
+}
+
 function writeBurst() {
   clearScenarioTimers();
   resetScrollMargins();
@@ -660,6 +718,45 @@ function respond(line) {
 
   if (command === "saturated-release") {
     releaseSaturatedHistoryScenario();
+    return;
+  }
+
+  const pagedHistory = /^paged-history\s+(\S+)\s+(\d+)$/.exec(command);
+  if (pagedHistory !== null) {
+    const token = pagedHistory[1];
+    const count = Number(pagedHistory[2]);
+    if (
+      PAGED_TOKEN_PATTERN.test(token) &&
+      Number.isSafeInteger(count) &&
+      count > 0 &&
+      count <= MAX_PAGED_HISTORY_ROWS
+    ) {
+      startPagedHistoryScenario(token, count);
+    } else {
+      writeLine(`PTY_UNKNOWN:${command}`);
+    }
+    return;
+  }
+
+  const pagedRelease = /^paged-release\s+(\S+)$/.exec(command);
+  if (pagedRelease !== null) {
+    const token = pagedRelease[1];
+    if (PAGED_TOKEN_PATTERN.test(token)) {
+      releasePagedHistoryScenario(token);
+    } else {
+      writeLine(`PTY_UNKNOWN:${command}`);
+    }
+    return;
+  }
+
+  const pagedClear = /^paged-clear\s+(\S+)$/.exec(command);
+  if (pagedClear !== null) {
+    const token = pagedClear[1];
+    if (PAGED_TOKEN_PATTERN.test(token)) {
+      clearPagedHistoryScenario(token);
+    } else {
+      writeLine(`PTY_UNKNOWN:${command}`);
+    }
     return;
   }
 

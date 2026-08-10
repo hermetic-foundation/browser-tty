@@ -235,6 +235,9 @@ export class TerminalRenderer {
     forceReset = false,
   ): void {
     if (this.destroyed) return;
+    // Preserve the older update's motion/reset semantics before the newer
+    // eager snapshot replaces its content in the same mailbox.
+    this.materializeLazyPending();
     this.pending.replace(snapshot, shift, forceReset);
     this.ensureFrame();
   }
@@ -269,6 +272,7 @@ export class TerminalRenderer {
     forceReset = false,
   ): void {
     if (this.destroyed) return;
+    this.materializeLazyPending();
     this.pending.replace(snapshot, shift, forceReset);
     this.flushSnapshots();
     this.paint(performance.now());
@@ -336,19 +340,22 @@ export class TerminalRenderer {
   };
 
   private flushSnapshots(): void {
-    const lazy = this.lazyPending;
-    if (lazy !== undefined) {
-      this.lazyPending = undefined;
-      this.pending.replace(
-        lazy.provideSnapshot(),
-        lazy.shift,
-        lazy.reset,
-      );
-    }
+    this.materializeLazyPending();
     const pending = this.pending.take();
     if (pending !== undefined) {
       this.applySnapshot(pending.snapshot, pending.shift, pending.reset);
     }
+  }
+
+  private materializeLazyPending(): void {
+    const lazy = this.lazyPending;
+    if (lazy === undefined) return;
+    this.lazyPending = undefined;
+    this.pending.replace(
+      lazy.provideSnapshot(),
+      lazy.shift,
+      lazy.reset,
+    );
   }
 
   private applySnapshot(
