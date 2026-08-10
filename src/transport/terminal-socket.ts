@@ -229,11 +229,12 @@ export class TerminalSocket {
     });
   }
 
-  public sendInput(data: string): void {
+  public sendInput(data: string | Uint8Array): void {
     const socket = this.socket;
     if (socket === undefined || data.length === 0) return;
 
-    const encoded = encoder.encode(data);
+    const encoded =
+      typeof data === "string" ? encoder.encode(data) : Uint8Array.from(data);
     if (socket.readyState === WebSocket.OPEN) {
       socket.send(encoded);
       return;

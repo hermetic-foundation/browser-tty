@@ -194,6 +194,20 @@ describe("terminal input queue", () => {
     ).toEqual(["first", "second"]);
   });
 
+  it("preserves queued raw input bytes without UTF-8 transcoding", () => {
+    const { client } = socketFixture();
+    client.resize(80, 24);
+    client.connect();
+    const socket = sockets[0];
+
+    client.sendInput(Uint8Array.of(0x1b, 0x5b, 0x4d, 0x20, 0x80, 0xff));
+    socket?.open();
+
+    expect(socket?.sent[0]).toEqual(
+      Uint8Array.of(0x1b, 0x5b, 0x4d, 0x20, 0x80, 0xff),
+    );
+  });
+
   it("bounds connecting input at 64 KiB", () => {
     const { client } = socketFixture();
     client.resize(80, 24);
