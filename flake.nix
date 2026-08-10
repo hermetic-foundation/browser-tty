@@ -1,18 +1,47 @@
 {
   description = "A focused in-browser terminal with continuous smooth scrolling";
 
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    wterm = {
+      url = "github:vercel-labs/wterm/4e353e7dee49dbd43dec69a6a37c37a3e3ba902c";
+      flake = false;
+    };
+  };
 
-  outputs = { self, nixpkgs }:
+  outputs = { self, nixpkgs, wterm }:
     let
       systems = [ "x86_64-linux" "aarch64-linux" ];
       forAllSystems = nixpkgs.lib.genAttrs systems;
+      mkWtermWasm = pkgs:
+        pkgs.stdenvNoCC.mkDerivation {
+          pname = "browser-tty-wterm-wasm";
+          version = "4e353e7";
+          src = wterm;
+          patches = [ ./nix/wterm-hot-scrollback.patch ];
+          nativeBuildInputs = [ pkgs.zig_0_16 ];
+          strictDeps = true;
+          dontConfigure = true;
+          buildPhase = ''
+            runHook preBuild
+            export ZIG_GLOBAL_CACHE_DIR="$TMPDIR/zig-global-cache"
+            export ZIG_LOCAL_CACHE_DIR="$TMPDIR/zig-local-cache"
+            zig build -Doptimize=ReleaseSmall
+            runHook postBuild
+          '';
+          installPhase = ''
+            runHook preInstall
+            install -Dm444 zig-out/bin/wterm.wasm "$out/wterm.wasm"
+            runHook postInstall
+          '';
+        };
     in {
       packages = forAllSystems (system:
         let
           pkgs = import nixpkgs { inherit system; };
           nodejs = pkgs.nodejs_24;
           runtimeNodejs = pkgs.nodejs-slim_24;
+          wtermWasm = mkWtermWasm pkgs;
           nodeModules = pkgs.importNpmLock.buildNodeModules {
             npmRoot = ./.;
             inherit nodejs;
@@ -37,6 +66,7 @@
             version = "0.1.0";
             src = ./.;
             nativeBuildInputs = [ nodejs pkgs.makeWrapper ];
+            BROWSER_TTY_WTERM_WASM = "${wtermWasm}/wterm.wasm";
             configurePhase = ''
               runHook preConfigure
               ln -s ${nodeModules}/node_modules node_modules
@@ -45,6 +75,7 @@
             buildPhase = ''
               runHook preBuild
               npm run build
+              cmp "$BROWSER_TTY_WTERM_WASM" dist/client/wterm.wasm
               runHook postBuild
             '';
             installPhase = ''
@@ -62,12 +93,14 @@
           };
         in {
           default = browser-tty;
+          wterm-wasm = wtermWasm;
         });
 
       checks = forAllSystems (system:
         let
           pkgs = import nixpkgs { inherit system; };
           nodejs = pkgs.nodejs_24;
+          wtermWasm = mkWtermWasm pkgs;
           playwrightBrowsers = pkgs.playwright-driver.selectBrowsers {
             withChromium = true;
             withChromiumHeadlessShell = false;
@@ -88,6 +121,7 @@
               version = "0.1.0";
               src = ./.;
               nativeBuildInputs = [ nodejs ] ++ extraInputs;
+              BROWSER_TTY_WTERM_WASM = "${wtermWasm}/wterm.wasm";
               configurePhase = ''
                 runHook preConfigure
                 ln -s ${nodeModules}/node_modules node_modules
@@ -103,6 +137,56 @@
         in {
           build = self.packages.${system}.default;
           unit = mkCheck "unit" "npm test" [ ];
+          wterm-hot-ring = mkCheck "wterm-hot-ring" ''
+            node --input-type=module <<'NODE'
+            import { createHash } from "node:crypto";
+            import { readFileSync } from "node:fs";
+
+            const source = readFileSync("src/terminal/history-row.ts", "utf8");
+            const capacityMatch = source.match(/HOT_SCROLLBACK_ROWS\s*=\s*(\d+)/);
+            if (capacityMatch === null) {
+              throw new Error("HOT_SCROLLBACK_ROWS is missing");
+            }
+            const expectedCapacity = Number(capacityMatch[1]);
+            const wasmPath = process.env.BROWSER_TTY_WTERM_WASM;
+            if (wasmPath === undefined) {
+              throw new Error("BROWSER_TTY_WTERM_WASM is missing");
+            }
+            const wasmBytes = readFileSync(wasmPath);
+            const wasmSha256 = createHash("sha256")
+              .update(wasmBytes)
+              .digest("hex");
+            const expectedSha256 =
+              "c083cfed0bbd7f7552e0a7af8164d5d70c2195007c52838e1d199bc62a6971db";
+            if (wasmSha256 !== expectedSha256) {
+              throw new Error(
+                "Wterm WASM sha256 was " + wasmSha256 +
+                  "; expected " + expectedSha256,
+              );
+            }
+            const { instance } = await WebAssembly.instantiate(
+              wasmBytes,
+            );
+            const core = instance.exports;
+            core.init(80, 24);
+            const payload = new TextEncoder().encode(
+              "scrollback-capacity\r\n".repeat(expectedCapacity + 100),
+            );
+            const writeBuffer = core.getWriteBuffer();
+            for (let offset = 0; offset < payload.length; offset += 8192) {
+              const chunk = payload.subarray(offset, offset + 8192);
+              new Uint8Array(core.memory.buffer, writeBuffer, 8192).set(chunk);
+              core.writeBytes(chunk.length);
+            }
+            const actualCapacity = core.getScrollbackCount();
+            if (actualCapacity !== expectedCapacity) {
+              throw new Error(
+                "Wterm saturated at " + actualCapacity +
+                  " rows; expected " + expectedCapacity,
+              );
+            }
+            NODE
+          '' [ ];
           e2e = mkCheck "e2e" ''
             mkdir -p "$TMPDIR/chromium-config" "$TMPDIR/chromium-cache" "$TMPDIR/chromium-runtime"
             export XDG_CONFIG_HOME="$TMPDIR/chromium-config"
@@ -125,6 +209,7 @@
       devShells = forAllSystems (system:
         let
           pkgs = import nixpkgs { inherit system; };
+          wtermWasm = mkWtermWasm pkgs;
           playwrightBrowsers = pkgs.playwright-driver.selectBrowsers {
             withChromium = true;
             withChromiumHeadlessShell = false;
@@ -145,6 +230,7 @@
             ];
             PLAYWRIGHT_BROWSERS_PATH = "${playwrightBrowsers}";
             PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = "1";
+            BROWSER_TTY_WTERM_WASM = "${wtermWasm}/wterm.wasm";
           };
         });
     };

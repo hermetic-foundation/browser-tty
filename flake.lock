@@ -18,7 +18,25 @@
     },
     "root": {
       "inputs": {
-        "nixpkgs": "nixpkgs"
+        "nixpkgs": "nixpkgs",
+        "wterm": "wterm"
+      }
+    },
+    "wterm": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1786380892,
+        "narHash": "sha256-pcnv4QFo4YW9XSpwUrteoammJT0D4hkD8/Yrq+yDmds=",
+        "owner": "vercel-labs",
+        "repo": "wterm",
+        "rev": "4e353e7dee49dbd43dec69a6a37c37a3e3ba902c",
+        "type": "github"
+      },
+      "original": {
+        "owner": "vercel-labs",
+        "repo": "wterm",
+        "rev": "4e353e7dee49dbd43dec69a6a37c37a3e3ba902c",
+        "type": "github"
       }
     }
   },
