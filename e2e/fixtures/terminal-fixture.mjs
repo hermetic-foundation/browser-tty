@@ -33,6 +33,7 @@ let usingSynchronizedOutput = false;
 let mouseReportingMode;
 let usingSgrMouseReporting = false;
 let usingFocusReporting = false;
+let waitingForInterrupt = false;
 const capturedInputReports = [];
 const scenarioTimers = new Set();
 
@@ -600,6 +601,15 @@ function respond(line) {
     return;
   }
 
+  if (command === "interrupt-wait") {
+    waitingForInterrupt = true;
+    if (process.stdin.isTTY && process.stdin.isRaw) {
+      process.stdin.setRawMode(false);
+    }
+    writeLine("PTY_INTERRUPT_READY");
+    return;
+  }
+
   if (command === "dimensions") {
     writeLine(`PTY_DIMENSIONS:${dimensions()}`);
     return;
@@ -937,7 +947,19 @@ process.on("SIGWINCH", () => {
   // registration order.
   setImmediate(() => writeLine(`PTY_RESIZE:${dimensions()}`));
 });
-process.once("SIGINT", () => cleanExit(0));
+process.once("SIGINT", () => {
+  if (waitingForInterrupt) {
+    waitingForInterrupt = false;
+    input = "";
+    pendingInput = "";
+    if (process.stdin.isTTY && !process.stdin.isRaw) {
+      process.stdin.setRawMode(true);
+    }
+    writeLine("PTY_INTERRUPT:SIGINT");
+    return;
+  }
+  cleanExit(0);
+});
 process.once("SIGTERM", () => cleanExit(0));
 process.once("exit", clearScenarioTimers);
 

@@ -467,6 +467,40 @@ test("routes keyboard input through the websocket and PTY", async ({ page }) => 
   await expect(terminal).toContainText("PTY_RESPONSE:pong");
 });
 
+test("routes Ctrl-C to the foreground PTY process with text selected", async ({
+  page,
+}) => {
+  const { input, terminal } = await openTerminal(page);
+  const status = page.getByTestId("connection-status");
+
+  await sendCommand(page, input, "interrupt-wait");
+  await expect(terminal).toContainText("PTY_INTERRUPT_READY");
+  const marker = terminal
+    .locator(".terminal-row", { hasText: "PTY_INTERRUPT_READY" })
+    .locator("span", { hasText: "PTY_INTERRUPT_READY" })
+    .first();
+  const bounds = await marker.boundingBox();
+  expect(bounds).not.toBeNull();
+  if (bounds === null) return;
+  const y = bounds.y + bounds.height / 2;
+  await page.mouse.move(bounds.x + 0.5, y);
+  await page.mouse.down();
+  await page.mouse.move(bounds.x + bounds.width - 0.5, y, { steps: 8 });
+  await page.mouse.up();
+  await expect
+    .poll(() => page.evaluate(() => window.getSelection()?.toString() ?? ""))
+    .toContain("PTY_INTERRUPT");
+
+  await expect(input).not.toBeFocused();
+  await page.keyboard.press("Control+c");
+
+  await expect(terminal).toContainText("PTY_INTERRUPT:SIGINT");
+  await expect(input).toBeFocused();
+  await sendCommand(page, input, "ping");
+  await expect(terminal).toContainText("PTY_RESPONSE:pong");
+  await expect(status).toHaveAttribute("data-state", "connected");
+});
+
 test("propagates browser terminal resizes to the PTY", async ({ page }) => {
   const { input, terminal } = await openTerminal(page);
 
@@ -1025,6 +1059,7 @@ test("reports the terminal process exit state", async ({ page }) => {
   await expect(terminal).toContainText("PTY_EXIT:0");
   await expect(status).toHaveAttribute("data-state", "exited");
   await expect(status).toContainText("Process exited (0)");
+  await expect(input).not.toBeFocused();
 });
 
 test("animates full-screen output through fractional rapid retargets", async ({

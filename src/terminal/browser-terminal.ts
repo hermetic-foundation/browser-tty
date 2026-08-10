@@ -145,6 +145,7 @@ export class BrowserTerminal {
           this.finishOutput();
           void this.scrollback?.destroy();
         }
+        if (state === "disconnected") this.finishInput();
         this.setConnectionState(state, detail);
       },
     });
@@ -181,7 +182,7 @@ export class BrowserTerminal {
       this.renderer.render(snapshotTerminal(core, 0, this.scrollback));
       core.clearDirty();
 
-      this.input = new TerminalInput(
+      const input = new TerminalInput(
         this.elements.root,
         this.elements.input,
         core,
@@ -194,12 +195,14 @@ export class BrowserTerminal {
           sendProtocol: (data) => this.socket.sendInput(data),
         },
       );
+      this.input = input;
       this.observeSize();
       this.socket.resize(geometry.cols, geometry.rows);
       this.socket.connect();
-      this.input.focus();
+      if (this.input === input) input.focus();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      this.finishInput();
       this.setConnectionState("error", message);
     }
   }
@@ -208,8 +211,7 @@ export class BrowserTerminal {
     this.destroyed = true;
     this.resizeObserver?.disconnect();
     this.resizeObserver = undefined;
-    this.input?.destroy();
-    this.input = undefined;
+    this.finishInput();
     this.renderGate?.destroy();
     this.renderGate = undefined;
     this.pendingPresentation = undefined;
@@ -607,6 +609,7 @@ export class BrowserTerminal {
         break;
       case "exit":
         this.finishOutput();
+        this.finishInput();
         void this.scrollback?.destroy();
         this.setConnectionState(
           "exited",
@@ -619,6 +622,11 @@ export class BrowserTerminal {
         this.setConnectionState("error", control.message);
         break;
     }
+  }
+
+  private finishInput(): void {
+    this.input?.destroy();
+    this.input = undefined;
   }
 
   private setConnectionState(state: ConnectionState, detail?: string): void {

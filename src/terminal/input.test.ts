@@ -3,9 +3,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   TerminalInput,
   isAltGraph,
+  isPlainInterrupt,
   keyToSequence,
   prepareNativeSelection,
   preparePaste,
+  selectionBelongsToTerminal,
   shouldFocusAfterPointerUp,
   type KeyStroke,
 } from "./input.js";
@@ -19,11 +21,38 @@ const stroke = (key: string, overrides: Partial<KeyStroke> = {}): KeyStroke => (
   ...overrides,
 });
 
+class FakeDocument extends EventTarget {
+  public activeElement: EventTarget | null = null;
+  public readonly body = new EventTarget();
+  public readonly documentElement = new EventTarget();
+  public selection: Selection | null = null;
+
+  public getSelection(): Selection | null {
+    return this.selection;
+  }
+}
+
 class FakePointerElement extends EventTarget {
   public value = "";
   public readonly classList = { add: vi.fn(), remove: vi.fn() };
   public readonly capturedPointers = new Set<number>();
-  public readonly focus = vi.fn(() => this.dispatchEvent(new Event("focus")));
+  public readonly containedNodes = new Set<Node>();
+  public readonly focus = vi.fn(() => {
+    this.ownerDocument.activeElement = this;
+    this.dispatchEvent(new Event("focus"));
+  });
+  public readonly blur = vi.fn(() => {
+    this.ownerDocument.activeElement = this.ownerDocument.body;
+    this.dispatchEvent(new Event("blur"));
+  });
+
+  public constructor(public readonly ownerDocument: FakeDocument) {
+    super();
+  }
+
+  public contains(node: Node): boolean {
+    return node === (this as unknown as Node) || this.containedNodes.has(node);
+  }
 
   public setPointerCapture(pointerId: number): void {
     this.capturedPointers.add(pointerId);
@@ -100,14 +129,41 @@ function wheelEvent(
   return event as WheelEvent;
 }
 
+function keyboardEvent(
+  key: string,
+  overrides: Partial<
+    Pick<
+      KeyboardEvent,
+      "altKey" | "ctrlKey" | "metaKey" | "shiftKey"
+    >
+  > = {},
+): KeyboardEvent {
+  const event = new Event("keydown", { cancelable: true });
+  Object.defineProperties(event, {
+    altKey: { value: false },
+    ctrlKey: { value: false },
+    isComposing: { value: false },
+    key: { value: key },
+    metaKey: { value: false },
+    shiftKey: { value: false },
+    ...Object.fromEntries(
+      Object.entries(overrides).map(([name, value]) => [name, { value }]),
+    ),
+  });
+  return event as KeyboardEvent;
+}
+
 function pointerInputFixture(
   tracking: { mode: 0 | 1000 | 1002; sgr: boolean; focus: boolean },
 ) {
-  const root = new FakePointerElement();
-  const textarea = new FakePointerElement();
+  const document = new FakeDocument();
+  const root = new FakePointerElement(document);
+  const textarea = new FakePointerElement(document);
   const sent: (string | Uint8Array)[] = [];
   const protocol: (string | Uint8Array)[] = [];
+  const transmissions: (string | Uint8Array)[] = [];
   const core = {
+    cursorKeysApp: () => false,
     focusEvents: () => tracking.focus,
     getCols: () => 256,
     getRows: () => 200,
@@ -118,16 +174,22 @@ function pointerInputFixture(
     root as unknown as HTMLElement,
     textarea as unknown as HTMLTextAreaElement,
     core,
-    (data) => sent.push(data),
+    (data) => {
+      sent.push(data);
+      transmissions.push(data);
+    },
     {
       hitTestCell: (clientX, clientY) => ({
         column: Math.floor(clientX),
         row: Math.floor(clientY),
       }),
-      sendProtocol: (data) => protocol.push(data),
+      sendProtocol: (data) => {
+        protocol.push(data);
+        transmissions.push(data);
+      },
     },
   );
-  return { input, protocol, root, sent, textarea };
+  return { document, input, protocol, root, sent, textarea, transmissions };
 }
 
 afterEach(() => vi.unstubAllGlobals());
@@ -143,6 +205,17 @@ describe("terminal keyboard input", () => {
     expect(keyToSequence(stroke("c", { ctrlKey: true }))).toBe("\u0003");
     expect(keyToSequence(stroke(" ", { ctrlKey: true }))).toBe("\u0000");
     expect(keyToSequence(stroke("x", { altKey: true }))).toBe("\u001bx");
+  });
+
+  it("recognizes only unmodified Ctrl-C as an interrupt fallback", () => {
+    expect(isPlainInterrupt(stroke("c", { ctrlKey: true }))).toBe(true);
+    expect(
+      isPlainInterrupt(stroke("C", { ctrlKey: true, shiftKey: true })),
+    ).toBe(false);
+    expect(
+      isPlainInterrupt(stroke("c", { ctrlKey: true, altKey: true })),
+    ).toBe(false);
+    expect(isPlainInterrupt(stroke("c", { metaKey: true }))).toBe(false);
   });
 
   it("maps editing and paging keys", () => {
@@ -162,6 +235,142 @@ describe("terminal keyboard input", () => {
 
     expect(isAltGraph(altGraph)).toBe(true);
     expect(keyToSequence(altGraph)).toBeUndefined();
+  });
+
+  it("sends Ctrl-C even while terminal text remains selected", () => {
+    const fixture = pointerInputFixture({ mode: 0, sgr: false, focus: false });
+    const selectedNode = {} as Node;
+    fixture.root.containedNodes.add(selectedNode);
+    fixture.document.selection = {
+      anchorNode: selectedNode,
+      focusNode: selectedNode,
+      isCollapsed: false,
+    } as Selection;
+    fixture.document.activeElement = fixture.textarea;
+    const interrupt = keyboardEvent("c", { ctrlKey: true });
+
+    fixture.textarea.dispatchEvent(interrupt);
+    fixture.document.dispatchEvent(interrupt);
+
+    expect(interrupt.defaultPrevented).toBe(true);
+    expect(fixture.sent).toEqual(["\u0003"]);
+    expect(fixture.document.activeElement).toBe(fixture.textarea);
+    fixture.input.destroy();
+  });
+
+  it("keeps Ctrl-Shift-C distinct from a terminal interrupt", () => {
+    const fixture = pointerInputFixture({ mode: 0, sgr: false, focus: false });
+    const copy = keyboardEvent("c", { ctrlKey: true, shiftKey: true });
+
+    fixture.textarea.dispatchEvent(copy);
+
+    expect(copy.defaultPrevented).toBe(false);
+    expect(fixture.sent).toEqual([]);
+    fixture.input.destroy();
+  });
+
+  it("does not interrupt an unfocused active composition", () => {
+    const fixture = pointerInputFixture({ mode: 0, sgr: false, focus: false });
+    const selectedNode = {} as Node;
+    fixture.root.containedNodes.add(selectedNode);
+    fixture.document.selection = {
+      anchorNode: selectedNode,
+      focusNode: selectedNode,
+      isCollapsed: false,
+    } as Selection;
+    fixture.document.activeElement = fixture.document.body;
+    fixture.textarea.dispatchEvent(new Event("compositionstart"));
+    const interrupt = keyboardEvent("c", { ctrlKey: true });
+
+    fixture.document.dispatchEvent(interrupt);
+
+    expect(interrupt.defaultPrevented).toBe(false);
+    expect(fixture.sent).toEqual([]);
+    fixture.input.destroy();
+  });
+
+  it("captures Ctrl-C after terminal selection moves focus to the page", () => {
+    const fixture = pointerInputFixture({ mode: 0, sgr: false, focus: true });
+    const anchorNode = {} as Node;
+    const focusNode = {} as Node;
+    fixture.root.containedNodes.add(anchorNode);
+    fixture.root.containedNodes.add(focusNode);
+    fixture.document.selection = {
+      anchorNode,
+      focusNode,
+      isCollapsed: false,
+    } as Selection;
+    fixture.document.activeElement = fixture.document.body;
+    const interrupt = keyboardEvent("c", { ctrlKey: true });
+
+    fixture.document.dispatchEvent(interrupt);
+
+    expect(interrupt.defaultPrevented).toBe(true);
+    expect(fixture.sent).toEqual(["\u0003"]);
+    expect(fixture.transmissions).toEqual(["\u001b[I", "\u0003"]);
+    expect(fixture.document.activeElement).toBe(fixture.textarea);
+    fixture.input.destroy();
+  });
+
+  it("does not steal Ctrl-C from an external focused control", () => {
+    const fixture = pointerInputFixture({ mode: 0, sgr: false, focus: false });
+    const anchorNode = {} as Node;
+    const focusNode = {} as Node;
+    fixture.root.containedNodes.add(anchorNode);
+    fixture.root.containedNodes.add(focusNode);
+    fixture.document.selection = {
+      anchorNode,
+      focusNode,
+      isCollapsed: false,
+    } as Selection;
+    fixture.document.activeElement = new EventTarget();
+    const copy = keyboardEvent("c", { ctrlKey: true });
+
+    fixture.document.dispatchEvent(copy);
+
+    expect(copy.defaultPrevented).toBe(false);
+    expect(fixture.sent).toEqual([]);
+    fixture.input.destroy();
+  });
+
+  it("stops claiming selected-output Ctrl-C after destruction", () => {
+    const fixture = pointerInputFixture({ mode: 0, sgr: false, focus: false });
+    const selectedNode = {} as Node;
+    fixture.root.containedNodes.add(selectedNode);
+    fixture.document.selection = {
+      anchorNode: selectedNode,
+      focusNode: selectedNode,
+      isCollapsed: false,
+    } as Selection;
+    fixture.document.activeElement = fixture.document.body;
+    fixture.input.destroy();
+    const copy = keyboardEvent("c", { ctrlKey: true });
+
+    fixture.document.dispatchEvent(copy);
+
+    expect(copy.defaultPrevented).toBe(false);
+    expect(fixture.sent).toEqual([]);
+  });
+
+  it("requires both selection endpoints to belong to the terminal", () => {
+    const inside = {} as Node;
+    const outside = {} as Node;
+    const root = { contains: (node: Node) => node === inside };
+
+    expect(
+      selectionBelongsToTerminal(root, {
+        anchorNode: inside,
+        focusNode: inside,
+        isCollapsed: false,
+      }),
+    ).toBe(true);
+    expect(
+      selectionBelongsToTerminal(root, {
+        anchorNode: inside,
+        focusNode: outside,
+        isCollapsed: false,
+      }),
+    ).toBe(false);
   });
 });
 
@@ -377,14 +586,9 @@ describe("terminal application focus input", () => {
 
 describe("terminal composed input", () => {
   it("commits composition once through the final input event", () => {
-    class FakeElement extends EventTarget {
-      public value = "";
-      public readonly classList = { add: vi.fn(), remove: vi.fn() };
-      public readonly focus = vi.fn();
-    }
-
-    const root = new FakeElement();
-    const textarea = new FakeElement();
+    const document = new FakeDocument();
+    const root = new FakePointerElement(document);
+    const textarea = new FakePointerElement(document);
     const send = vi.fn();
     const input = new TerminalInput(
       root as unknown as HTMLElement,

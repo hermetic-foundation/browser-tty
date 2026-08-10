@@ -64,6 +64,33 @@ export function isAltGraph(event: KeyStroke): boolean {
   return event.getModifierState?.("AltGraph") === true;
 }
 
+export function isPlainInterrupt(event: KeyStroke): boolean {
+  return (
+    event.key.toLowerCase() === "c" &&
+    event.ctrlKey &&
+    !event.altKey &&
+    !event.metaKey &&
+    !event.shiftKey
+  );
+}
+
+export function selectionBelongsToTerminal(
+  root: Pick<HTMLElement, "contains">,
+  selection: Pick<
+    Selection,
+    "anchorNode" | "focusNode" | "isCollapsed"
+  > | null,
+): boolean {
+  return Boolean(
+    selection !== null &&
+      !selection.isCollapsed &&
+      selection.anchorNode !== null &&
+      selection.focusNode !== null &&
+      root.contains(selection.anchorNode) &&
+      root.contains(selection.focusNode),
+  );
+}
+
 export function shouldFocusAfterPointerUp(
   selection: Pick<Selection, "isCollapsed"> | null | undefined,
 ): boolean {
@@ -208,6 +235,7 @@ export class TerminalInput {
     textarea.addEventListener("input", this.onInput);
     textarea.addEventListener("focus", this.onFocus);
     textarea.addEventListener("blur", this.onBlur);
+    root.ownerDocument.addEventListener("keydown", this.onUnfocusedKeyDown);
     root.addEventListener("pointerdown", this.onPointerDown);
     root.addEventListener("pointermove", this.onPointerMove);
     root.addEventListener("pointerup", this.onPointerRelease);
@@ -237,6 +265,10 @@ export class TerminalInput {
     this.textarea.removeEventListener("input", this.onInput);
     this.textarea.removeEventListener("focus", this.onFocus);
     this.textarea.removeEventListener("blur", this.onBlur);
+    this.root.ownerDocument.removeEventListener(
+      "keydown",
+      this.onUnfocusedKeyDown,
+    );
     this.root.removeEventListener("pointerdown", this.onPointerDown);
     this.root.removeEventListener("pointermove", this.onPointerMove);
     this.root.removeEventListener("pointerup", this.onPointerRelease);
@@ -248,6 +280,8 @@ export class TerminalInput {
     this.root.removeEventListener("contextmenu", this.onContextMenu);
     this.root.removeEventListener("pointerup", this.onPointerFocus);
     this.clearActivePointer();
+    this.textarea.blur();
+    this.root.classList.remove("is-focused");
     this.focused = false;
   }
 
@@ -328,8 +362,14 @@ export class TerminalInput {
     if (this.composing || event.isComposing) return;
 
     const key = event.key.toLowerCase();
-    const selection = window.getSelection()?.toString() ?? "";
-    if ((event.ctrlKey || event.metaKey) && key === "c" && selection.length > 0) {
+    // Keep the conventional copy chord distinct from an unshifted interrupt.
+    if (
+      event.ctrlKey &&
+      event.shiftKey &&
+      !event.altKey &&
+      !event.metaKey &&
+      key === "c"
+    ) {
       return;
     }
     if ((event.ctrlKey || event.metaKey) && key === "v") return;
@@ -340,6 +380,34 @@ export class TerminalInput {
 
     event.preventDefault();
     this.send(sequence);
+  };
+
+  private readonly onUnfocusedKeyDown = (event: KeyboardEvent): void => {
+    if (
+      event.defaultPrevented ||
+      this.composing ||
+      event.isComposing ||
+      event.target === this.textarea ||
+      !isPlainInterrupt(event)
+    ) {
+      return;
+    }
+
+    const document = this.root.ownerDocument;
+    const active = document.activeElement;
+    if (
+      active !== null &&
+      active !== document.body &&
+      active !== document.documentElement &&
+      !this.root.contains(active)
+    ) {
+      return;
+    }
+    if (!selectionBelongsToTerminal(this.root, document.getSelection())) return;
+
+    event.preventDefault();
+    this.focus();
+    this.send("\u0003");
   };
 
   private readonly onPointerDown = (event: PointerEvent): void => {
