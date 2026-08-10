@@ -12,9 +12,25 @@
         let
           pkgs = import nixpkgs { inherit system; };
           nodejs = pkgs.nodejs_24;
+          runtimeNodejs = pkgs.nodejs-slim_24;
           nodeModules = pkgs.importNpmLock.buildNodeModules {
             npmRoot = ./.;
             inherit nodejs;
+          };
+          runtimeNodeModules = pkgs.importNpmLock.buildNodeModules {
+            npmRoot = ./.;
+            inherit nodejs;
+            package = {
+              name = "browser-tty-runtime";
+              version = "0.1.0";
+              dependencies = {
+                node-pty = "1.1.0";
+              };
+            };
+            derivationArgs = {
+              pname = "browser-tty-runtime-node-modules";
+              npmFlags = [ "--omit=dev" ];
+            };
           };
           browser-tty = pkgs.stdenvNoCC.mkDerivation {
             pname = "browser-tty";
@@ -35,8 +51,8 @@
               runHook preInstall
               mkdir -p $out/bin $out/lib/browser-tty
               cp -r dist package.json $out/lib/browser-tty/
-              ln -s ${nodeModules}/node_modules $out/lib/browser-tty/node_modules
-              makeWrapper ${nodejs}/bin/node $out/bin/browser-tty \
+              ln -s ${runtimeNodeModules}/node_modules $out/lib/browser-tty/node_modules
+              makeWrapper ${runtimeNodejs}/bin/node $out/bin/browser-tty \
                 --add-flags "$out/lib/browser-tty/dist/server/index.js" \
                 --set NODE_ENV production \
                 --set-default BROWSER_TTY_COMMAND ${pkgs.bashInteractive}/bin/bash \
@@ -88,13 +104,20 @@
           build = self.packages.${system}.default;
           unit = mkCheck "unit" "npm test" [ ];
           e2e = mkCheck "e2e" ''
-            npm run build
             mkdir -p "$TMPDIR/chromium-config" "$TMPDIR/chromium-cache" "$TMPDIR/chromium-runtime"
             export XDG_CONFIG_HOME="$TMPDIR/chromium-config"
             export XDG_CACHE_HOME="$TMPDIR/chromium-cache"
             export XDG_RUNTIME_DIR="$TMPDIR/chromium-runtime"
             export PLAYWRIGHT_BROWSERS_PATH=${playwrightBrowsers}
             export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+            export BROWSER_TTY_E2E_PORT=43117
+            export BROWSER_TTY_E2E_SERVER_COMMAND=${self.packages.${system}.default}/bin/browser-tty
+            export HOST=127.0.0.1
+            export PORT="$BROWSER_TTY_E2E_PORT"
+            export BROWSER_TTY_COMMAND=${nodejs}/bin/node
+            export BROWSER_TTY_ARGS="[\"$PWD/e2e/fixtures/terminal-fixture.mjs\"]"
+            export BROWSER_TTY_CWD="$PWD"
+            export BROWSER_TTY_MAX_SESSIONS=1
             npm run test:e2e:only
           '' [ playwrightBrowsers ];
         });
