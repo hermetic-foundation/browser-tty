@@ -206,6 +206,21 @@ describe("TerminalOutputSegmenter", () => {
     ]);
   });
 
+  it("identifies only non-private CSI 3 J as a scrollback clear", () => {
+    const units = new TerminalOutputSegmenter().push(
+      "\u001b[3J\u001b[03J\u001b[3;9J\u001b[2J\u001b[?3J\u001b[3K",
+    );
+
+    expect(units.map((unit) => unit.hint)).toEqual([
+      { kind: "clear-scrollback" },
+      { kind: "clear-scrollback" },
+      { kind: "clear-scrollback" },
+      { kind: "other" },
+      { kind: "other" },
+      { kind: "other" },
+    ]);
+  });
+
   it("flushes incomplete UTF-8 and escape input only at end of stream", () => {
     const utf8 = new TerminalOutputSegmenter();
     expect(utf8.push(Uint8Array.of(0xf0, 0x9f))).toEqual([]);

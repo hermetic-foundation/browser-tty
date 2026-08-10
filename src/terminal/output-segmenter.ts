@@ -22,6 +22,7 @@ export type TerminalOutputHint =
       readonly command: CountedScrollCommand;
       readonly count: number;
     }
+  | { readonly kind: "clear-scrollback" }
   | { readonly kind: "autowrap-mode"; readonly enabled: boolean }
   | { readonly kind: "other" };
 
@@ -488,6 +489,9 @@ function csiHint(
 
   const firstParameter = parameters.split(";", 1)[0] ?? "";
   const parsed = firstParameter === "" ? 1 : Number(firstParameter);
+  if (final === "J" && parsed === 3) {
+    return { kind: "clear-scrollback" };
+  }
   const count =
     Number.isSafeInteger(parsed) && parsed > 0 ? parsed : parsed === 0 ? 1 : 1;
   const command = ({ S: "SU", T: "SD", L: "IL", M: "DL" } as const)[

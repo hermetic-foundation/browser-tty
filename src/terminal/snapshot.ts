@@ -1,4 +1,10 @@
 import type { CellData, CursorState, TerminalCore } from "@wterm/core";
+import type { TerminalHistoryRow } from "./history-row.js";
+
+export interface TerminalColdHistoryReader {
+  readonly count: number;
+  getRow(offsetFromNewest: number): TerminalHistoryRow | undefined;
+}
 
 export interface TerminalRowSnapshot {
   index: number;
@@ -57,11 +63,13 @@ export function fingerprintCells(cells: readonly CellData[]): string {
 export function snapshotTerminal(
   core: TerminalCore,
   requestedScrollbackOffset = 0,
+  coldHistory?: TerminalColdHistoryReader,
 ): TerminalSnapshot {
   const rows = core.getRows();
   const cols = core.getCols();
   const usingAltScreen = core.usingAltScreen();
-  const scrollbackCount = core.getScrollbackCount();
+  const nativeScrollbackCount = core.getScrollbackCount();
+  const scrollbackCount = nativeScrollbackCount + (coldHistory?.count ?? 0);
   const scrollbackOffset = usingAltScreen
     ? 0
     : clampScrollbackOffset(requestedScrollbackOffset, scrollbackCount);
@@ -73,17 +81,25 @@ export function snapshotTerminal(
       logicalRow < scrollbackCount
         ? scrollbackCount - logicalRow - 1
         : undefined;
+    const coldRow =
+      historyOffset !== undefined && historyOffset >= nativeScrollbackCount
+        ? coldHistory?.getRow(historyOffset - nativeScrollbackCount)
+        : undefined;
     const historyLineLength =
       historyOffset === undefined
         ? undefined
-        : core.getScrollbackLineLen(historyOffset);
+        : historyOffset < nativeScrollbackCount
+          ? core.getScrollbackLineLen(historyOffset)
+          : coldRow?.lineLength;
     const cells: CellData[] = [];
     let text = "";
     for (let col = 0; col < cols; col += 1) {
       const source =
         historyOffset !== undefined
           ? col < (historyLineLength ?? 0)
-            ? core.getScrollbackCell(historyOffset, col)
+            ? historyOffset < nativeScrollbackCount
+              ? core.getScrollbackCell(historyOffset, col)
+              : (coldRow?.cells[col] ?? BLANK_CELL)
             : BLANK_CELL
           : core.getCell(logicalRow - scrollbackCount, col);
       const cell = cloneCell(source);

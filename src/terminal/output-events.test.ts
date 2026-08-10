@@ -2,6 +2,10 @@ import { WasmBridge, type TerminalCore } from "@wterm/core";
 import { describe, expect, it } from "vitest";
 import { rowRegion } from "../animation/index.js";
 import {
+  cloneScrollbackRow,
+  type TerminalHistoryRow,
+} from "./history-row.js";
+import {
   MAX_AGGREGATED_SCROLL_EVENTS,
   OrderedTerminalOutput,
   captureTerminalCoreProbe,
@@ -290,6 +294,90 @@ describe("ordered terminal scroll events", () => {
     });
   });
 
+  it.each(["LF", "autowrap"] as const)(
+    "captures exact saturated rows across probed and cached %s writes",
+    async (scenario) => {
+      const core = await preparedCore();
+      saturateLabeledHistory(core);
+      const expected = oldestHistoryRows(core, 2);
+      const evicted: TerminalHistoryRow[] = [];
+      const output = new OrderedTerminalOutput(core);
+
+      let payload: string;
+      if (scenario === "LF") {
+        position(core, core.getRows() - 1, 0);
+        payload = "\n\n";
+      } else {
+        position(core, core.getRows() - 1, core.getCols() - 1);
+        core.writeString("X");
+        core.clearDirty();
+        payload = `Y${"A".repeat(core.getCols() - 1)}Z`;
+      }
+
+      const batch = output.push(payload, {
+        onHistoryEvicted: (rows) => evicted.push(...rows),
+      });
+
+      expect(batch.historyRowsAppended).toBe(2);
+      expect(evicted).toEqual(expected);
+    },
+  );
+
+  it("emits only the overwritten prefix when counted SU partly saturates", async () => {
+    const core = await preparedCore();
+    saturateLabeledHistory(core);
+    core.resize(COLS, ROWS + 1);
+    core.clearDirty();
+    const countBefore = core.getScrollbackCount();
+    const expected = oldestHistoryRows(core, 1);
+    const evicted: TerminalHistoryRow[] = [];
+    position(core, core.getRows() - 1, 0);
+
+    const event = new OrderedTerminalOutput(core).push("\u001b[2S", {
+      onHistoryEvicted: (rows) => evicted.push(...rows),
+    }).scrollEvents[0];
+
+    expect(core.getScrollbackCount()).toBe(countBefore + 1);
+    expect(event).toMatchObject({
+      historyCounterDelta: 1,
+      historyRowsAppended: 2,
+      source: "SU",
+    });
+    expect(evicted).toEqual(expected);
+  });
+
+  it("captures counted SU evictions oldest-to-newest", async () => {
+    const core = await preparedCore();
+    saturateLabeledHistory(core);
+    const expected = oldestHistoryRows(core, 3);
+    const callbacks: TerminalHistoryRow[][] = [];
+
+    new OrderedTerminalOutput(core).push("\u001b[3S", {
+      onHistoryEvicted: (rows) => callbacks.push([...rows]),
+    });
+
+    expect(callbacks).toEqual([expected]);
+  });
+
+  it("reports a scrollback clear even while the alternate screen is active", async () => {
+    const core = await preparedCore();
+    saturateLabeledHistory(core);
+    const output = new OrderedTerminalOutput(core);
+    output.push("\u001b[?1049h");
+    let clearCalls = 0;
+
+    const batch = output.push("\u001b[3J", {
+      onHistoryCleared: () => {
+        clearCalls += 1;
+      },
+    });
+
+    expect(core.usingAltScreen()).toBe(true);
+    expect(core.getScrollbackCount()).toBe(0);
+    expect(batch.historyCleared).toBe(true);
+    expect(clearCalls).toBe(1);
+  });
+
   it("coalesces large printable streams without retaining per-unit probes", async () => {
     const core = await preparedCore();
     position(core, ROWS - 1, 0);
@@ -332,15 +420,28 @@ describe("ordered terminal scroll events", () => {
   it("avoids per-row probes for a saturated CRLF burst", async () => {
     const core = await preparedCore();
     position(core, ROWS - 1, 0);
+    const historyBefore = core.getScrollbackCount();
+    let evictedRows = 0;
     let dirtyReads = 0;
     const counted = countDirtyReads(core, () => {
       dirtyReads += 1;
     });
 
-    const batch = new OrderedTerminalOutput(counted).push("X\r\n".repeat(1_200));
+    const batch = new OrderedTerminalOutput(counted).push(
+      "X\r\n".repeat(1_200),
+      {
+        onHistoryEvicted: (rows) => {
+          evictedRows += rows.length;
+        },
+      },
+    );
 
     expect(batch.historyRowsAppended).toBe(1_200);
     expect(batch.unitsProcessed).toBe(3_600);
+    expect(evictedRows).toBe(
+      batch.historyRowsAppended -
+        (core.getScrollbackCount() - historyBefore),
+    );
     expect(dirtyReads).toBeLessThanOrEqual(ROWS * 2);
   });
 
@@ -430,6 +531,31 @@ function saturateHistory(core: TerminalCore): void {
     previous = next;
   }
   core.clearDirty();
+}
+
+function saturateLabeledHistory(core: TerminalCore): void {
+  position(core, core.getRows() - 1, 0);
+  let unchanged = 0;
+  let previous = core.getScrollbackCount();
+
+  for (let index = 0; index < 5_000 && unchanged < 3; index += 1) {
+    const label = `H${index.toString(36).padStart(5, "0")}`;
+    core.writeString(`\r${label}\n`);
+    const next = core.getScrollbackCount();
+    unchanged = next === previous && next > 0 ? unchanged + 1 : 0;
+    previous = next;
+  }
+  core.clearDirty();
+}
+
+function oldestHistoryRows(
+  core: TerminalCore,
+  count: number,
+): TerminalHistoryRow[] {
+  const historyCount = core.getScrollbackCount();
+  return Array.from({ length: Math.min(count, historyCount) }, (_, index) =>
+    cloneScrollbackRow(core, historyCount - 1 - index),
+  );
 }
 
 function screenText(core: TerminalCore): string[] {

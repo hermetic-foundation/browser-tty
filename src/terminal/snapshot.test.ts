@@ -1,9 +1,11 @@
 import type { CellData, TerminalCore } from "@wterm/core";
 import { describe, expect, it } from "vitest";
+import type { TerminalHistoryRow } from "./history-row.js";
 import {
   cellToText,
   fingerprintCells,
   snapshotTerminal,
+  type TerminalColdHistoryReader,
 } from "./snapshot.js";
 
 describe("terminal cell text", () => {
@@ -59,6 +61,81 @@ describe("terminal snapshots", () => {
     expect(snapshotTerminal(core, 99).scrollbackOffset).toBe(2);
   });
 
+  it("composes cold and native history across their seam", () => {
+    const core = fakeCore(
+      ["live 0", "live 1", "live 2"],
+      ["hot old", "hot new"],
+    );
+    const cold = fakeColdHistory(["c-old", "c-new"]);
+
+    const acrossSeam = snapshotTerminal(core, 3, cold);
+    expect(acrossSeam.scrollbackCount).toBe(4);
+    expect(acrossSeam.viewport.map((row) => row.text.trimEnd())).toEqual([
+      "c-new",
+      "hot old",
+      "hot new",
+    ]);
+    expect(
+      snapshotTerminal(core, 4, cold).viewport.map((row) => row.text.trimEnd()),
+    ).toEqual(["c-old", "c-new", "hot old"]);
+  });
+
+  it("clamps scrollback offsets against cold and native history together", () => {
+    const snapshot = snapshotTerminal(
+      fakeCore(["live"], ["hot"]),
+      99,
+      fakeColdHistory(["c0", "c1"]),
+    );
+
+    expect(snapshot.scrollbackCount).toBe(3);
+    expect(snapshot.scrollbackOffset).toBe(3);
+    expect(snapshot.viewport[0]?.text.trimEnd()).toBe("c0");
+  });
+
+  it("preserves cold-row styles and stored line lengths", () => {
+    const styled = terminalCell("x", {
+      bg: 4,
+      bgRgb: 0x22_33_44,
+      fg: 3,
+      fgRgb: 0xaa_bb_cc,
+      flags: 7,
+      width: 2,
+    });
+    const cold: TerminalColdHistoryReader = {
+      count: 1,
+      getRow: () => ({
+        cells: [styled, terminalCell("z", { fg: 5 })],
+        lineLength: 1,
+      }),
+    };
+
+    const row = snapshotTerminal(fakeCore(["live"], []), 1, cold).viewport[0];
+    expect(row?.cells[0]).toEqual(styled);
+    expect(row?.cells[1]).toEqual({
+      bg: 256,
+      char: 0,
+      fg: 256,
+      flags: 0,
+      width: 1,
+    });
+    expect(row?.text).toBe("x   ");
+  });
+
+  it("blanks a cold row that has not been loaded", () => {
+    const unavailable: TerminalColdHistoryReader = {
+      count: 1,
+      getRow: () => undefined,
+    };
+
+    const row = snapshotTerminal(
+      fakeCore(["stale"], []),
+      1,
+      unavailable,
+    ).viewport[0];
+    expect(row?.text).toBe("     ");
+    expect(row?.cells.every((cell) => cell.char === 0)).toBe(true);
+  });
+
   it("hides the live cursor while viewing history", () => {
     expect(snapshotTerminal(fakeCore(["A", "B"], ["old"]), 1).cursor.visible).toBe(
       false,
@@ -83,6 +160,19 @@ describe("terminal snapshots", () => {
     expect(fingerprintCells([plain])).not.toBe(fingerprintCells([styled]));
   });
 });
+
+function fakeColdHistory(
+  historyOldestFirst: readonly string[],
+): TerminalColdHistoryReader {
+  const rows: TerminalHistoryRow[] = historyOldestFirst.map((line) => ({
+    cells: Array.from(line, (character) => terminalCell(character)),
+    lineLength: line.length,
+  }));
+  return {
+    count: rows.length,
+    getRow: (offsetFromNewest) => rows.at(-offsetFromNewest - 1),
+  };
+}
 
 function fakeCore(
   viewport: readonly string[],
