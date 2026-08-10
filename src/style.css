@@ -1,9 +1,34 @@
 :root {
   color: #d8dee9;
-  background: #0b0d10;
+  background: #090b0f;
   font-family: ui-monospace, "Cascadia Code", "SFMono-Regular", Menlo, Consolas,
     monospace;
   font-synthesis: none;
+  color-scheme: dark;
+
+  --terminal-bg: #0b0e14;
+  --terminal-fg: #d8dee9;
+  --terminal-cursor: #e6edf3;
+  --terminal-muted: #738091;
+  --terminal-border: #1d2430;
+  --terminal-font-size: clamp(12px, 0.45vw + 10px, 15px);
+  --terminal-row-height: 1.4em;
+  --terminal-color-0: #1b1d23;
+  --terminal-color-1: #e06c75;
+  --terminal-color-2: #98c379;
+  --terminal-color-3: #e5c07b;
+  --terminal-color-4: #61afef;
+  --terminal-color-5: #c678dd;
+  --terminal-color-6: #56b6c2;
+  --terminal-color-7: #abb2bf;
+  --terminal-color-8: #5c6370;
+  --terminal-color-9: #f07178;
+  --terminal-color-10: #c3e88d;
+  --terminal-color-11: #ffcb6b;
+  --terminal-color-12: #82aaff;
+  --terminal-color-13: #c792ea;
+  --terminal-color-14: #89ddff;
+  --terminal-color-15: #ffffff;
 }
 
 * {
@@ -23,25 +48,176 @@ body {
   overflow: hidden;
 }
 
-.boot {
-  display: grid;
+button,
+textarea {
+  font: inherit;
+}
+
+.terminal-shell {
   width: 100%;
   height: 100%;
-  place-content: center;
-  color: #8f9baa;
-  text-align: center;
+  background:
+    radial-gradient(circle at 50% -20%, #151b27 0, transparent 48%),
+    var(--terminal-bg);
 }
 
-.boot h1 {
-  margin: 0 0 0.6rem;
-  color: #d8dee9;
-  font-size: 1rem;
-  font-weight: 600;
-  letter-spacing: 0.08em;
+.terminal {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  color: var(--terminal-fg);
+  background: color-mix(in srgb, var(--terminal-bg) 96%, transparent);
+  outline: none;
 }
 
-.boot p {
+.terminal-screen {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  padding: clamp(12px, 2vw, 28px);
+  font-size: var(--terminal-font-size);
+  line-height: var(--terminal-row-height);
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "calt" 0;
+  tab-size: 8;
+}
+
+.terminal-rows {
+  position: relative;
+  z-index: 1;
+  min-width: max-content;
+  user-select: text;
+}
+
+.terminal-row {
+  height: var(--terminal-row-height);
+  min-height: var(--terminal-row-height);
   margin: 0;
-  font-size: 0.8rem;
+  overflow: visible;
+  white-space: pre;
 }
 
+.terminal-cursor {
+  color: var(--terminal-bg) !important;
+  background: var(--terminal-cursor) !important;
+  outline: 1px solid color-mix(in srgb, var(--terminal-cursor) 85%, transparent);
+  outline-offset: -1px;
+}
+
+.terminal:not(.is-focused) .terminal-cursor {
+  color: inherit !important;
+  background: transparent !important;
+  outline-style: solid;
+}
+
+.terminal.is-focused .terminal-cursor {
+  animation: cursor-blink 1.1s step-end infinite;
+}
+
+.terminal-input {
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  opacity: 0.001;
+  color: transparent;
+  background: transparent;
+  caret-color: transparent;
+  outline: none;
+  resize: none;
+}
+
+.connection-status {
+  position: absolute;
+  z-index: 3;
+  top: 0.45rem;
+  right: 0.6rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  max-width: calc(100% - 1.2rem);
+  padding: 0.2rem 0.45rem;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--terminal-border) 80%, transparent);
+  border-radius: 999px;
+  color: var(--terminal-muted);
+  background: color-mix(in srgb, var(--terminal-bg) 84%, transparent);
+  font-size: 0.7rem;
+  line-height: 1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+  backdrop-filter: blur(6px);
+}
+
+.connection-status::before {
+  width: 0.45rem;
+  height: 0.45rem;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: #7a8494;
+  content: "";
+}
+
+.connection-status[data-state="connected"]::before {
+  background: #98c379;
+  box-shadow: 0 0 0.45rem #98c37980;
+}
+
+.connection-status[data-state="error"]::before,
+.connection-status[data-state="exited"]::before {
+  background: #e06c75;
+}
+
+.connection-status[data-state="connecting"]::before {
+  background: #e5c07b;
+}
+
+.terminal-measure {
+  position: absolute;
+  visibility: hidden;
+  white-space: pre;
+  pointer-events: none;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@keyframes cursor-blink {
+  0%,
+  48% {
+    opacity: 1;
+  }
+
+  49%,
+  100% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .terminal.is-focused .terminal-cursor {
+    animation: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .connection-status,
+  .terminal-cursor {
+    forced-color-adjust: none;
+  }
+}

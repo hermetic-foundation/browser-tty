@@ -2,6 +2,7 @@ import express from "express";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { readListenConfig } from "./config.js";
+import { attachTerminalEndpoint } from "./terminal-endpoint.js";
 
 const isDevelopment = process.argv.includes("--dev");
 const { host, port } = readListenConfig();
@@ -51,13 +52,25 @@ if (isDevelopment) {
 }
 
 const server = createServer(app);
+const terminalEndpoint = attachTerminalEndpoint(server);
 
 server.listen(port, host, () => {
   process.stdout.write(`browser-tty listening on http://${host}:${port}\n`);
 });
 
+let isShuttingDown = false;
 const shutdown = () => {
-  server.close(() => process.exit(0));
+  if (isShuttingDown) {
+    return;
+  }
+  isShuttingDown = true;
+
+  const httpServerClosed = new Promise<void>((resolve) => {
+    server.close(() => resolve());
+  });
+  void Promise.all([httpServerClosed, terminalEndpoint.close()]).finally(() => {
+    process.exit(0);
+  });
 };
 
 process.once("SIGINT", shutdown);

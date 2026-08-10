@@ -39,6 +39,7 @@
               makeWrapper ${nodejs}/bin/node $out/bin/browser-tty \
                 --add-flags "$out/lib/browser-tty/dist/server/index.js" \
                 --set NODE_ENV production \
+                --set-default BROWSER_TTY_COMMAND ${pkgs.bashInteractive}/bin/bash \
                 --set BROWSER_TTY_PUBLIC_DIR "$out/lib/browser-tty/dist/client"
               runHook postInstall
             '';
@@ -115,6 +116,7 @@
           default = pkgs.mkShell {
             packages = [
               pkgs.nodejs_24
+              pkgs.nodejs_24.passthru.python
               playwrightBrowsers
               pkgs.jq
             ];

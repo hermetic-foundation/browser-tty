@@ -17,12 +17,16 @@
     "test:e2e:only": "playwright test"
   },
   "dependencies": {
-    "express": "5.2.1"
+    "@wterm/core": "0.3.3",
+    "express": "5.2.1",
+    "node-pty": "1.1.0",
+    "ws": "8.21.3"
   },
   "devDependencies": {
     "@playwright/test": "1.61.1",
     "@types/express": "5.0.6",
     "@types/node": "26.2.0",
+    "@types/ws": "8.18.1",
     "esbuild": "0.28.2",
     "tsx": "4.23.12",
     "typescript": "7.0.2",
