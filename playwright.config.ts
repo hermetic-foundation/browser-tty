@@ -1,6 +1,11 @@
 import { defineConfig, devices } from "@playwright/test";
 
 const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
+const e2ePort = process.env.BROWSER_TTY_E2E_PORT ?? "43117";
+const baseURL = `http://127.0.0.1:${e2ePort}`;
+const webServerCommand =
+  process.env.BROWSER_TTY_E2E_SERVER_COMMAND ??
+  "node e2e/start-server.mjs";
 
 export default defineConfig({
   testDir: "./e2e",
@@ -10,7 +15,7 @@ export default defineConfig({
   workers: 1,
   reporter: [["list"], ["html", { open: "never" }]],
   use: {
-    baseURL: "http://127.0.0.1:4173",
+    baseURL,
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
     video: "off",
@@ -29,8 +34,8 @@ export default defineConfig({
     },
   ],
   webServer: {
-    command: "node e2e/start-server.mjs",
-    url: "http://127.0.0.1:4173/healthz",
+    command: webServerCommand,
+    url: `${baseURL}/healthz`,
     reuseExistingServer: false,
     timeout: 30_000,
   },

@@ -2,9 +2,10 @@ import { expect, type Locator, type Page, test } from "@playwright/test";
 import WebSocket from "ws";
 
 const READY_RGB = "rgb(135, 215, 135)";
-const TERMINAL_ORIGIN = "http://127.0.0.1:4173";
+const TERMINAL_PORT = process.env.BROWSER_TTY_E2E_PORT ?? "43117";
+const TERMINAL_ORIGIN = `http://127.0.0.1:${TERMINAL_PORT}`;
 const TERMINAL_WEBSOCKET_URL =
-  "ws://127.0.0.1:4173/terminal?cols=80&rows=24";
+  `ws://127.0.0.1:${TERMINAL_PORT}/terminal?cols=80&rows=24`;
 const WIDE_OUTPUT = "PTY_UNICODE:A界B🙂C café";
 
 interface TerminalPage {
@@ -12,8 +13,36 @@ interface TerminalPage {
   terminal: Locator;
 }
 
-async function openTerminal(page: Page): Promise<TerminalPage> {
-  const response = await page.goto("/");
+interface DebugRow {
+  id: string;
+  phase: "entering" | "present" | "exiting";
+  region: { start: number; end: number };
+  row: number | null;
+  targetY: number;
+  text: string;
+  velocity: number;
+  y: number;
+}
+
+interface DebugFrame {
+  rows: DebugRow[];
+  scrollbackCount: number;
+  scrollbackOffset: number;
+  timestamp: number;
+  usingAltScreen: boolean;
+}
+
+interface DebugState {
+  clear(): void;
+  frames: DebugFrame[];
+  sendRawInput(data: string): void;
+}
+
+async function openTerminal(
+  page: Page,
+  path = "/",
+): Promise<TerminalPage> {
+  const response = await page.goto(path);
   expect(response?.ok()).toBe(true);
 
   const terminal = page.getByTestId("terminal");
@@ -25,6 +54,79 @@ async function openTerminal(page: Page): Promise<TerminalPage> {
   await expect(terminal).toContainText("PTY_READY");
 
   return { input, terminal };
+}
+
+async function clearDebugFrames(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const debug = (
+      window as Window & { __browserTtyDebug?: DebugState }
+    ).__browserTtyDebug;
+    if (!debug) throw new Error("Terminal debug instrumentation is unavailable");
+    debug.clear();
+  });
+}
+
+async function debugFrames(page: Page): Promise<DebugFrame[]> {
+  return page.evaluate(() => {
+    const debug = (
+      window as Window & { __browserTtyDebug?: DebugState }
+    ).__browserTtyDebug;
+    if (!debug) throw new Error("Terminal debug instrumentation is unavailable");
+    return debug.frames;
+  });
+}
+
+async function sendDebugInput(page: Page, data: string): Promise<void> {
+  await page.evaluate((value) => {
+    const debug = (
+      window as Window & { __browserTtyDebug?: DebugState }
+    ).__browserTtyDebug;
+    if (!debug) throw new Error("Terminal debug instrumentation is unavailable");
+    debug.sendRawInput(value);
+  }, data);
+}
+
+async function activeRowTexts(page: Page): Promise<string[]> {
+  return page.locator(".terminal-row[data-row]").evaluateAll((rows) =>
+    rows
+      .map((row) => ({
+        index: Number((row as HTMLElement).dataset.row),
+        text: row.textContent?.trimEnd() ?? "",
+      }))
+      .sort((left, right) => left.index - right.index)
+      .map(({ text }) => text),
+  );
+}
+
+async function waitForLayoutFrames(page: Page): Promise<void> {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      }),
+  );
+}
+
+async function waitForAnimationToSettle(page: Page): Promise<void> {
+  await expect
+    .poll(async () => {
+      const frames = await debugFrames(page);
+      const last = frames.at(-1);
+      return Boolean(
+        last &&
+          last.rows.every(
+            (row) =>
+              row.phase === "present" &&
+              row.y === row.targetY &&
+              row.velocity === 0,
+          ),
+      );
+    })
+    .toBe(true);
+}
+
+function isFractional(value: number): boolean {
+  return Math.abs(value - Math.round(value)) > 0.001;
 }
 
 async function sendCommand(page: Page, input: Locator, command: string) {
@@ -49,7 +151,7 @@ function lastDimensions(
 }
 
 async function terminalUpgradeStatus(
-  host = "127.0.0.1:4173",
+  host = `127.0.0.1:${TERMINAL_PORT}`,
   origin = TERMINAL_ORIGIN,
 ): Promise<number> {
   return new Promise((resolve, reject) => {
@@ -162,6 +264,64 @@ test("propagates browser terminal resizes to the PTY", async ({ page }) => {
       );
     })
     .toBe(true);
+});
+
+test("remeasures responsive row spacing without a grid-size change", async ({
+  page,
+}) => {
+  const { terminal } = await openTerminal(page);
+  const readMetrics = () =>
+    terminal.locator(".terminal-rows").evaluate((rows) => {
+      const style = getComputedStyle(rows);
+      const firstRow = rows.querySelector<HTMLElement>(".terminal-row");
+      const secondRow = rows.querySelector<HTMLElement>(
+        ".terminal-row[data-row='1']",
+      );
+      const secondRowY = Number(
+        /translate3d\(0(?:px)?,\s*(-?[\d.]+)px/.exec(
+          secondRow?.style.transform ?? "",
+        )?.[1],
+      );
+      return {
+        cols: Number(style.getPropertyValue("--terminal-cols")),
+        computedRowHeight: Number.parseFloat(style.lineHeight),
+        inlineRowHeight: Number.parseFloat(firstRow?.style.height ?? ""),
+        rows: Number(style.getPropertyValue("--terminal-rows")),
+        secondRowY,
+      };
+    });
+
+  let matching:
+    | { before: Awaited<ReturnType<typeof readMetrics>>; after: Awaited<ReturnType<typeof readMetrics>> }
+    | undefined;
+  for (let width = 940; width < 980 && matching === undefined; width += 2) {
+    await page.setViewportSize({ height: 720, width });
+    await waitForLayoutFrames(page);
+    const before = await readMetrics();
+    await page.setViewportSize({ height: 720, width: width + 1 });
+    await waitForLayoutFrames(page);
+    const after = await readMetrics();
+    if (
+      before.cols === after.cols &&
+      before.rows === after.rows &&
+      Math.abs(before.computedRowHeight - after.computedRowHeight) > 0.001
+    ) {
+      matching = { after, before };
+    }
+  }
+
+  expect(matching).toBeDefined();
+  expect(matching?.after.inlineRowHeight).toBeCloseTo(
+    matching?.after.computedRowHeight ?? 0,
+    3,
+  );
+  expect(matching?.after.inlineRowHeight).not.toBe(
+    matching?.before.inlineRowHeight,
+  );
+  expect(matching?.after.secondRowY).toBeCloseTo(
+    matching?.after.computedRowHeight ?? 0,
+    3,
+  );
 });
 
 test("exposes one focused terminal without tab or split controls", async ({
@@ -289,4 +449,746 @@ test("reports the terminal process exit state", async ({ page }) => {
   await expect(terminal).toContainText("PTY_EXIT:0");
   await expect(status).toHaveAttribute("data-state", "exited");
   await expect(status).toContainText("Process exited (0)");
+});
+
+test("animates full-screen output through fractional rapid retargets", async ({
+  page,
+}) => {
+  const { input, terminal } = await openTerminal(page, "/?debug=1");
+  await clearDebugFrames(page);
+
+  await sendCommand(page, input, "smooth");
+  await expect(terminal).toContainText("SMOOTH_DONE");
+
+  await expect
+    .poll(async () => {
+      const frames = await debugFrames(page);
+      const previousById = new Map<string, DebugRow>();
+      let fractional = false;
+      let rapidRetarget = false;
+
+      for (const frame of frames) {
+        for (const row of frame.rows) {
+          fractional ||= isFractional(row.y);
+          const previous = previousById.get(row.id);
+          if (
+            previous &&
+            previous.targetY !== row.targetY &&
+            Math.abs(previous.y - previous.targetY) > 0.01 &&
+            Math.abs(row.y - row.targetY) > 0.01
+          ) {
+            rapidRetarget = true;
+          }
+          previousById.set(row.id, row);
+        }
+      }
+
+      const domFractional = await page.evaluate(() => {
+        const rows = document.querySelector<HTMLElement>(".terminal-rows");
+        if (!rows) return false;
+        const rowHeight = Number.parseFloat(getComputedStyle(rows).lineHeight);
+        if (!Number.isFinite(rowHeight) || rowHeight <= 0) return false;
+
+        return [...document.querySelectorAll<HTMLElement>(".terminal-row")].some(
+          (row) => {
+            const match =
+              /translate3d\(0(?:px)?,\s*(-?[\d.]+)px,\s*0(?:px)?\)/.exec(
+                row.style.transform,
+              );
+            if (!match) return false;
+            const rowCoordinate = Number(match[1]) / rowHeight;
+            return (
+              Number.isFinite(rowCoordinate) &&
+              Math.abs(rowCoordinate - Math.round(rowCoordinate)) > 0.001
+            );
+          },
+        );
+      });
+      return { domFractional, fractional, rapidRetarget };
+    })
+    .toEqual({ domFractional: true, fractional: true, rapidRetarget: true });
+
+  const movingTimestamps = (await debugFrames(page))
+    .filter((frame) =>
+      frame.rows.some(
+        (row) => row.y !== row.targetY || row.velocity !== 0,
+      ),
+    )
+    .map((frame) => frame.timestamp);
+  const movingGaps = movingTimestamps
+    .slice(1)
+    .map(
+      (timestamp, index) =>
+        timestamp - (movingTimestamps[index] ?? timestamp),
+    )
+    .sort((left, right) => left - right);
+  expect(movingGaps[Math.floor(movingGaps.length / 2)]).toBeLessThan(40);
+
+  await waitForAnimationToSettle(page);
+  const final = (await debugFrames(page)).at(-1);
+  expect(final?.rows).toHaveLength(
+    await terminal.locator(".terminal-row:not([aria-hidden='true'])").count(),
+  );
+});
+
+test("clips smooth motion to a partial terminal scroll region", async ({
+  page,
+}) => {
+  const { input, terminal } = await openTerminal(page, "/?debug=1");
+  await clearDebugFrames(page);
+
+  await sendCommand(page, input, "partial");
+  await expect(terminal).toContainText("PARTIAL_DONE");
+
+  await expect
+    .poll(async () => {
+      const frames = await debugFrames(page);
+      const movingInPartialRegion = frames.some((frame) =>
+        frame.rows.some(
+          (row) =>
+            row.region.start > 0 &&
+            row.region.end < frame.rows.filter((candidate) => candidate.row !== null).length &&
+            isFractional(row.y),
+        ),
+      );
+      const boundaryRows = frames.flatMap((frame) =>
+        frame.rows.filter((row) =>
+          /PARTIAL_(?:HEADER|FOOTER)/.test(row.text),
+        ),
+      );
+      const boundariesStationary =
+        boundaryRows.length > 0 &&
+        boundaryRows.every(
+          (row) => row.y === row.targetY && row.velocity === 0,
+        );
+      const clippedDomRow = await page.evaluate(() => {
+        const debug = (
+          window as Window & { __browserTtyDebug?: DebugState }
+        ).__browserTtyDebug;
+        const frame = debug?.frames.at(-1);
+        const rows = document.querySelector<HTMLElement>(".terminal-rows");
+        if (!frame || !rows) return false;
+        const rowHeight = Number.parseFloat(getComputedStyle(rows).lineHeight);
+        if (!Number.isFinite(rowHeight) || rowHeight <= 0) return false;
+
+        const sampleById = new Map(frame.rows.map((row) => [row.id, row]));
+        return [
+          ...document.querySelectorAll<HTMLElement>(
+            ".terminal-row[data-phase='entering'], .terminal-row[data-phase='exiting']",
+          ),
+        ].some((row) => {
+          const sample = sampleById.get(row.dataset.visualRow ?? "");
+          if (!sample || sample.region.start === 0) return false;
+          const insetValues = (
+            getComputedStyle(row).clipPath.match(/-?[\d.]+px/g) ?? []
+          ).map((value) => Number.parseFloat(value));
+          if (insetValues.length === 0) return false;
+          const topInset = insetValues[0] ?? 0;
+          const bottomInset =
+            insetValues.length <= 2
+              ? (insetValues[0] ?? 0)
+              : (insetValues[2] ?? 0);
+          const rowTop = sample.y * rowHeight;
+          const rowBottom = rowTop + rowHeight;
+          const regionTop = sample.region.start * rowHeight;
+          const regionBottom = sample.region.end * rowHeight;
+          const crossesTop = rowTop < regionTop && rowBottom > regionTop;
+          const crossesBottom = rowTop < regionBottom && rowBottom > regionBottom;
+          return (
+            (crossesTop && topInset > 0.01) ||
+            (crossesBottom && bottomInset > 0.01)
+          );
+        });
+      });
+
+      return { boundariesStationary, clippedDomRow, movingInPartialRegion };
+    })
+    .toEqual({
+      boundariesStationary: true,
+      clippedDomRow: true,
+      movingInPartialRegion: true,
+    });
+
+  await waitForAnimationToSettle(page);
+});
+
+test("animates semantic partial-region scrolls through repeated rows", async ({
+  page,
+}) => {
+  const { input, terminal } = await openTerminal(page, "/?debug=1");
+  await clearDebugFrames(page);
+
+  await sendCommand(page, input, "partial-repeated");
+  await expect(terminal).toContainText("PARTIAL_REPEAT_DONE");
+
+  await expect
+    .poll(async () =>
+      (await debugFrames(page)).some((frame) =>
+        frame.rows.some(
+          (row) =>
+            row.text.trim() === "PARTIAL_REPEAT" &&
+            row.region.start > 0 &&
+            row.region.end <
+              frame.rows.filter((candidate) => candidate.row !== null).length &&
+            isFractional(row.y),
+        ),
+      ),
+    )
+    .toBe(true);
+
+  const boundarySamples = (await debugFrames(page)).flatMap((frame) =>
+    frame.rows.filter((row) =>
+      /PARTIAL_REPEAT_(?:HEADER|FOOTER)/.test(row.text),
+    ),
+  );
+  expect(boundarySamples.length).toBeGreaterThan(0);
+  expect(
+    boundarySamples.every(
+      (row) => row.y === row.targetY && row.velocity === 0,
+    ),
+  ).toBe(true);
+});
+
+test("smoothly scrolls the alternate screen without leaking primary history", async ({
+  page,
+}) => {
+  const { input, terminal } = await openTerminal(page, "/?debug=1");
+  await clearDebugFrames(page);
+
+  await sendCommand(page, input, "alt-smooth");
+  await expect(terminal).toContainText("ALT_DONE");
+  await expect
+    .poll(async () =>
+      (await debugFrames(page)).some(
+        (frame) =>
+          frame.usingAltScreen &&
+          frame.scrollbackOffset === 0 &&
+          frame.rows.some((row) => isFractional(row.y)),
+      ),
+    )
+    .toBe(true);
+
+  await waitForAnimationToSettle(page);
+  await sendCommand(page, input, "alt-exit");
+  await expect(terminal).toContainText("ALT_EXITED");
+  await expect
+    .poll(async () => (await debugFrames(page)).at(-1)?.usingAltScreen)
+    .toBe(false);
+});
+
+test("animates semantic alternate-screen scrolls through repeated rows", async ({
+  page,
+}) => {
+  const { input, terminal } = await openTerminal(page, "/?debug=1");
+  await clearDebugFrames(page);
+
+  await sendCommand(page, input, "alt-repeated");
+  await expect(terminal).toContainText("ALT_REPEAT_DONE");
+  await expect
+    .poll(async () =>
+      (await debugFrames(page)).some(
+        (frame) =>
+          frame.usingAltScreen &&
+          frame.rows.some(
+            (row) =>
+              row.text.trim() === "ALT_REPEAT" && isFractional(row.y),
+          ),
+      ),
+    )
+    .toBe(true);
+});
+
+test("retains scroll semantics across split escape-sequence packets", async ({
+  page,
+}) => {
+  const { input, terminal } = await openTerminal(page, "/?debug=1");
+  await clearDebugFrames(page);
+
+  await sendCommand(page, input, "split-scroll");
+  await expect(terminal).toContainText("SPLIT_DONE");
+  await expect
+    .poll(async () => {
+      const frames = await debugFrames(page);
+      const targetsById = new Map<string, number>();
+      let twoRowRetarget = false;
+      let fractional = false;
+      for (const frame of frames) {
+        for (const row of frame.rows) {
+          fractional ||= isFractional(row.y);
+          const previousTarget = targetsById.get(row.id);
+          if (
+            previousTarget !== undefined &&
+            Math.abs(row.targetY - previousTarget) === 2
+          ) {
+            twoRowRetarget = true;
+          }
+          targetsById.set(row.id, row.targetY);
+        }
+      }
+      return { fractional, twoRowRetarget };
+    })
+    .toEqual({ fractional: true, twoRowRetarget: true });
+});
+
+test("does not animate a shifted-looking absolute redraw", async ({ page }) => {
+  const { input, terminal } = await openTerminal(page, "/?debug=1");
+  await clearDebugFrames(page);
+
+  await sendCommand(page, input, "absolute-redraw");
+  await expect(terminal).toContainText("REDRAW_DONE");
+
+  const frames = await debugFrames(page);
+  expect(frames.length).toBeGreaterThan(0);
+  expect(
+    frames.every((frame) =>
+      frame.rows.every(
+        (row) =>
+          row.phase === "present" &&
+          row.y === row.targetY &&
+          row.velocity === 0,
+      ),
+    ),
+  ).toBe(true);
+});
+
+test("cancels semantic motion when the same output redraws the screen", async ({
+  page,
+}) => {
+  const { input, terminal } = await openTerminal(page, "/?debug=1");
+  await clearDebugFrames(page);
+
+  await sendCommand(page, input, "scroll-redraw");
+  await expect(terminal).toContainText("SCROLL_REDRAW_DONE");
+
+  const completedFrames = (await debugFrames(page)).filter((frame) =>
+    frame.rows.some((row) => row.text.includes("SCROLL_REDRAW_DONE")),
+  );
+  expect(completedFrames.length).toBeGreaterThan(0);
+  expect(
+    completedFrames.every((frame) =>
+      frame.rows.every(
+        (row) =>
+          row.phase === "present" &&
+          row.y === row.targetY &&
+          row.velocity === 0,
+      ),
+    ),
+  ).toBe(true);
+});
+
+test("animates wheel scrollback and returns to live output on input", async ({
+  page,
+}) => {
+  const { input, terminal } = await openTerminal(page, "/?debug=1");
+  await sendCommand(page, input, "history 80");
+  await expect(terminal).toContainText("HISTORY_DONE");
+  await waitForAnimationToSettle(page);
+  await clearDebugFrames(page);
+  const activeRows = await terminal.locator(".terminal-row[data-row]").count();
+  await page.evaluate(() => {
+    const rows = document.querySelector(".terminal-rows");
+    if (!rows) throw new Error("Terminal rows are unavailable");
+    const state = {
+      added: 0,
+      observer: undefined as MutationObserver | undefined,
+      removed: 0,
+    };
+    state.observer = new MutationObserver((records) => {
+      for (const record of records) {
+        state.added += record.addedNodes.length;
+        state.removed += record.removedNodes.length;
+      }
+    });
+    state.observer.observe(rows, { childList: true });
+    (
+      window as Window & {
+        __rowChurnState?: typeof state;
+      }
+    ).__rowChurnState = state;
+  });
+
+  await terminal.hover();
+  await page.mouse.wheel(0, -180);
+  await expect
+    .poll(async () => Number(await terminal.getAttribute("data-scrollback-offset")))
+    .toBeGreaterThan(0);
+  await expect
+    .poll(async () =>
+      (await debugFrames(page)).some(
+        (frame) =>
+          frame.scrollbackOffset > 0 &&
+          frame.rows.some((row) => isFractional(row.y)),
+      ),
+    )
+    .toBe(true);
+  await waitForAnimationToSettle(page);
+
+  const churn = await page.evaluate(() => {
+    const state = (
+      window as Window & {
+        __rowChurnState?: {
+          added: number;
+          observer?: MutationObserver;
+          removed: number;
+        };
+      }
+    ).__rowChurnState;
+    state?.observer?.disconnect();
+    return { added: state?.added ?? Number.POSITIVE_INFINITY, removed: state?.removed ?? Number.POSITIVE_INFINITY };
+  });
+  expect(churn.added).toBeLessThanOrEqual(activeRows + 2);
+  expect(churn.removed).toBeLessThanOrEqual(activeRows + 2);
+
+  await sendCommand(page, input, "ping");
+  await expect(terminal).toHaveAttribute("data-scrollback-offset", "0");
+  await expect(terminal).toContainText("PTY_RESPONSE:pong");
+});
+
+test("paints DEC synchronized output as one completed transaction", async ({
+  page,
+}) => {
+  const { input, terminal } = await openTerminal(page, "/?debug=1");
+  await page.evaluate(() => {
+    const state = { observer: undefined as MutationObserver | undefined, seen: false };
+    state.observer = new MutationObserver(() => {
+      state.seen ||= document.body.textContent?.includes("SYNC_PARTIAL") ?? false;
+    });
+    state.observer.observe(document.body, {
+      characterData: true,
+      childList: true,
+      subtree: true,
+    });
+    (
+      window as Window & {
+        __syncMutationState?: typeof state;
+      }
+    ).__syncMutationState = state;
+  });
+
+  await sendCommand(page, input, "synchronized");
+  await expect(page).toHaveTitle(/SYNC_HOLDING/);
+  await waitForLayoutFrames(page);
+  await expect(terminal).not.toContainText("SYNC_PARTIAL");
+
+  await sendDebugInput(page, "synchronized-release\r");
+  await expect(terminal).toContainText("SYNC_DONE");
+
+  const partialPainted = await page.evaluate(() => {
+    const state = (
+      window as Window & {
+        __syncMutationState?: {
+          observer?: MutationObserver;
+          seen: boolean;
+        };
+      }
+    ).__syncMutationState;
+    state?.observer?.disconnect();
+    return state?.seen ?? true;
+  });
+  expect(partialPainted).toBe(false);
+  await expect(terminal).not.toContainText("SYNC_PARTIAL");
+});
+
+test("recovers a stalled synchronized-output transaction", async ({ page }) => {
+  const { input, terminal } = await openTerminal(page, "/?debug=1");
+
+  await sendCommand(page, input, "synchronized-timeout");
+  await expect(page).toHaveTitle(/SYNC_TIMEOUT_HOLDING/);
+  const holdingObservedAt = Date.now();
+  await waitForLayoutFrames(page);
+  await expect(terminal).not.toContainText("SYNC_TIMEOUT_VISIBLE");
+
+  await expect(terminal).toContainText("SYNC_TIMEOUT_VISIBLE", {
+    timeout: 5_000,
+  });
+  expect(Date.now() - holdingObservedAt).toBeGreaterThanOrEqual(700);
+});
+
+test("anchors history after the core scrollback ring is saturated", async ({
+  page,
+}) => {
+  const { input, terminal } = await openTerminal(page, "/?debug=1");
+  await sendCommand(page, input, "saturated-history");
+  await expect(terminal).toContainText("SATURATED_READY");
+  await waitForAnimationToSettle(page);
+
+  await terminal.hover();
+  await page.mouse.wheel(0, -600);
+  await expect
+    .poll(async () =>
+      Number(await terminal.getAttribute("data-scrollback-offset")),
+    )
+    .toBeGreaterThan(0);
+  const anchoredOffset = Number(
+    await terminal.getAttribute("data-scrollback-offset"),
+  );
+  const saturatedCount = Number(
+    await terminal.getAttribute("data-scrollback-count"),
+  );
+  expect(saturatedCount).toBeGreaterThan(0);
+  const anchoredRows = await activeRowTexts(page);
+
+  await sendDebugInput(page, "saturated-release\r");
+
+  await expect
+    .poll(async () =>
+      Number(await terminal.getAttribute("data-scrollback-offset")),
+      { timeout: 5_000 },
+    )
+    .toBe(anchoredOffset + 3);
+  await expect.poll(() => activeRowTexts(page)).toEqual(anchoredRows);
+  await expect(terminal).toHaveAttribute(
+    "data-scrollback-count",
+    String(saturatedCount),
+  );
+});
+
+test("bounds presentation rows during a production output burst", async ({
+  page,
+}) => {
+  const { input, terminal } = await openTerminal(page, "/?debug=1");
+  const rowCount = await terminal.locator(".terminal-rows").evaluate((rows) =>
+    Number(getComputedStyle(rows).getPropertyValue("--terminal-rows")),
+  );
+  await page.evaluate(() => {
+    const rows = document.querySelector(".terminal-rows");
+    if (!rows) throw new Error("Terminal rows are unavailable");
+    const state = {
+      maximum: rows.childElementCount,
+      observer: undefined as MutationObserver | undefined,
+    };
+    state.observer = new MutationObserver(() => {
+      state.maximum = Math.max(state.maximum, rows.childElementCount);
+    });
+    state.observer.observe(rows, { childList: true });
+    (
+      window as Window & {
+        __rowCountState?: typeof state;
+      }
+    ).__rowCountState = state;
+  });
+
+  await sendCommand(page, input, "burst");
+  await expect(terminal).toContainText("BURST_DONE", { timeout: 10_000 });
+  await waitForAnimationToSettle(page);
+
+  const maximumDomRows = await page.evaluate(() => {
+    const state = (
+      window as Window & {
+        __rowCountState?: {
+          maximum: number;
+          observer?: MutationObserver;
+        };
+      }
+    ).__rowCountState;
+    state?.observer?.disconnect();
+    return state?.maximum ?? Number.POSITIVE_INFINITY;
+  });
+  expect(maximumDomRows).toBeLessThanOrEqual(rowCount * 2);
+  expect(
+    Math.max(...(await debugFrames(page)).map((frame) => frame.rows.length)),
+  ).toBeLessThanOrEqual(rowCount * 2);
+});
+
+test("keeps a maximum-size terminal responsive during bulk output", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 2_400, height: 4_400 });
+  const { input, terminal } = await openTerminal(page);
+  await expect(terminal.locator(".terminal-rows")).toHaveCSS(
+    "--terminal-cols",
+    "256",
+  );
+  await expect(terminal.locator(".terminal-rows")).toHaveCSS(
+    "--terminal-rows",
+    "200",
+  );
+
+  await page.evaluate(() => {
+    const state = {
+      done: false,
+      frames: 0,
+      longestTask: 0,
+      observer: undefined as PerformanceObserver | undefined,
+      startedAt: performance.now(),
+      totalLongTask: 0,
+    };
+    if (typeof PerformanceObserver === "function") {
+      state.observer = new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) {
+          state.longestTask = Math.max(state.longestTask, entry.duration);
+          state.totalLongTask += entry.duration;
+        }
+      });
+      state.observer.observe({ entryTypes: ["longtask"] });
+    }
+    const heartbeat = () => {
+      state.frames += 1;
+      if (!state.done) requestAnimationFrame(heartbeat);
+    };
+    requestAnimationFrame(heartbeat);
+    (
+      window as Window & {
+        __bulkPerformanceState?: typeof state;
+      }
+    ).__bulkPerformanceState = state;
+  });
+
+  await sendCommand(page, input, "burst");
+  await expect(terminal).toContainText("BURST_DONE", { timeout: 10_000 });
+  const metrics = await page.evaluate(() => {
+    const state = (
+      window as Window & {
+        __bulkPerformanceState?: {
+          done: boolean;
+          frames: number;
+          longestTask: number;
+          observer?: PerformanceObserver;
+          startedAt: number;
+          totalLongTask: number;
+        };
+      }
+    ).__bulkPerformanceState;
+    if (!state) throw new Error("Bulk performance state is unavailable");
+    state.done = true;
+    state.observer?.disconnect();
+    return {
+      duration: performance.now() - state.startedAt,
+      frames: state.frames,
+      longestTask: state.longestTask,
+      totalLongTask: state.totalLongTask,
+    };
+  });
+
+  expect(metrics.duration).toBeLessThan(3_000);
+  expect(metrics.frames).toBeGreaterThan(1);
+  expect(metrics.longestTask).toBeLessThan(500);
+  expect(metrics.totalLongTask).toBeLessThan(1_500);
+
+  // Exercise animation at a realistic 4K-class viewport. The preceding bulk
+  // assertions intentionally use the absolute 256x200 protocol maximum.
+  await page.setViewportSize({ width: 2_400, height: 2_200 });
+  await expect
+    .poll(() =>
+      terminal.locator(".terminal-rows").evaluate((rows) =>
+        Number(getComputedStyle(rows).getPropertyValue("--terminal-rows")),
+      ),
+    )
+    .toBeLessThanOrEqual(110);
+  expect(
+    await terminal.locator(".terminal-rows").evaluate((rows) =>
+      Number(getComputedStyle(rows).getPropertyValue("--terminal-rows")),
+    ),
+  ).toBeGreaterThanOrEqual(80);
+
+  await page.evaluate(() => {
+    const terminal = document.querySelector<HTMLElement>(".terminal");
+    if (!terminal) throw new Error("Terminal is unavailable");
+    const state = { done: false, timestamps: [] as number[] };
+    const sample = (timestamp: number) => {
+      if (
+        document.querySelector(
+          ".terminal-rows[style*='will-change: transform'], .terminal-row[style*='will-change: transform']",
+        )
+      ) {
+        state.timestamps.push(timestamp);
+      }
+      if (!state.done) requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+    (
+      window as Window & {
+        __animationPerformanceState?: typeof state;
+      }
+    ).__animationPerformanceState = state;
+    terminal.dispatchEvent(
+      new WheelEvent("wheel", {
+        bubbles: true,
+        cancelable: true,
+        deltaY: -80,
+        deltaMode: WheelEvent.DOM_DELTA_PIXEL,
+      }),
+    );
+  });
+  await expect(terminal).not.toHaveAttribute("data-scrollback-offset", "0");
+  await expect
+    .poll(() =>
+      terminal
+        .locator(
+          ".terminal-rows[style*='will-change: transform'], .terminal-row[style*='will-change: transform']",
+        )
+        .count(),
+    )
+    .toBeGreaterThan(0);
+  await expect
+    .poll(() =>
+      terminal
+        .locator(
+          ".terminal-rows[style*='will-change: transform'], .terminal-row[style*='will-change: transform']",
+        )
+        .count(),
+    )
+    .toBe(0);
+  const animationMetrics = await page.evaluate(() => {
+    const state = (
+      window as Window & {
+        __animationPerformanceState?: {
+          done: boolean;
+          timestamps: number[];
+        };
+      }
+    ).__animationPerformanceState;
+    if (!state) throw new Error("Animation performance state is unavailable");
+    state.done = true;
+    const gaps = state.timestamps
+      .slice(1)
+      .map((timestamp, index) => timestamp - (state.timestamps[index] ?? timestamp))
+      .sort((left, right) => left - right);
+    const percentile = (fraction: number) =>
+      gaps[Math.min(gaps.length - 1, Math.floor(gaps.length * fraction))] ??
+      Number.POSITIVE_INFINITY;
+    return {
+      frames: state.timestamps.length,
+      medianGap: percentile(0.5),
+      p95Gap: percentile(0.95),
+    };
+  });
+  expect(animationMetrics.frames).toBeGreaterThan(5);
+  // Nix's headless Chromium uses software compositing for this 4K-class
+  // viewport. Keep it responsive there while the ordinary-grid assertion
+  // above enforces sub-40ms animation cadence.
+  expect(animationMetrics.medianGap).toBeLessThanOrEqual(120);
+  expect(animationMetrics.p95Gap).toBeLessThanOrEqual(240);
+});
+
+test("snaps every scroll frame when reduced motion is requested", async ({
+  browser,
+}) => {
+  const context = await browser.newContext({
+    baseURL: TERMINAL_ORIGIN,
+    reducedMotion: "reduce",
+  });
+  const page = await context.newPage();
+
+  try {
+    const { input, terminal } = await openTerminal(page, "/?debug=1");
+    await clearDebugFrames(page);
+    await sendCommand(page, input, "smooth");
+    await expect(terminal).toContainText("SMOOTH_DONE");
+
+    const frames = await debugFrames(page);
+    expect(frames.length).toBeGreaterThan(1);
+    expect(
+      frames.every((frame) =>
+        frame.rows.every(
+          (row) =>
+            row.phase === "present" &&
+            row.y === row.targetY &&
+            row.velocity === 0,
+        ),
+      ),
+    ).toBe(true);
+  } finally {
+    await context.close();
+  }
 });

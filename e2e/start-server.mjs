@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 
 process.env.HOST = "127.0.0.1";
-process.env.PORT = "4173";
+process.env.PORT = process.env.BROWSER_TTY_E2E_PORT ?? "43117";
 process.env.BROWSER_TTY_COMMAND = process.execPath;
 process.env.BROWSER_TTY_ARGS = JSON.stringify([
   fileURLToPath(new URL("./fixtures/terminal-fixture.mjs", import.meta.url)),
