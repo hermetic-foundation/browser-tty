@@ -408,6 +408,21 @@ describe("terminal pointer focus", () => {
 });
 
 describe("terminal application mouse input", () => {
+  it("never sends secondary clicks to DEC mouse applications", () => {
+    const fixture = pointerInputFixture({ mode: 1002, sgr: true, focus: false });
+    const down = pointerEvent("pointerdown", {
+      button: 2,
+      buttons: 2,
+      pointerId: 17,
+    });
+
+    fixture.root.dispatchEvent(down);
+
+    expect(down.defaultPrevented).toBe(true);
+    expect(fixture.sent).toEqual([]);
+    fixture.input.destroy();
+  });
+
   it("reports press and release in mode 1000 but suppresses motion", () => {
     vi.stubGlobal("window", {
       getSelection: () => ({ isCollapsed: true, toString: () => "" }),

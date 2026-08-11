@@ -726,6 +726,110 @@ test("keeps mouse-dragged terminal text selected", async ({ page }) => {
   await expect(input).not.toBeFocused();
 });
 
+test("copies selected Unicode text from the terminal context menu", async ({
+  context,
+  page,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], {
+    origin: TERMINAL_ORIGIN,
+  });
+  const { input, terminal } = await openTerminal(page);
+  await sendCommand(page, input, "unicode");
+  const wideRow = terminal.locator(".terminal-row", {
+    hasText: WIDE_OUTPUT,
+  });
+  await expect(wideRow).toHaveCount(1);
+
+  await wideRow.evaluate((row, wanted) => {
+    const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    let node: Node | null;
+    while ((node = walker.nextNode()) !== null) {
+      const start = node.textContent?.indexOf(wanted) ?? -1;
+      if (start < 0) continue;
+      const range = document.createRange();
+      range.setStart(node, start);
+      range.setEnd(node, start + wanted.length);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      return;
+    }
+    throw new Error("Unicode terminal text was not found in one render run");
+  }, WIDE_OUTPUT);
+
+  await wideRow.click({ button: "right" });
+  const menu = page.getByTestId("terminal-context-menu");
+  await expect(menu).toBeVisible();
+  await menu.getByRole("menuitem", { name: "Copy" }).click();
+  await expect(menu).toBeHidden();
+  await expect
+    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+    .toBe(WIDE_OUTPUT);
+});
+
+test("pastes clipboard text through bracketed paste from the context menu", async ({
+  context,
+  page,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], {
+    origin: TERMINAL_ORIGIN,
+  });
+  const { terminal } = await openTerminal(page);
+  const pastedText = "context first\nwide 界🙂 second";
+  await page.evaluate(
+    (text) => navigator.clipboard.writeText(text),
+    pastedText,
+  );
+
+  await terminal.click({ button: "right", position: { x: 40, y: 40 } });
+  const menu = page.getByTestId("terminal-context-menu");
+  await expect(menu).toBeVisible();
+  await menu.getByRole("menuitem", { name: "Paste" }).click();
+
+  await expect(terminal).toContainText(
+    `PTY_PASTE:${JSON.stringify(pastedText)}`,
+  );
+  await expect(menu).toBeHidden();
+});
+
+test("keeps right click local while application mouse reporting is active", async ({
+  page,
+}) => {
+  const { input, terminal } = await openTerminal(page, "/?debug=1");
+  await sendCommand(page, input, "mouse-1002");
+  await expect(terminal).toContainText("MOUSE_1002_READY");
+
+  const point = await terminalCellPoint(terminal, 5, 7);
+  await page.mouse.move(point.x, point.y);
+  await page.mouse.down({ button: "right" });
+  await page.mouse.up({ button: "right" });
+  const menu = page.getByTestId("terminal-context-menu");
+  await expect(menu).toBeVisible();
+  expect(await inputReports(page, terminal, "right-click-local")).toEqual([]);
+
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  expect(await inputReports(page, terminal, "right-click-dismiss")).toEqual([]);
+});
+
+test("opens and dismisses clipboard actions from the keyboard", async ({
+  page,
+}) => {
+  const { input } = await openTerminal(page);
+  await page.evaluate(() => window.getSelection()?.removeAllRanges());
+  await input.focus();
+  await page.keyboard.press("Shift+F10");
+
+  const menu = page.getByTestId("terminal-context-menu");
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: "Copy" })).toBeDisabled();
+  await expect(menu.getByRole("menuitem", { name: "Paste" })).toBeFocused();
+
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  await expect(input).toBeFocused();
+});
+
 test("reports SGR press and release without motion in mode 1000", async ({
   page,
 }) => {
