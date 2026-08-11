@@ -65,7 +65,7 @@
             pname = "browser-tty";
             version = "0.1.0";
             src = ./.;
-            nativeBuildInputs = [ nodejs pkgs.makeWrapper ];
+            nativeBuildInputs = [ nodejs pkgs.makeWrapper pkgs.desktop-file-utils ];
             BROWSER_TTY_WTERM_WASM = "${wtermWasm}/wterm.wasm";
             configurePhase = ''
               runHook preConfigure
@@ -80,7 +80,7 @@
             '';
             installPhase = ''
               runHook preInstall
-              mkdir -p $out/bin $out/lib/browser-tty
+              mkdir -p $out/bin $out/lib/browser-tty $out/share/applications $out/share/systemd/user
               cp -r dist package.json $out/lib/browser-tty/
               ln -s ${runtimeNodeModules}/node_modules $out/lib/browser-tty/node_modules
               makeWrapper ${runtimeNodejs}/bin/node $out/bin/browser-tty \
@@ -88,6 +88,17 @@
                 --set NODE_ENV production \
                 --set-default BROWSER_TTY_COMMAND ${pkgs.bashInteractive}/bin/bash \
                 --set BROWSER_TTY_PUBLIC_DIR "$out/lib/browser-tty/dist/client"
+              makeWrapper ${runtimeNodejs}/bin/node $out/bin/browser-tty-launch \
+                --add-flags "$out/lib/browser-tty/dist/launcher/index.js" \
+                --set-default BROWSER_TTY_SYSTEMCTL ${pkgs.systemd}/bin/systemctl \
+                --set-default BROWSER_TTY_OPEN_COMMAND ${pkgs.xdg-utils}/bin/xdg-open \
+                --set-default BROWSER_TTY_NOTIFY_COMMAND ${pkgs.libnotify}/bin/notify-send
+              install -Dm444 nix/browser-tty.desktop \
+                $out/share/applications/browser-tty.desktop
+              substitute nix/browser-tty.service.in \
+                $out/share/systemd/user/browser-tty.service \
+                --replace-fail @browser_tty@ "$out"
+              desktop-file-validate $out/share/applications/browser-tty.desktop
               runHook postInstall
             '';
           };

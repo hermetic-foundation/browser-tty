@@ -8,7 +8,7 @@
   },
   "scripts": {
     "dev": "tsx server/index.ts --dev",
-    "build": "vite build && esbuild server/index.ts --bundle --platform=node --format=esm --minify --legal-comments=none --external:node-pty --external:vite --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\" --outfile=dist/server/index.js",
+    "build": "vite build && esbuild server/index.ts --bundle --platform=node --format=esm --minify --legal-comments=none --external:node-pty --external:vite --banner:js=\"import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);\" --outfile=dist/server/index.js && esbuild launcher/index.ts --bundle --platform=node --format=esm --minify --legal-comments=none --outfile=dist/launcher/index.js",
     "start": "node dist/server/index.js",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit",
     "test": "npm run typecheck && npm run test:unit",

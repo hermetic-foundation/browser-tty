@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Browser Terminal
+Comment=Open a smooth-scrolling terminal in the default browser
+Exec=browser-tty-launch
+TryExec=browser-tty-launch
+Icon=utilities-terminal
+Terminal=false
+Categories=System;TerminalEmulator;
+StartupNotify=true

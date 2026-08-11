@@ -1,0 +1,16 @@
+[Unit]
+Description=Browser terminal service
+Documentation=https://github.com/hermetic-foundation/browser-tty
+After=graphical-session-pre.target
+
+[Service]
+Type=simple
+Environment=HOST=127.0.0.1
+Environment=PORT=0
+Environment=BROWSER_TTY_RUNTIME_DIR=%t/browser-tty
+ExecStart=@browser_tty@/bin/browser-tty
+Restart=on-failure
+RestartSec=1s
+
+[Install]
+WantedBy=default.target
