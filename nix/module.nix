@@ -52,6 +52,11 @@ in
       description = "Browser terminal service";
       documentation = [ "https://github.com/hermetic-foundation/browser-tty" ];
       after = [ "graphical-session-pre.target" ];
+      # NixOS otherwise gives user services only its minimal default utility
+      # path. The PTY must see the same declarative system packages as a local
+      # login shell, while user-profile and direnv additions remain the shell's
+      # responsibility.
+      path = [ config.system.path ];
       environment = {
         HOST = "127.0.0.1";
         PORT = "0";

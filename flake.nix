@@ -247,6 +247,11 @@
               machine.wait_for_unit("user@1000.service")
               machine.succeed("systemctl --machine=terminal@ --user start browser-tty.service")
               machine.wait_until_succeeds("test -s /run/user/1000/browser-tty/endpoint.json")
+              machine.succeed(
+                "pid=$(systemctl --machine=terminal@ --user show browser-tty.service -p MainPID --value); "
+                "path=$(tr '\\0' '\\n' < /proc/$pid/environ | sed -n 's/^PATH=//p'); "
+                "PATH=$path command -v jq"
+              )
               machine.succeed("test $(stat -c %a /run/user/1000/browser-tty) = 700")
               machine.succeed("test $(stat -c %a /run/user/1000/browser-tty/endpoint.json) = 600")
               machine.succeed("test $(jq -r .host /run/user/1000/browser-tty/endpoint.json) = 127.0.0.1")
