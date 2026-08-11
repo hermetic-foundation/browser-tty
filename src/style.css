@@ -99,6 +99,58 @@ textarea {
   white-space: pre;
 }
 
+.terminal-rows ::selection {
+  color: var(--terminal-bg);
+  background: #8aadf4;
+}
+
+.terminal-context-menu {
+  position: absolute;
+  z-index: 10;
+  min-width: 9rem;
+  padding: 0.3rem;
+  border: 1px solid var(--terminal-border);
+  border-radius: 0.45rem;
+  color: var(--terminal-fg);
+  background: color-mix(in srgb, var(--terminal-bg) 94%, white 6%);
+  box-shadow: 0 0.6rem 1.8rem #0008;
+  user-select: none;
+}
+
+.terminal-context-menu[hidden] {
+  display: none;
+}
+
+.terminal-context-menu-item {
+  display: block;
+  width: 100%;
+  padding: 0.4rem 0.65rem;
+  border: 0;
+  border-radius: 0.3rem;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+}
+
+.terminal-context-menu-item:hover:not(:disabled),
+.terminal-context-menu-item:focus-visible {
+  background: color-mix(in srgb, var(--terminal-accent) 28%, transparent);
+  outline: none;
+}
+
+.terminal-context-menu-item:disabled {
+  opacity: 0.45;
+}
+
+.terminal-context-menu-status:not(:empty) {
+  max-width: 16rem;
+  padding: 0.35rem 0.65rem 0.2rem;
+  color: var(--terminal-muted);
+  font-size: 0.75em;
+  white-space: normal;
+}
+
 .terminal-cursor {
   color: var(--terminal-bg) !important;
   background: var(--terminal-cursor) !important;

@@ -1,0 +1,196 @@
+export interface TerminalClipboard {
+  readText(): Promise<string>;
+  writeText(text: string): Promise<void>;
+}
+
+export function terminalSelectionText(
+  root: Pick<HTMLElement, "contains">,
+  selection: Pick<
+    Selection,
+    "anchorNode" | "focusNode" | "isCollapsed" | "toString"
+  > | null,
+): string | undefined {
+  if (
+    selection === null ||
+    selection.isCollapsed ||
+    selection.anchorNode === null ||
+    selection.focusNode === null ||
+    !root.contains(selection.anchorNode) ||
+    !root.contains(selection.focusNode)
+  ) {
+    return undefined;
+  }
+
+  const text = selection.toString().replaceAll("\r\n", "\n");
+  if (text.length === 0) return undefined;
+
+  // Terminal rows are rendered at full grid width. Browser selection can
+  // include those display-only blanks when a drag crosses row boundaries.
+  return text
+    .split("\n")
+    .map((line) => line.trimEnd())
+    .join("\n");
+}
+
+export interface TerminalContextMenuOptions {
+  readonly clipboard?: TerminalClipboard;
+  readonly focusTerminal: () => void;
+  readonly onPaste: (text: string) => void;
+}
+
+export class TerminalContextMenu {
+  private readonly menu: HTMLElement;
+  private readonly copyButton: HTMLButtonElement;
+  private readonly pasteButton: HTMLButtonElement;
+  private readonly status: HTMLElement;
+  private destroyed = false;
+
+  public constructor(
+    private readonly root: HTMLElement,
+    private readonly options: TerminalContextMenuOptions,
+  ) {
+    const document = root.ownerDocument;
+    this.menu = document.createElement("div");
+    this.menu.className = "terminal-context-menu";
+    this.menu.dataset.testid = "terminal-context-menu";
+    this.menu.setAttribute("role", "menu");
+    this.menu.setAttribute("aria-label", "Terminal clipboard actions");
+    this.menu.hidden = true;
+
+    this.copyButton = this.makeItem("Copy", this.copy);
+    this.pasteButton = this.makeItem("Paste", this.paste);
+    this.status = document.createElement("div");
+    this.status.className = "terminal-context-menu-status";
+    this.status.setAttribute("role", "status");
+    this.status.setAttribute("aria-live", "polite");
+    this.menu.append(this.copyButton, this.pasteButton, this.status);
+    root.append(this.menu);
+
+    document.addEventListener("pointerdown", this.onDocumentPointerDown, true);
+    document.addEventListener("keydown", this.onDocumentKeyDown, true);
+    document.defaultView?.addEventListener("resize", this.close);
+    root.addEventListener("wheel", this.close);
+  }
+
+  public open(clientX: number, clientY: number): void {
+    if (this.destroyed) return;
+    const selection = this.root.ownerDocument.getSelection();
+    this.copyButton.disabled =
+      this.options.clipboard === undefined ||
+      terminalSelectionText(this.root, selection) === undefined;
+    this.pasteButton.disabled = this.options.clipboard === undefined;
+    this.status.textContent =
+      this.options.clipboard === undefined ? "Clipboard access unavailable" : "";
+    this.menu.hidden = false;
+
+    const bounds = this.root.getBoundingClientRect();
+    this.menu.style.left = `${Math.max(0, clientX - bounds.left)}px`;
+    this.menu.style.top = `${Math.max(0, clientY - bounds.top)}px`;
+    requestAnimationFrame(() => {
+      if (this.menu.hidden) return;
+      const menuBounds = this.menu.getBoundingClientRect();
+      this.menu.style.left = `${Math.max(
+        0,
+        Math.min(clientX - bounds.left, bounds.width - menuBounds.width),
+      )}px`;
+      this.menu.style.top = `${Math.max(
+        0,
+        Math.min(clientY - bounds.top, bounds.height - menuBounds.height),
+      )}px`;
+    });
+    (this.copyButton.disabled ? this.pasteButton : this.copyButton).focus({
+      preventScroll: true,
+    });
+  }
+
+  public close = (): void => {
+    if (this.menu.hidden) return;
+    this.menu.hidden = true;
+    this.status.textContent = "";
+  };
+
+  public destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.menu.hidden = true;
+    const document = this.root.ownerDocument;
+    document.removeEventListener("pointerdown", this.onDocumentPointerDown, true);
+    document.removeEventListener("keydown", this.onDocumentKeyDown, true);
+    document.defaultView?.removeEventListener("resize", this.close);
+    this.root.removeEventListener("wheel", this.close);
+    this.menu.remove();
+  }
+
+  private makeItem(
+    label: string,
+    activate: () => Promise<void>,
+  ): HTMLButtonElement {
+    const button = this.root.ownerDocument.createElement("button");
+    button.type = "button";
+    button.className = "terminal-context-menu-item";
+    button.setAttribute("role", "menuitem");
+    button.textContent = label;
+    button.addEventListener("click", () => void activate());
+    return button;
+  }
+
+  private readonly copy = async (): Promise<void> => {
+    const clipboard = this.options.clipboard;
+    const text = terminalSelectionText(
+      this.root,
+      this.root.ownerDocument.getSelection(),
+    );
+    if (clipboard === undefined || text === undefined) return;
+    try {
+      await clipboard.writeText(text);
+      this.close();
+      this.options.focusTerminal();
+    } catch {
+      this.status.textContent = "Copy denied by the browser";
+      this.copyButton.focus({ preventScroll: true });
+    }
+  };
+
+  private readonly paste = async (): Promise<void> => {
+    const clipboard = this.options.clipboard;
+    if (clipboard === undefined) return;
+    try {
+      const text = await clipboard.readText();
+      if (text.length > 0) this.options.onPaste(text);
+      this.close();
+      this.options.focusTerminal();
+    } catch {
+      this.status.textContent = "Paste denied by the browser";
+      this.pasteButton.focus({ preventScroll: true });
+    }
+  };
+
+  private readonly onDocumentPointerDown = (event: PointerEvent): void => {
+    if (!this.menu.hidden && !this.menu.contains(event.target as Node)) {
+      this.close();
+    }
+  };
+
+  private readonly onDocumentKeyDown = (event: KeyboardEvent): void => {
+    if (this.menu.hidden) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      this.close();
+      this.options.focusTerminal();
+      return;
+    }
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    event.preventDefault();
+    const items = [this.copyButton, this.pasteButton].filter(
+      (item) => !item.disabled,
+    );
+    if (items.length === 0) return;
+    const current = items.indexOf(
+      this.root.ownerDocument.activeElement as HTMLButtonElement,
+    );
+    const delta = event.key === "ArrowDown" ? 1 : -1;
+    items[(current + delta + items.length) % items.length]?.focus({
+      preventScroll: true,
+    });
+  };
+}

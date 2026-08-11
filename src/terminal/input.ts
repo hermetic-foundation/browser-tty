@@ -1,4 +1,5 @@
 import type { TerminalCore } from "@wterm/core";
+import { TerminalContextMenu } from "./context-menu.js";
 import {
   encodeMouseReport,
   focusReport,
@@ -218,6 +219,7 @@ export class TerminalInput {
     | ((clientX: number, clientY: number) => TerminalCell | undefined)
     | undefined;
   private readonly sendProtocol: (data: EncodedTerminalInput) => void;
+  private readonly contextMenu: TerminalContextMenu | undefined;
 
   public constructor(
     private readonly root: HTMLElement,
@@ -228,6 +230,15 @@ export class TerminalInput {
   ) {
     this.hitTestCell = options.hitTestCell;
     this.sendProtocol = options.sendProtocol ?? send;
+    if (typeof root.ownerDocument.createElement === "function") {
+      const clipboard = root.ownerDocument.defaultView?.navigator.clipboard;
+      this.contextMenu = new TerminalContextMenu(root, {
+        ...(clipboard === undefined ? {} : { clipboard }),
+        focusTerminal: () => this.focus(),
+        onPaste: (text) =>
+          this.send(preparePaste(text, this.core.bracketedPaste())),
+      });
+    }
     textarea.addEventListener("keydown", this.onKeyDown);
     textarea.addEventListener("paste", this.onPaste);
     textarea.addEventListener("compositionstart", this.onCompositionStart);
@@ -279,6 +290,7 @@ export class TerminalInput {
     );
     this.root.removeEventListener("contextmenu", this.onContextMenu);
     this.root.removeEventListener("pointerup", this.onPointerFocus);
+    this.contextMenu?.destroy();
     this.clearActivePointer();
     this.textarea.blur();
     this.root.classList.remove("is-focused");
@@ -312,7 +324,7 @@ export class TerminalInput {
     // A browser-owned gesture must remain browser-owned through pointerup.
     // Focusing the hidden textarea here can collapse a Shift selection before
     // Chromium completes its native selection default action.
-    if (event.shiftKey || event.metaKey) return;
+    if (event.button !== 0 || event.shiftKey || event.metaKey) return;
     if (shouldFocusAfterPointerUp(window.getSelection())) this.focus();
   };
 
@@ -360,6 +372,19 @@ export class TerminalInput {
 
   private readonly onKeyDown = (event: KeyboardEvent): void => {
     if (this.composing || event.isComposing) return;
+
+    if (
+      event.key === "ContextMenu" ||
+      (event.key === "F10" && event.shiftKey)
+    ) {
+      event.preventDefault();
+      const bounds = this.root.getBoundingClientRect();
+      this.contextMenu?.open(
+        bounds.left + bounds.width / 2,
+        bounds.top + bounds.height / 2,
+      );
+      return;
+    }
 
     const key = event.key.toLowerCase();
     // Keep the conventional copy chord distinct from an unshifted interrupt.
@@ -412,6 +437,13 @@ export class TerminalInput {
 
   private readonly onPointerDown = (event: PointerEvent): void => {
     if (event.pointerType !== "mouse" || this.activePointer !== undefined) {
+      return;
+    }
+
+    // Secondary click always belongs to the local clipboard menu, even when
+    // an application has enabled DEC mouse reporting.
+    if (event.button !== 0) {
+      if (event.button === 2) event.preventDefault();
       return;
     }
 
@@ -508,13 +540,9 @@ export class TerminalInput {
   };
 
   private readonly onContextMenu = (event: MouseEvent): void => {
-    if (
-      this.mouseTrackingMode() !== 0 &&
-      !event.shiftKey &&
-      !event.metaKey
-    ) {
-      event.preventDefault();
-    }
+    event.preventDefault();
+    this.finishActivePointer();
+    this.contextMenu?.open(event.clientX, event.clientY);
   };
 
   private finishActivePointer(event?: PointerEvent): void {
