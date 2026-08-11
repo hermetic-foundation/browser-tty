@@ -203,7 +203,17 @@ export class TerminalSocket {
     socket.addEventListener("message", (event) => {
       if (this.socket !== socket) return;
       if (event.data instanceof ArrayBuffer) {
-        this.callbacks.onData(new Uint8Array(event.data));
+        const data = new Uint8Array(event.data);
+        this.callbacks.onData(data);
+        if (
+          data.byteLength > 0 &&
+          this.socket === socket &&
+          socket.readyState === WebSocket.OPEN
+        ) {
+          socket.send(
+            JSON.stringify({ type: "output-ack", bytes: data.byteLength }),
+          );
+        }
         return;
       }
       if (typeof event.data === "string") this.handleTextMessage(event.data);

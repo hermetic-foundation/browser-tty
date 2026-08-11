@@ -106,6 +106,12 @@ class FakeWebSocket extends EventTarget {
     this.dispatchEvent(new Event("error"));
   }
 
+  public receive(data: ArrayBuffer | string): void {
+    const event = new Event("message");
+    Object.defineProperty(event, "data", { value: data });
+    this.dispatchEvent(event);
+  }
+
   public close(code = 1000, reason = ""): void {
     this.readyState = FakeWebSocket.CLOSED;
     const event = new Event("close");
@@ -144,6 +150,42 @@ function socketFixture() {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("terminal input queue", () => {
+  it("acknowledges binary output only after delivering it", () => {
+    const { client, callbacks } = socketFixture();
+    client.resize(80, 24);
+    client.connect();
+    const socket = sockets[0];
+    socket?.open();
+    const output = Uint8Array.of(1, 2, 3, 4).buffer;
+    const acknowledgement = JSON.stringify({ type: "output-ack", bytes: 4 });
+    let acknowledgedDuringDelivery = true;
+    vi.mocked(callbacks.onData).mockImplementation(() => {
+      acknowledgedDuringDelivery =
+        socket?.sent.includes(acknowledgement) ?? false;
+    });
+
+    socket?.receive(output);
+
+    expect(callbacks.onData).toHaveBeenCalledWith(Uint8Array.of(1, 2, 3, 4));
+    expect(acknowledgedDuringDelivery).toBe(false);
+    expect(socket?.sent).toContain(acknowledgement);
+  });
+
+  it("does not acknowledge output after delivery closes the socket", () => {
+    const { client, callbacks } = socketFixture();
+    client.resize(80, 24);
+    client.connect();
+    const socket = sockets[0];
+    socket?.open();
+    vi.mocked(callbacks.onData).mockImplementation(() => client.close());
+
+    socket?.receive(Uint8Array.of(1, 2, 3, 4).buffer);
+
+    expect(socket?.sent).not.toContain(
+      JSON.stringify({ type: "output-ack", bytes: 4 }),
+    );
+  });
+
   it("reports a clean close initiated by the remote peer", () => {
     const { client, callbacks } = socketFixture();
     client.resize(80, 24);

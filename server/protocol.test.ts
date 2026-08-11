@@ -15,6 +15,13 @@ describe("parseClientControl", () => {
     });
   });
 
+  it("accepts a bounded output acknowledgement", () => {
+    expect(parseClientControl('{"type":"output-ack","bytes":65536}')).toEqual({
+      ok: true,
+      control: { type: "output-ack", bytes: 65_536 },
+    });
+  });
+
   it.each([
     '{"type":"resize","cols":1,"rows":24}',
     '{"type":"resize","cols":257,"rows":24}',
@@ -32,6 +39,14 @@ describe("parseClientControl", () => {
       expect(parseClientControl(message)).toMatchObject({ ok: false });
     },
   );
+
+  it.each([
+    '{"type":"output-ack","bytes":0}',
+    '{"type":"output-ack","bytes":1.5}',
+    '{"type":"output-ack","bytes":16777217}',
+  ])("rejects an invalid output acknowledgement: %s", (message) => {
+    expect(parseClientControl(message)).toMatchObject({ ok: false });
+  });
 });
 
 describe("parseInitialTerminalSize", () => {

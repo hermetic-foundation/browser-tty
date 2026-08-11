@@ -9,10 +9,28 @@ import {
 } from "./protocol.js";
 
 const MAX_BUFFERED_OUTPUT_BYTES = 4 * 1024 * 1024;
+const PAUSE_UNACKNOWLEDGED_OUTPUT_BYTES = 64 * 1024;
+const RESUME_UNACKNOWLEDGED_OUTPUT_BYTES = 16 * 1024;
 const FORCE_KILL_DELAY_MS = 750;
 const EXIT_OBSERVATION_DELAY_MS = 250;
 
 type PtyOutput = string | Buffer;
+
+export type OutputFlowAction = "pause" | "resume" | undefined;
+
+export function outputFlowAction(
+  unacknowledgedBytes: number,
+  paused: boolean,
+): OutputFlowAction {
+  if (paused) {
+    return unacknowledgedBytes <= RESUME_UNACKNOWLEDGED_OUTPUT_BYTES
+      ? "resume"
+      : undefined;
+  }
+  return unacknowledgedBytes >= PAUSE_UNACKNOWLEDGED_OUTPUT_BYTES
+    ? "pause"
+    : undefined;
+}
 
 function rawDataToBuffer(data: RawData): Buffer {
   if (Buffer.isBuffer(data)) {
@@ -51,7 +69,9 @@ export class TerminalSession {
   #exitObservationTimer: NodeJS.Timeout | undefined;
   #resolveClosed: (() => void) | undefined;
   #finished = false;
+  #outputPaused = false;
   #ptyExited = false;
+  #unacknowledgedOutputBytes = 0;
 
   constructor(
     socket: WebSocket,
@@ -151,6 +171,15 @@ export class TerminalSession {
       return;
     }
 
+    if (parsed.control.type === "output-ack") {
+      this.#unacknowledgedOutputBytes = Math.max(
+        0,
+        this.#unacknowledgedOutputBytes - parsed.control.bytes,
+      );
+      this.#updateOutputFlow();
+      return;
+    }
+
     try {
       ptyProcess.resize(parsed.control.cols, parsed.control.rows);
     } catch {
@@ -179,12 +208,42 @@ export class TerminalSession {
     }
 
     const bytes = Buffer.isBuffer(data) ? data : Buffer.from(data, "utf8");
+    this.#unacknowledgedOutputBytes += bytes.byteLength;
     this.#socket.send(bytes, { binary: true }, (error) => {
       if (error) {
         this.#stopPty();
       }
     });
+    this.#updateOutputFlow();
   };
+
+  #updateOutputFlow(): void {
+    if (this.#finished || this.#ptyExited) return;
+    const ptyProcess = this.#pty;
+    if (!ptyProcess) return;
+
+    const action = outputFlowAction(
+      this.#unacknowledgedOutputBytes,
+      this.#outputPaused,
+    );
+    if (action === "pause") {
+      try {
+        ptyProcess.pause();
+        this.#outputPaused = true;
+      } catch {
+        this.#stopPty();
+        return;
+      }
+    } else if (action === "resume") {
+      this.#outputPaused = false;
+      try {
+        ptyProcess.resume();
+      } catch {
+        this.#stopPty();
+      }
+      return;
+    }
+  }
 
   readonly #handlePtyExit = (event: {
     exitCode: number;
@@ -233,6 +292,7 @@ export class TerminalSession {
 
     this.#dataListener?.dispose();
     this.#dataListener = undefined;
+    this.#clearOutputFlow();
 
     try {
       ptyProcess.kill(process.platform === "win32" ? undefined : "SIGHUP");
@@ -268,6 +328,7 @@ export class TerminalSession {
       return;
     }
     this.#finished = true;
+    this.#clearOutputFlow();
 
     if (this.#forceKillTimer) {
       clearTimeout(this.#forceKillTimer);
@@ -288,5 +349,10 @@ export class TerminalSession {
     this.#onFinished();
     this.#resolveClosed?.();
     this.#resolveClosed = undefined;
+  }
+
+  #clearOutputFlow(): void {
+    this.#outputPaused = false;
+    this.#unacknowledgedOutputBytes = 0;
   }
 }

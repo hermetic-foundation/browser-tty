@@ -145,7 +145,10 @@ same listener through a different hostname requires an explicit
   rows are all capped for sustained or background-tab output.
 - The Node server serves the application, validates `/terminal` WebSocket
   upgrades, and connects each accepted socket to one `node-pty` process. Binary
-  frames carry PTY bytes; text frames carry bounded control messages.
+  frames carry PTY bytes; text frames carry bounded control messages. The
+  browser acknowledges output only after the emulator processes it, allowing
+  the server to pause and resume the PTY at a 64 KiB in-flight high-water mark
+  so interrupt input remains responsive during unbounded output.
 - Disconnect and shutdown paths terminate their PTYs and remove their
   ephemeral scrollback stores. Each live store holds a Web Lock, allowing a
   later terminal to distinguish active tabs from abandoned crash/reload data

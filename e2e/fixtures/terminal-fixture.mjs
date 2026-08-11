@@ -34,6 +34,8 @@ let mouseReportingMode;
 let usingSgrMouseReporting = false;
 let usingFocusReporting = false;
 let waitingForInterrupt = false;
+let interruptFlooding = false;
+let interruptFloodDrainListener;
 const capturedInputReports = [];
 const scenarioTimers = new Set();
 
@@ -86,10 +88,15 @@ function clearScenarioTimers() {
   pagedReleaseToken = undefined;
   saturatedReleaseGeneration = undefined;
   synchronizedReleaseGeneration = undefined;
+  interruptFlooding = false;
   for (const timer of scenarioTimers) {
     clearTimeout(timer);
   }
   scenarioTimers.clear();
+  if (interruptFloodDrainListener !== undefined) {
+    process.stdout.off("drain", interruptFloodDrainListener);
+    interruptFloodDrainListener = undefined;
+  }
   resetInputReporting();
 }
 
@@ -514,6 +521,48 @@ function writeBurst() {
   process.stdout.write(`\r${lines.join("\r\n")}\r\n`);
 }
 
+function startInterruptFloodScenario() {
+  const generation = beginScenario();
+  waitingForInterrupt = true;
+  interruptFlooding = true;
+  if (process.stdin.isTTY && process.stdin.isRaw) {
+    process.stdin.setRawMode(false);
+  }
+  process.stdout.write("\u001b]0;INTERRUPT_FLOOD_READY\u0007");
+
+  const writeBatch = () => {
+    interruptFloodDrainListener = undefined;
+    if (
+      exiting ||
+      !waitingForInterrupt ||
+      generation !== scenarioGeneration
+    ) {
+      return;
+    }
+
+    const output = "INTERRUPT_FLOOD_OUTPUT\r\n".repeat(256);
+    if (process.stdout.write(output)) {
+      const timer = setTimeout(() => {
+        scenarioTimers.delete(timer);
+        writeBatch();
+      }, 0);
+      timer.unref();
+      scenarioTimers.add(timer);
+      return;
+    }
+
+    interruptFloodDrainListener = writeBatch;
+    process.stdout.once("drain", writeBatch);
+  };
+
+  const timer = setTimeout(() => {
+    scenarioTimers.delete(timer);
+    writeBatch();
+  }, SCENARIO_INTERVAL_MS);
+  timer.unref();
+  scenarioTimers.add(timer);
+}
+
 function restorePrimaryScreen() {
   clearScenarioTimers();
   leaveAlternateScreen();
@@ -603,6 +652,7 @@ function respond(line) {
 
   if (command === "interrupt-wait") {
     waitingForInterrupt = true;
+    interruptFlooding = false;
     if (process.stdin.isTTY && process.stdin.isRaw) {
       process.stdin.setRawMode(false);
     }
@@ -772,6 +822,11 @@ function respond(line) {
 
   if (command === "burst") {
     writeBurst();
+    return;
+  }
+
+  if (command === "interrupt-flood") {
+    startInterruptFloodScenario();
     return;
   }
 
@@ -949,13 +1004,20 @@ process.on("SIGWINCH", () => {
 });
 process.once("SIGINT", () => {
   if (waitingForInterrupt) {
+    const wasFlooding = interruptFlooding;
     waitingForInterrupt = false;
+    clearScenarioTimers();
     input = "";
     pendingInput = "";
     if (process.stdin.isTTY && !process.stdin.isRaw) {
       process.stdin.setRawMode(true);
     }
-    writeLine("PTY_INTERRUPT:SIGINT");
+    process.stdout.write(
+      "\r\nPTY_INTERRUPT:SIGINT" +
+        (wasFlooding
+          ? "\r\n\u001b]0;INTERRUPT_FLOOD_STOPPED\u0007"
+          : "\r\n"),
+    );
     return;
   }
   cleanExit(0);

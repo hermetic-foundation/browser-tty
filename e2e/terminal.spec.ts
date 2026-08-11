@@ -501,6 +501,27 @@ test("routes Ctrl-C to the foreground PTY process with text selected", async ({
   await expect(status).toHaveAttribute("data-state", "connected");
 });
 
+test("interrupts a foreground process during unbounded output", async ({
+  page,
+}) => {
+  const { input, terminal } = await openTerminal(page);
+  const status = page.getByTestId("connection-status");
+
+  await sendCommand(page, input, "interrupt-flood");
+  await expect(page).toHaveTitle(/INTERRUPT_FLOOD_READY/);
+  await page.waitForTimeout(250);
+  await page.keyboard.press("Control+c");
+
+  await expect(page).toHaveTitle(/INTERRUPT_FLOOD_STOPPED/, {
+    timeout: 5_000,
+  });
+  await expect(terminal).toContainText("PTY_INTERRUPT:SIGINT");
+  await expect(input).toBeFocused();
+  await sendCommand(page, input, "ping");
+  await expect(terminal).toContainText("PTY_RESPONSE:pong");
+  await expect(status).toHaveAttribute("data-state", "connected");
+});
+
 test("propagates browser terminal resizes to the PTY", async ({ page }) => {
   const { input, terminal } = await openTerminal(page);
 

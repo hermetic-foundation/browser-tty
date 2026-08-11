@@ -18,7 +18,14 @@ export interface ResizeControl {
   rows: TerminalSize["rows"];
 }
 
-export type ClientControl = ResizeControl;
+export interface OutputAckControl {
+  type: "output-ack";
+  bytes: number;
+}
+
+export type ClientControl = ResizeControl | OutputAckControl;
+
+const MAX_OUTPUT_ACK_BYTES = 16 * 1024 * 1024;
 
 export type ServerControl =
   | {
@@ -69,7 +76,24 @@ export function parseClientControl(text: string): ParseClientControlResult {
     return { ok: false, message: "Control message must be valid JSON." };
   }
 
-  if (!isRecord(value) || value.type !== "resize") {
+  if (!isRecord(value)) {
+    return { ok: false, message: "Unsupported control message." };
+  }
+
+  if (value.type === "output-ack") {
+    if (!isIntegerInRange(value.bytes, 1, MAX_OUTPUT_ACK_BYTES)) {
+      return {
+        ok: false,
+        message: `Output acknowledgement must use integer bytes 1..${MAX_OUTPUT_ACK_BYTES}.`,
+      };
+    }
+    return {
+      ok: true,
+      control: { type: "output-ack", bytes: value.bytes },
+    };
+  }
+
+  if (value.type !== "resize") {
     return { ok: false, message: "Unsupported control message." };
   }
 
