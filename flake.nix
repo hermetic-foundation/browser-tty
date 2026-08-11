@@ -36,6 +36,12 @@
           '';
         };
     in {
+      nixosModules.default = { lib, pkgs, ... }: {
+        imports = [ ./nix/module.nix ];
+        services.browser-tty.package = lib.mkDefault
+          self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+      };
+
       packages = forAllSystems (system:
         let
           pkgs = import nixpkgs { inherit system; };
@@ -145,6 +151,23 @@
               '';
               installPhase = "touch $out";
             };
+          e2eCheck = mkCheck "e2e" ''
+            mkdir -p "$TMPDIR/chromium-config" "$TMPDIR/chromium-cache" "$TMPDIR/chromium-runtime"
+            export XDG_CONFIG_HOME="$TMPDIR/chromium-config"
+            export XDG_CACHE_HOME="$TMPDIR/chromium-cache"
+            export XDG_RUNTIME_DIR="$TMPDIR/chromium-runtime"
+            export PLAYWRIGHT_BROWSERS_PATH=${playwrightBrowsers}
+            export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
+            export BROWSER_TTY_E2E_PORT=43117
+            export BROWSER_TTY_E2E_SERVER_COMMAND=${self.packages.${system}.default}/bin/browser-tty
+            export HOST=127.0.0.1
+            export PORT="$BROWSER_TTY_E2E_PORT"
+            export BROWSER_TTY_COMMAND=${nodejs}/bin/node
+            export BROWSER_TTY_ARGS="[\"$PWD/e2e/fixtures/terminal-fixture.mjs\"]"
+            export BROWSER_TTY_CWD="$PWD"
+            export BROWSER_TTY_MAX_SESSIONS=1
+            npm run test:e2e:only
+          '' [ playwrightBrowsers ];
         in {
           build = self.packages.${system}.default;
           unit = mkCheck "unit" "npm test" [ ];
@@ -198,23 +221,42 @@
             }
             NODE
           '' [ ];
-          e2e = mkCheck "e2e" ''
-            mkdir -p "$TMPDIR/chromium-config" "$TMPDIR/chromium-cache" "$TMPDIR/chromium-runtime"
-            export XDG_CONFIG_HOME="$TMPDIR/chromium-config"
-            export XDG_CACHE_HOME="$TMPDIR/chromium-cache"
-            export XDG_RUNTIME_DIR="$TMPDIR/chromium-runtime"
-            export PLAYWRIGHT_BROWSERS_PATH=${playwrightBrowsers}
-            export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
-            export BROWSER_TTY_E2E_PORT=43117
-            export BROWSER_TTY_E2E_SERVER_COMMAND=${self.packages.${system}.default}/bin/browser-tty
-            export HOST=127.0.0.1
-            export PORT="$BROWSER_TTY_E2E_PORT"
-            export BROWSER_TTY_COMMAND=${nodejs}/bin/node
-            export BROWSER_TTY_ARGS="[\"$PWD/e2e/fixtures/terminal-fixture.mjs\"]"
-            export BROWSER_TTY_CWD="$PWD"
-            export BROWSER_TTY_MAX_SESSIONS=1
-            npm run test:e2e:only
-          '' [ playwrightBrowsers ];
+          e2e = e2eCheck;
+        } // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          nixos-module = pkgs.testers.runNixOSTest {
+            name = "browser-tty-user-service";
+            nodes.machine = { pkgs, ... }: {
+              imports = [ self.nixosModules.default ];
+              services.browser-tty = {
+                enable = true;
+                package = self.packages.${system}.default;
+                command = "${pkgs.bashInteractive}/bin/bash";
+                maxSessions = 2;
+              };
+              users.users.terminal = {
+                isNormalUser = true;
+                uid = 1000;
+                linger = true;
+              };
+              environment.systemPackages = [ pkgs.curl pkgs.jq pkgs.iproute2 ];
+            };
+            testScript = ''
+              assert "${e2eCheck}"
+              start_all()
+              machine.wait_for_unit("multi-user.target")
+              machine.wait_for_unit("user@1000.service")
+              machine.succeed("systemctl --machine=terminal@ --user start browser-tty.service")
+              machine.wait_until_succeeds("test -s /run/user/1000/browser-tty/endpoint.json")
+              machine.succeed("test $(stat -c %a /run/user/1000/browser-tty) = 700")
+              machine.succeed("test $(stat -c %a /run/user/1000/browser-tty/endpoint.json) = 600")
+              machine.succeed("test $(jq -r .host /run/user/1000/browser-tty/endpoint.json) = 127.0.0.1")
+              machine.succeed("test $(jq -r .port /run/user/1000/browser-tty/endpoint.json) -gt 0")
+              machine.succeed("endpoint=/run/user/1000/browser-tty/endpoint.json; port=$(jq -r .port $endpoint); token=$(jq -r .token $endpoint); nonce=$(jq -r .nonce $endpoint); test $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$port/healthz) = 403; test $(curl -s -H \"Authorization: Bearer $token\" -H \"X-Browser-TTY-Nonce: $nonce\" http://127.0.0.1:$port/healthz) = ok")
+              machine.succeed("endpoint=/run/user/1000/browser-tty/endpoint.json; port=$(jq -r .port $endpoint); ss -ltn | grep -F \"127.0.0.1:$port\"")
+              machine.succeed("systemctl --machine=terminal@ --user stop browser-tty.service")
+              machine.wait_until_succeeds("test ! -e /run/user/1000/browser-tty/endpoint.json")
+            '';
+          };
         });
 
       devShells = forAllSystems (system:
