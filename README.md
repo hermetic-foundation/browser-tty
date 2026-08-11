@@ -19,8 +19,9 @@ The flake supports `x86_64-linux` and `aarch64-linux`.
 nix run .
 ```
 
-Open <http://127.0.0.1:3000>. The packaged application launches Bash by
-default. To select another command or working directory:
+The standalone server binds `127.0.0.1` on an OS-assigned port and prints the
+selected address. The packaged application launches Bash by default. To select
+another command or working directory:
 
 ```sh
 BROWSER_TTY_COMMAND=/path/to/zsh \
@@ -46,7 +47,8 @@ npm ci
 npm run dev
 ```
 
-The development server also listens at <http://127.0.0.1:3000> by default.
+Set `PORT=3000` while developing if you want a stable address; otherwise the
+server asks the OS for an available port.
 
 ```sh
 npm test              # TypeScript and unit/integration tests
@@ -63,7 +65,7 @@ fixture and Chromium supplied by Nix.
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `HOST` | `127.0.0.1` | HTTP and WebSocket listen address. |
-| `PORT` | `3000` | Listen port, from `0` through `65535`. |
+| `PORT` | `0` | Listen port, from `0` through `65535`; `0` asks the OS for an available port. |
 | `BROWSER_TTY_COMMAND` | Packaged Bash; otherwise `$SHELL` or `/bin/sh` | Executable launched for every connection. |
 | `BROWSER_TTY_ARGS` | `[]` | JSON array of argument strings; it is not parsed by a shell. |
 | `BROWSER_TTY_CWD` | Server working directory | Initial PTY working directory. |
@@ -71,6 +73,7 @@ fixture and Chromium supplied by Nix.
 | `BROWSER_TTY_ALLOWED_ORIGINS` | Exact local listen origin on loopback | Nonempty JSON array of canonical HTTP/HTTPS origins. Required off loopback. |
 | `BROWSER_TTY_TOKEN` | Unset | Shared terminal-access token, 16–8192 UTF-8 bytes when set. Required off loopback. |
 | `BROWSER_TTY_PUBLIC_DIR` | Bundled `dist/client` | Production web asset directory. The Nix package sets this automatically. |
+| `BROWSER_TTY_RUNTIME_DIR` | Unset | Enables private endpoint discovery. Requires exactly `HOST=127.0.0.1` and `PORT=0`. |
 
 The child process inherits the server environment after all
 `BROWSER_TTY_*` variables and `COLORTERM` are removed. Its `TERM` is forced to
@@ -103,9 +106,9 @@ https://tty.example.com/#token=replace-with-at-least-16-random-bytes
 
 Use a URL-safe random token, or percent-encode it. The browser removes the
 fragment from history, retains the token in session storage, and supplies it to
-the terminal WebSocket. Because that upgrade carries the token in its query
-string, configure reverse-proxy access logs to redact query parameters. The
-server validates origin, host, token, initial grid size, and session capacity
+the terminal WebSocket. The token is encoded into a WebSocket subprotocol
+rather than its request URL or a cookie, so ordinary HTTP access logs do not
+contain it. The server validates origin, host, token, initial grid size, and session capacity
 before spawning a process. The token protects the PTY upgrade; it is not a
 general user/account system. Use independent proxy authentication and isolation
 where the deployment requires them.
@@ -113,6 +116,92 @@ where the deployment requires them.
 For loopback use, open the exact origin printed by the server. Accessing the
 same listener through a different hostname requires an explicit
 `BROWSER_TTY_ALLOWED_ORIGINS` value.
+
+## Desktop launcher
+
+Install the flake package into your user profile:
+
+```sh
+nix profile install .
+systemctl --user daemon-reload
+browser-tty-launch
+```
+
+The package installs `browser-tty-launch`,
+`share/applications/browser-tty.desktop`, and a systemd user unit. Desktop
+environments expose the entry as **Browser Terminal**. Starting it is
+idempotent: the launcher asks the user manager to start `browser-tty.service`,
+waits for a healthy endpoint, and opens it with `xdg-open`. An already-running
+service is reused. The service remains available for later windows until it is
+stopped or the user manager exits:
+
+```sh
+systemctl --user status browser-tty.service
+systemctl --user stop browser-tty.service
+```
+
+Startup errors are written to stderr and sent through `notify-send` when a
+desktop notification service is available. Set `BROWSER_TTY_OPEN_COMMAND` to
+an alternative browser-opening executable if needed.
+
+### NixOS module
+
+Import the flake module into a NixOS configuration. It installs the desktop
+application and declares an on-demand systemd **user** service; it does not run
+shells as a system daemon or start them automatically at boot.
+
+```nix
+{
+  inputs.browser-tty.url = "github:hermetic-foundation/browser-tty";
+
+  outputs = { nixpkgs, browser-tty, ... }: {
+    nixosConfigurations.workstation = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [
+        browser-tty.nixosModules.default
+        {
+          services.browser-tty = {
+            enable = true;
+            command = "/run/current-system/sw/bin/zsh";
+            arguments = [ "-l" ];
+            workingDirectory = "%h";
+            maxSessions = 4;
+          };
+        }
+      ];
+    };
+  };
+}
+```
+
+The remaining option, `openCommand`, defaults to the flake's `xdg-open` path.
+After applying the configuration, log into a new graphical session so it has
+the configured session environment, then select the desktop entry or run
+`browser-tty-launch`.
+
+### Discovery and local security
+
+The user service always binds `127.0.0.1:0`; the kernel chooses a free port.
+It creates `$XDG_RUNTIME_DIR/browser-tty` with mode `0700`, holds an exclusive
+service lock, and atomically replaces a mode-`0600` `endpoint.json` after the
+listener is ready. The versioned document contains the exact loopback host,
+selected port, server PID, random startup nonce, and a 256-bit URL-safe token.
+
+The launcher rejects malformed, oversized, non-private, wrong-owner, stale-PID,
+or unhealthy endpoint state. Its health probe must present both the token and
+startup nonce. Browser URLs receive the token only in the fragment; client code
+immediately removes that fragment from history, keeps it in session storage,
+and authenticates the WebSocket through its subprotocol header. WebSocket
+upgrades additionally require an exact same-origin `Origin` and matching
+`Host`, preventing DNS-rebinding access. Application HTML and health responses
+use `Cache-Control: no-store`.
+
+The endpoint file is intentionally a capability: any process already running
+as the same Unix user can read that user's files and control that user's shell.
+Other users cannot traverse the private runtime directory. The endpoint file
+is removed during clean shutdown; stale locks and discovery documents are
+recovered only after their recorded process is no longer alive. The service
+never binds `0.0.0.0`, `[::]`, or a fixed port in desktop mode.
 
 ## Architecture
 
