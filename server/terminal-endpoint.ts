@@ -61,6 +61,8 @@ export function attachTerminalEndpoint(
     clientTracking: true,
     maxPayload: MAX_INCOMING_MESSAGE_BYTES,
     perMessageDeflate: false,
+    handleProtocols: (protocols) =>
+      protocols.has("browser-tty") ? "browser-tty" : false,
   });
   const sessions = new Set<TerminalSession>();
   let closing = false;

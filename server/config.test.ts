@@ -2,10 +2,10 @@ import { describe, expect, it } from "vitest";
 import { readListenConfig } from "./config.js";
 
 describe("readListenConfig", () => {
-  it("binds locally on port 3000 by default", () => {
+  it("binds locally on an OS-assigned port by default", () => {
     expect(readListenConfig({})).toEqual({
       host: "127.0.0.1",
-      port: 3000,
+      port: 0,
     });
   });
 
@@ -19,8 +19,7 @@ describe("readListenConfig", () => {
   it.each(["-1", "65536", "not-a-port"])(
     "falls back for invalid port %s",
     (port) => {
-      expect(readListenConfig({ PORT: port }).port).toBe(3000);
+      expect(readListenConfig({ PORT: port }).port).toBe(0);
     },
   );
 });
-

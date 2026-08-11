@@ -66,6 +66,13 @@ export function isValidTerminalToken(
   );
 }
 
+export function tokenWebSocketProtocol(token: string): string {
+  const bytes = encoder.encode(token);
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return `browser-tty.auth.${btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "")}`;
+}
+
 /**
  * Moves a fragment token into session-scoped storage before it can linger in
  * copied URLs or browser history. A fragment token always takes precedence;
@@ -176,12 +183,13 @@ export class TerminalSocket {
       // Accessing sessionStorage itself can throw in restricted contexts.
       token = undefined;
     }
-    const query = token === undefined ? {} : { token };
-
     let socket: WebSocket;
     try {
       socket = new WebSocket(
-        terminalWebSocketUrl(window.location, initialSize, query),
+        terminalWebSocketUrl(window.location, initialSize),
+        token === undefined
+          ? ["browser-tty"]
+          : ["browser-tty", tokenWebSocketProtocol(token)],
       );
     } catch {
       this.pendingResize = initialSize;

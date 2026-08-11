@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { AccessConfig } from "./access-config.js";
 import {
   evaluateWebSocketAccess,
+  encodeTokenProtocol,
   hasSameOrigin,
   isTerminalUpgradePath,
   validateRequestToken,
@@ -73,22 +74,25 @@ describe("hasSameOrigin", () => {
 
 describe("validateRequestToken", () => {
   it("allows requests when token authentication is disabled", () => {
-    expect(validateRequestToken("/terminal", undefined)).toBe(true);
+    expect(validateRequestToken(undefined, undefined)).toBe(true);
   });
 
-  it("accepts one matching, URL-encoded token", () => {
+  it("accepts one matching token encoded as a WebSocket subprotocol", () => {
     expect(
-      validateRequestToken("/terminal?token=a%20secret%2Bvalue", "a secret+value"),
+      validateRequestToken(
+        `browser-tty, ${encodeTokenProtocol("a secret+value")}`,
+        "a secret+value",
+      ),
     ).toBe(true);
   });
 
   it.each([
-    "/terminal",
-    "/terminal?token=wrong",
-    "/terminal?token=expected&token=expected",
     undefined,
-  ])("rejects a missing, incorrect, or repeated token in %s", (url) => {
-    expect(validateRequestToken(url, "expected")).toBe(false);
+    "browser-tty",
+    encodeTokenProtocol("wrong"),
+    `${encodeTokenProtocol("expected")}, ${encodeTokenProtocol("expected")}`,
+  ])("rejects a missing, incorrect, or repeated token in %s", (protocol) => {
+    expect(validateRequestToken(protocol, "expected")).toBe(false);
   });
 });
 
@@ -171,13 +175,25 @@ describe("evaluateWebSocketAccess", () => {
 
     expect(
       evaluateWebSocketAccess(
-        { ...request, url: "/terminal?token=server%20secret" },
+        {
+          ...request,
+          headers: {
+            ...request.headers,
+            "sec-websocket-protocol": `browser-tty, ${encodeTokenProtocol("server secret")}`,
+          },
+        },
         tokenConfig,
       ),
     ).toEqual({ allow: true });
     expect(
       evaluateWebSocketAccess(
-        { ...request, url: "/terminal?token=wrong" },
+        {
+          ...request,
+          headers: {
+            ...request.headers,
+            "sec-websocket-protocol": `browser-tty, ${encodeTokenProtocol("wrong")}`,
+          },
+        },
         tokenConfig,
       ),
     ).toEqual({ allow: false, reason: "invalid-token" });

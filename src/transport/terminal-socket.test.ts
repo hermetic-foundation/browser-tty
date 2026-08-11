@@ -5,6 +5,7 @@ import {
   TerminalSocket,
   consumeTerminalToken,
   terminalWebSocketUrl,
+  tokenWebSocketProtocol,
   type TerminalSocketCallbacks,
 } from "./terminal-socket.js";
 
@@ -28,6 +29,12 @@ describe("terminal WebSocket URL", () => {
       ),
     ).toBe(
       "wss://tty.example/terminal?cols=120&rows=36&token=one+%26+two",
+    );
+  });
+
+  it("encodes credentials as a URL-safe WebSocket subprotocol", () => {
+    expect(tokenWebSocketProtocol("a secret+value")).toBe(
+      "browser-tty.auth.YSBzZWNyZXQrdmFsdWU",
     );
   });
 });
@@ -88,7 +95,10 @@ class FakeWebSocket extends EventTarget {
   public readyState = FakeWebSocket.CONNECTING;
   public binaryType: BinaryType = "blob";
 
-  public constructor(public readonly url: string) {
+  public constructor(
+    public readonly url: string,
+    public readonly protocols?: string | string[],
+  ) {
     super();
     sockets.push(this);
   }

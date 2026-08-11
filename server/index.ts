@@ -1,13 +1,25 @@
 import express from "express";
+import { timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { fileURLToPath } from "node:url";
 import { readAccessConfig } from "./access-config.js";
 import { readListenConfig } from "./config.js";
+import { createRuntimeState } from "./runtime-state.js";
 import { attachTerminalEndpoint } from "./terminal-endpoint.js";
 
 const isDevelopment = process.argv.includes("--dev");
 const { host, port } = readListenConfig();
-const accessConfig = readAccessConfig({ host, port });
+const runtimeDirectory = process.env.BROWSER_TTY_RUNTIME_DIR;
+if (runtimeDirectory !== undefined && (host !== "127.0.0.1" || port !== 0)) {
+  throw new Error(
+    "Runtime discovery requires HOST=127.0.0.1 and PORT=0.",
+  );
+}
+const runtimeState =
+  runtimeDirectory === undefined
+    ? undefined
+    : await createRuntimeState(runtimeDirectory);
 
 const app = express();
 
@@ -16,10 +28,33 @@ app.use((_request, response, next) => {
   response.setHeader("X-Content-Type-Options", "nosniff");
   response.setHeader("Referrer-Policy", "no-referrer");
   response.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+  response.setHeader("Cache-Control", "no-store");
   next();
 });
 
-app.get("/healthz", (_request, response) => {
+function secretsMatch(candidate: string | undefined, expected: string): boolean {
+  const candidateDigest = Buffer.from(candidate ?? "", "utf8");
+  const expectedDigest = Buffer.from(expected, "utf8");
+  return (
+    candidateDigest.length === expectedDigest.length &&
+    timingSafeEqual(candidateDigest, expectedDigest)
+  );
+}
+
+app.get("/healthz", (request, response) => {
+  if (runtimeState !== undefined) {
+    const authorization = request.header("authorization");
+    const token = authorization?.startsWith("Bearer ")
+      ? authorization.slice("Bearer ".length)
+      : undefined;
+    if (
+      !secretsMatch(token, runtimeState.token) ||
+      !secretsMatch(request.header("x-browser-tty-nonce"), runtimeState.nonce)
+    ) {
+      response.status(403).type("text/plain").send("forbidden");
+      return;
+    }
+  }
   response.type("text/plain").send("ok");
 });
 
@@ -54,11 +89,23 @@ if (isDevelopment) {
 }
 
 const server = createServer(app);
-const terminalEndpoint = attachTerminalEndpoint(server, accessConfig);
-
-server.listen(port, host, () => {
-  process.stdout.write(`browser-tty listening on http://${host}:${port}\n`);
+await new Promise<void>((resolve, reject) => {
+  server.once("error", reject);
+  server.listen(port, host, () => {
+    server.off("error", reject);
+    resolve();
+  });
 });
+const address = server.address() as AddressInfo;
+const accessConfig = readAccessConfig(
+  { host, port: address.port },
+  runtimeState === undefined
+    ? process.env
+    : { ...process.env, BROWSER_TTY_TOKEN: runtimeState.token },
+);
+const terminalEndpoint = attachTerminalEndpoint(server, accessConfig);
+if (runtimeState !== undefined) await runtimeState.publish(address.port);
+process.stdout.write(`browser-tty listening on http://${host}:${address.port}\n`);
 
 let isShuttingDown = false;
 const shutdown = () => {
@@ -70,9 +117,11 @@ const shutdown = () => {
   const httpServerClosed = new Promise<void>((resolve) => {
     server.close(() => resolve());
   });
-  void Promise.all([httpServerClosed, terminalEndpoint.close()]).finally(() => {
-    process.exit(0);
-  });
+  void Promise.all([
+    httpServerClosed,
+    terminalEndpoint.close(),
+    runtimeState?.close(),
+  ]).finally(() => process.exit(0));
 };
 
 process.once("SIGINT", shutdown);

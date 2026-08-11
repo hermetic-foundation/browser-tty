@@ -19,6 +19,7 @@ export type WebSocketAccessDecision =
 export interface WebSocketAccessHeaders {
   readonly host?: string | string[] | undefined;
   readonly origin?: string | string[] | undefined;
+  readonly "sec-websocket-protocol"?: string | string[] | undefined;
 }
 
 export interface WebSocketAccessRequest {
@@ -102,29 +103,27 @@ function tokenDigest(value: string): Buffer {
   return createHash("sha256").update(value, "utf8").digest();
 }
 
+export function encodeTokenProtocol(token: string): string {
+  return `browser-tty.auth.${Buffer.from(token, "utf8").toString("base64url")}`;
+}
+
 export function validateRequestToken(
-  requestUrl: string | undefined,
+  protocolHeader: string | string[] | undefined,
   expectedToken: string | undefined,
 ): boolean {
   if (expectedToken === undefined) {
     return true;
   }
 
-  let candidates: string[] = [];
-  if (requestUrl !== undefined) {
-    try {
-      candidates = new URL(requestUrl, "http://browser-tty.invalid").searchParams.getAll(
-        "token",
-      );
-    } catch {
-      candidates = [];
-    }
-  }
-
+  const header = singleHeader(protocolHeader);
+  const candidates = header
+    ?.split(",")
+    .map((value) => value.trim())
+    .filter((value) => value.startsWith("browser-tty.auth.")) ?? [];
   const candidate = candidates.length === 1 ? (candidates[0] ?? "") : "";
   const matches = timingSafeEqual(
     tokenDigest(candidate),
-    tokenDigest(expectedToken),
+    tokenDigest(encodeTokenProtocol(expectedToken)),
   );
   return candidates.length === 1 && matches;
 }
@@ -151,7 +150,12 @@ export function evaluateWebSocketAccess(
     return { allow: false, reason: "host-origin-mismatch" };
   }
 
-  if (!validateRequestToken(request.url, config.token)) {
+  if (
+    !validateRequestToken(
+      request.headers["sec-websocket-protocol"],
+      config.token,
+    )
+  ) {
     return { allow: false, reason: "invalid-token" };
   }
 
