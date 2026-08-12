@@ -652,20 +652,137 @@ test("rejects DNS-rebinding-style Host and Origin headers", async () => {
   ).resolves.toBe(403);
 });
 
-test("enforces one session and releases capacity after disconnect", async ({
+test("keeps more than 32 concurrent PTY sessions independent", async ({
   page,
 }) => {
-  await openTerminal(page);
+  const { input, terminal } = await openTerminal(page);
+  const markers = await page.evaluate(
+    async ({ count, url }) => {
+      interface ConcurrentSessionState {
+        outputs: string[];
+        sockets: WebSocket[];
+      }
 
-  await expect(terminalUpgradeStatus()).resolves.toBe(503);
-  await page.close();
+      const state: ConcurrentSessionState = {
+        outputs: Array.from({ length: count }, () => ""),
+        sockets: [],
+      };
+      (
+        window as Window & {
+          __browserTtyConcurrentSessions?: ConcurrentSessionState;
+        }
+      ).__browserTtyConcurrentSessions = state;
 
-  await expect
-    .poll(() => terminalUpgradeStatus(), {
-      intervals: [25, 50, 100, 200],
-      timeout: 5_000,
-    })
-    .toBe(101);
+      const waitForOutput = async (
+        index: number,
+        marker: string,
+      ): Promise<void> => {
+        const deadline = Date.now() + 15_000;
+        while (!state.outputs[index]?.includes(marker)) {
+          if (Date.now() >= deadline) {
+            throw new Error(`Session ${index} did not emit ${marker}`);
+          }
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+      };
+
+      try {
+        await Promise.all(
+          Array.from({ length: count }, (_, index) =>
+            new Promise<void>((resolve, reject) => {
+              const socket = new WebSocket(url, ["browser-tty"]);
+              socket.binaryType = "arraybuffer";
+              state.sockets[index] = socket;
+              const deadline = setTimeout(
+                () => reject(new Error(`Session ${index} did not open`)),
+                15_000,
+              );
+              socket.addEventListener("error", () => {
+                clearTimeout(deadline);
+                reject(new Error(`Session ${index} WebSocket failed`));
+              });
+              socket.addEventListener("message", (event) => {
+                state.outputs[index] += new TextDecoder().decode(
+                  event.data as ArrayBuffer,
+                );
+                if (state.outputs[index]?.includes("PTY_READY")) {
+                  clearTimeout(deadline);
+                  resolve();
+                }
+              });
+            }),
+          ),
+        );
+
+        const expected = state.sockets.map(
+          (_, index) => `PTY_ECHO:SESSION_${index}`,
+        );
+        state.sockets.forEach((socket, index) => {
+          socket.send(new TextEncoder().encode(`echo SESSION_${index}\r`));
+        });
+        await Promise.all(
+          expected.map((marker, index) => waitForOutput(index, marker)),
+        );
+        return expected;
+      } catch (error) {
+        state.sockets.forEach((socket) => socket.close());
+        throw error;
+      }
+    },
+    { count: 33, url: TERMINAL_WEBSOCKET_URL },
+  );
+
+  expect(markers).toEqual(
+    Array.from({ length: 33 }, (_, index) => `PTY_ECHO:SESSION_${index}`),
+  );
+
+  await page.evaluate(async () => {
+    const state = (
+      window as Window & {
+        __browserTtyConcurrentSessions?: {
+          outputs: string[];
+          sockets: WebSocket[];
+        };
+      }
+    ).__browserTtyConcurrentSessions;
+    if (state === undefined) throw new Error("Concurrent sessions are missing");
+
+    const closed = new Promise<void>((resolve) => {
+      state.sockets[0]?.addEventListener("close", () => resolve(), {
+        once: true,
+      });
+    });
+    state.sockets[0]?.close();
+    await closed;
+
+    const survivor = state.sockets.at(-1);
+    if (survivor === undefined) throw new Error("Surviving session is missing");
+    survivor.send(new TextEncoder().encode("echo SURVIVED_CLOSE\r"));
+    const deadline = Date.now() + 15_000;
+    while (!state.outputs.at(-1)?.includes("PTY_ECHO:SURVIVED_CLOSE")) {
+      if (Date.now() >= deadline) {
+        throw new Error("Surviving session stopped responding");
+      }
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+
+    await Promise.all(
+      state.sockets.slice(1).map(
+        (socket) =>
+          new Promise<void>((resolve) => {
+            if (socket.readyState === WebSocket.CLOSED) {
+              resolve();
+              return;
+            }
+            socket.addEventListener("close", () => resolve(), { once: true });
+            socket.close();
+          }),
+      ),
+    );
+  });
+
+  await sendCommand(page, input, "echo MAIN_STILL_ALIVE");
+  await expect(terminal).toContainText("PTY_ECHO:MAIN_STILL_ALIVE");
 });
 
 test("renders Unicode and wide cells without corrupting their text", async ({

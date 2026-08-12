@@ -165,7 +165,6 @@
             export BROWSER_TTY_COMMAND=${nodejs}/bin/node
             export BROWSER_TTY_ARGS="[\"$PWD/e2e/fixtures/terminal-fixture.mjs\"]"
             export BROWSER_TTY_CWD="$PWD"
-            export BROWSER_TTY_MAX_SESSIONS=1
             npm run test:e2e:only
           '' [ playwrightBrowsers ];
         in {
@@ -231,7 +230,6 @@
                 enable = true;
                 package = self.packages.${system}.default;
                 command = "${pkgs.bashInteractive}/bin/bash";
-                maxSessions = 2;
               };
               users.users.terminal = {
                 isNormalUser = true;

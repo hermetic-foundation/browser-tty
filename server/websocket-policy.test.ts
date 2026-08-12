@@ -11,7 +11,6 @@ import {
 const localConfig: AccessConfig = {
   allowedOrigins: ["http://127.0.0.1:3000"],
   token: undefined,
-  maxSessions: 4,
   loopback: true,
 };
 

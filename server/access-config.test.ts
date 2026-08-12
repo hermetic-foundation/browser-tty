@@ -26,7 +26,6 @@ describe("readAccessConfig", () => {
     expect(readAccessConfig({ host: "127.0.0.1", port: 3000 }, {})).toEqual({
       allowedOrigins: ["http://127.0.0.1:3000"],
       token: undefined,
-      maxSessions: 4,
       loopback: true,
     });
 
@@ -42,7 +41,6 @@ describe("readAccessConfig", () => {
         BROWSER_TTY_ALLOWED_ORIGINS:
           '["https://terminal.example","http://localhost:3000"]',
         BROWSER_TTY_TOKEN: "local secret token",
-        BROWSER_TTY_MAX_SESSIONS: "8",
       },
     );
 
@@ -52,7 +50,6 @@ describe("readAccessConfig", () => {
         "http://localhost:3000",
       ],
       token: "local secret token",
-      maxSessions: 8,
       loopback: true,
     });
     expect(Object.isFrozen(config)).toBe(true);
@@ -97,7 +94,6 @@ describe("readAccessConfig", () => {
     ).toEqual({
       allowedOrigins: ["https://terminal.example"],
       token: "external secret token",
-      maxSessions: 4,
       loopback: false,
     });
   });
@@ -153,27 +149,6 @@ describe("readAccessConfig", () => {
 
       expect(message).toMatch(/BROWSER_TTY_TOKEN/);
       expect(message).not.toContain(token);
-    },
-  );
-
-  it.each(["1", "32"])("accepts the session limit boundary %s", (value) => {
-    expect(
-      readAccessConfig(
-        { host: "localhost", port: 3000 },
-        { BROWSER_TTY_MAX_SESSIONS: value },
-      ).maxSessions,
-    ).toBe(Number(value));
-  });
-
-  it.each(["", "0", "33", "1.5", "four", "0x10"])(
-    "rejects invalid session limit %s",
-    (value) => {
-      expect(() =>
-        readAccessConfig(
-          { host: "localhost", port: 3000 },
-          { BROWSER_TTY_MAX_SESSIONS: value },
-        ),
-      ).toThrow(/BROWSER_TTY_MAX_SESSIONS/);
     },
   );
 });

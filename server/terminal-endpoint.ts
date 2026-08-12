@@ -67,7 +67,6 @@ export function attachTerminalEndpoint(
   const sessions = new Set<TerminalSession>();
   let closing = false;
   let closePromise: Promise<void> | undefined;
-  let reservedSessions = 0;
 
   webSocketServer.on("connection", (socket: WebSocket, request) => {
     if (closing) {
@@ -132,19 +131,11 @@ export function attachTerminalEndpoint(
       return;
     }
 
-    if (sessions.size + reservedSessions >= accessConfig.maxSessions) {
-      rejectUpgrade(socket, 503, "Service Unavailable");
-      return;
-    }
-
-    reservedSessions += 1;
     try {
       webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
-        reservedSessions -= 1;
         webSocketServer.emit("connection", webSocket, request);
       });
     } catch {
-      reservedSessions -= 1;
       socket.destroy();
     }
   };

@@ -69,7 +69,6 @@ fixture and Chromium supplied by Nix.
 | `BROWSER_TTY_COMMAND` | Packaged Bash; otherwise `$SHELL` or `/bin/sh` | Executable launched for every connection. |
 | `BROWSER_TTY_ARGS` | `[]` | JSON array of argument strings; it is not parsed by a shell. |
 | `BROWSER_TTY_CWD` | Server working directory | Initial PTY working directory. |
-| `BROWSER_TTY_MAX_SESSIONS` | `4` | Concurrent PTY limit; must be an integer from `1` through `32`. |
 | `BROWSER_TTY_ALLOWED_ORIGINS` | Exact local listen origin on loopback | Nonempty JSON array of canonical HTTP/HTTPS origins. Required off loopback. |
 | `BROWSER_TTY_TOKEN` | Unset | Shared terminal-access token, 16–8192 UTF-8 bytes when set. Required off loopback. |
 | `BROWSER_TTY_PUBLIC_DIR` | Bundled `dist/client` | Production web asset directory. The Nix package sets this automatically. |
@@ -108,7 +107,7 @@ Use a URL-safe random token, or percent-encode it. The browser removes the
 fragment from history, retains the token in session storage, and supplies it to
 the terminal WebSocket. The token is encoded into a WebSocket subprotocol
 rather than its request URL or a cookie, so ordinary HTTP access logs do not
-contain it. The server validates origin, host, token, initial grid size, and session capacity
+contain it. The server validates origin, host, token, and initial grid size
 before spawning a process. The token protects the PTY upgrade; it is not a
 general user/account system. Use independent proxy authentication and isolation
 where the deployment requires them.
@@ -165,7 +164,6 @@ shells as a system daemon or start them automatically at boot.
             command = "/run/current-system/sw/bin/zsh";
             arguments = [ "-l" ];
             workingDirectory = "%h";
-            maxSessions = 4;
           };
         }
       ];
@@ -242,8 +240,9 @@ never binds `0.0.0.0`, `[::]`, or a fixed port in desktop mode.
   ephemeral scrollback stores. Each live store holds a Web Lock, allowing a
   later terminal to distinguish active tabs from abandoned crash/reload data
   and sweep only the latter. Buffered output, incoming message size,
-  dimensions, resident history, stored history, and concurrent sessions are
-  bounded.
+  dimensions, resident history, and stored history are bounded. Browser-tty
+  imposes no numeric session quota; new sessions continue until the host cannot
+  allocate another PTY or process.
 
 Appending `?debug=1` exposes a capped `window.__browserTtyDebug.frames` trace
 and read-only scrollback statistics for E2E diagnostics; it is absent during

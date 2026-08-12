@@ -37,11 +37,6 @@ in
       description = "Executable used by browser-tty-launch to open the authenticated URL.";
     };
 
-    maxSessions = lib.mkOption {
-      type = lib.types.ints.between 1 32;
-      default = 4;
-      description = "Maximum number of simultaneous browser terminal sessions.";
-    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -63,7 +58,6 @@ in
         BROWSER_TTY_RUNTIME_DIR = "%t/browser-tty";
         BROWSER_TTY_COMMAND = cfg.command;
         BROWSER_TTY_ARGS = builtins.toJSON cfg.arguments;
-        BROWSER_TTY_MAX_SESSIONS = toString cfg.maxSessions;
       };
       serviceConfig = {
         Type = "simple";

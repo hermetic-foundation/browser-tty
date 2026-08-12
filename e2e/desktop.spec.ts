@@ -80,7 +80,6 @@ test("desktop flow discovers, authenticates, launches, and uses an ephemeral ser
       HOST: "127.0.0.1",
       PORT: "0",
       BROWSER_TTY_RUNTIME_DIR: runtimeDirectory,
-      BROWSER_TTY_MAX_SESSIONS: "1",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });

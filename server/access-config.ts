@@ -1,8 +1,5 @@
 import { isIP } from "node:net";
 
-export const DEFAULT_MAX_SESSIONS = 4;
-export const MIN_MAX_SESSIONS = 1;
-export const MAX_MAX_SESSIONS = 32;
 export const MIN_TOKEN_BYTES = 16;
 export const MAX_TOKEN_BYTES = 8 * 1024;
 
@@ -14,7 +11,6 @@ export interface ListenAddress {
 export interface AccessConfig {
   readonly allowedOrigins: readonly string[];
   readonly token: string | undefined;
-  readonly maxSessions: number;
   readonly loopback: boolean;
 }
 
@@ -114,26 +110,6 @@ function parseAllowedOrigins(value: string): readonly string[] {
   ]);
 }
 
-function readMaxSessions(value: string | undefined): number {
-  if (value === undefined) {
-    return DEFAULT_MAX_SESSIONS;
-  }
-
-  const parsed = Number(value);
-  if (
-    !/^[0-9]+$/.test(value) ||
-    !Number.isInteger(parsed) ||
-    parsed < MIN_MAX_SESSIONS ||
-    parsed > MAX_MAX_SESSIONS
-  ) {
-    throw new AccessConfigError(
-      `BROWSER_TTY_MAX_SESSIONS must be an integer from ${MIN_MAX_SESSIONS} to ${MAX_MAX_SESSIONS}.`,
-    );
-  }
-
-  return parsed;
-}
-
 export function readAccessConfig(
   address: ListenAddress,
   environment: NodeJS.ProcessEnv = process.env,
@@ -172,7 +148,6 @@ export function readAccessConfig(
   return Object.freeze({
     allowedOrigins: allowedOrigins ?? Object.freeze([]),
     token,
-    maxSessions: readMaxSessions(environment.BROWSER_TTY_MAX_SESSIONS),
     loopback,
   });
 }
