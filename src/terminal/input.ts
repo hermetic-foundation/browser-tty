@@ -57,12 +57,24 @@ const KEYBOARD_REPORT_EVENTS = 0x02;
 
 export interface KeyStroke {
   key: string;
+  code?: string;
   altKey: boolean;
   ctrlKey: boolean;
   metaKey: boolean;
   shiftKey: boolean;
   repeat?: boolean;
   getModifierState?: (keyArg: string) => boolean;
+}
+
+const REMAPPED_BACKSPACE_REPEAT_DELAY_MS = 500;
+const REMAPPED_BACKSPACE_REPEAT_INTERVAL_MS = 33;
+
+interface RemappedBackspaceRepeat {
+  readonly code: string;
+  readonly sequence: string;
+  delay: ReturnType<typeof setTimeout> | undefined;
+  interval: ReturnType<typeof setInterval> | undefined;
+  lastSyntheticAt: number | undefined;
 }
 
 export function isAltGraph(event: KeyStroke): boolean {
@@ -257,6 +269,7 @@ export class TerminalInput {
   private readonly paste: (text: string, images: readonly Blob[]) => Promise<void>;
   private readonly onPasteError: ((message: string) => void) | undefined;
   private readonly contextMenu: TerminalContextMenu | undefined;
+  private remappedBackspaceRepeat: RemappedBackspaceRepeat | undefined;
 
   public constructor(
     private readonly root: HTMLElement,
@@ -284,6 +297,7 @@ export class TerminalInput {
       });
     }
     textarea.addEventListener("keydown", this.onKeyDown);
+    textarea.addEventListener("keyup", this.onKeyUp);
     textarea.addEventListener("paste", this.onPaste);
     textarea.addEventListener("compositionstart", this.onCompositionStart);
     textarea.addEventListener("compositionend", this.onCompositionEnd);
@@ -311,6 +325,7 @@ export class TerminalInput {
 
   public destroy(): void {
     this.textarea.removeEventListener("keydown", this.onKeyDown);
+    this.textarea.removeEventListener("keyup", this.onKeyUp);
     this.textarea.removeEventListener("paste", this.onPaste);
     this.textarea.removeEventListener(
       "compositionstart",
@@ -335,6 +350,7 @@ export class TerminalInput {
     this.root.removeEventListener("contextmenu", this.onContextMenu);
     this.root.removeEventListener("pointerup", this.onPointerFocus);
     this.contextMenu?.destroy();
+    this.stopRemappedBackspaceRepeat();
     this.clearActivePointer();
     this.textarea.blur();
     this.root.classList.remove("is-focused");
@@ -383,6 +399,7 @@ export class TerminalInput {
 
   private readonly onBlur = (): void => {
     this.finishActivePointer();
+    this.stopRemappedBackspaceRepeat();
     this.root.classList.remove("is-focused");
     if (!this.focused) return;
     this.focused = false;
@@ -452,6 +469,22 @@ export class TerminalInput {
     if ((event.ctrlKey || event.metaKey) && key === "v") return;
     if (event.metaKey && !event.ctrlKey && !event.altKey) return;
 
+    const heldRepeat = this.remappedBackspaceRepeat;
+    if (
+      event.repeat &&
+      heldRepeat !== undefined &&
+      event.code === heldRepeat.code
+    ) {
+      event.preventDefault();
+      const duplicateSynthetic =
+        heldRepeat.lastSyntheticAt !== undefined &&
+        Date.now() - heldRepeat.lastSyntheticAt <
+          REMAPPED_BACKSPACE_REPEAT_INTERVAL_MS / 2;
+      this.stopRemappedBackspaceRepeat();
+      if (!duplicateSynthetic) this.send(heldRepeat.sequence);
+      return;
+    }
+
     const sequence = keyToSequence(
       event,
       this.core.cursorKeysApp(),
@@ -461,7 +494,51 @@ export class TerminalInput {
 
     event.preventDefault();
     this.send(sequence);
+    if (
+      event.key === "Backspace" &&
+      !event.repeat &&
+      event.code.length > 0 &&
+      event.code !== "Backspace"
+    ) {
+      this.startRemappedBackspaceRepeat(event.code, sequence);
+    }
   };
+
+  private readonly onKeyUp = (event: KeyboardEvent): void => {
+    if (event.code === this.remappedBackspaceRepeat?.code) {
+      this.stopRemappedBackspaceRepeat();
+    }
+  };
+
+  private startRemappedBackspaceRepeat(code: string, sequence: string): void {
+    this.stopRemappedBackspaceRepeat();
+    const repeat: RemappedBackspaceRepeat = {
+      code,
+      sequence,
+      delay: undefined,
+      interval: undefined,
+      lastSyntheticAt: undefined,
+    };
+    repeat.delay = setTimeout(() => {
+      if (this.remappedBackspaceRepeat !== repeat) return;
+      repeat.delay = undefined;
+      repeat.lastSyntheticAt = Date.now();
+      this.send(sequence);
+      repeat.interval = setInterval(() => {
+        if (this.remappedBackspaceRepeat !== repeat) return;
+        repeat.lastSyntheticAt = Date.now();
+        this.send(sequence);
+      }, REMAPPED_BACKSPACE_REPEAT_INTERVAL_MS);
+    }, REMAPPED_BACKSPACE_REPEAT_DELAY_MS);
+    this.remappedBackspaceRepeat = repeat;
+  }
+
+  private stopRemappedBackspaceRepeat(): void {
+    const repeat = this.remappedBackspaceRepeat;
+    this.remappedBackspaceRepeat = undefined;
+    if (repeat?.delay !== undefined) clearTimeout(repeat.delay);
+    if (repeat?.interval !== undefined) clearInterval(repeat.interval);
+  }
 
   private readonly onUnfocusedKeyDown = (event: KeyboardEvent): void => {
     if (

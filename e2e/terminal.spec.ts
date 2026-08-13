@@ -1017,6 +1017,74 @@ test("negotiates Codex keyboard mode and reports Shift+Enter", async ({
   );
 });
 
+test("repeats Backspace mapped from a physical CapsLock key", async ({
+  page,
+}) => {
+  const { input, terminal } = await openTerminal(page);
+  await sendCommand(page, input, "backspace-probe");
+  await expect(terminal).toContainText("BACKSPACE_PROBE_READY");
+
+  await input.evaluate(async (element) => {
+    element.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        bubbles: true,
+        cancelable: true,
+        code: "CapsLock",
+        key: "Backspace",
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 650));
+    element.dispatchEvent(
+      new KeyboardEvent("keyup", {
+        bubbles: true,
+        code: "CapsLock",
+        key: "Backspace",
+      }),
+    );
+  });
+  await page.keyboard.press("Enter");
+
+  const report = terminal.locator(".terminal-row", {
+    hasText: "PTY_BACKSPACE_COUNT:",
+  });
+  await expect(report).toHaveCount(1);
+  expect(
+    Number(((await report.textContent()) ?? "").split(":").at(-1)),
+  ).toBeGreaterThan(2);
+});
+
+test("passes native browser Backspace repeat events through exactly once", async ({
+  page,
+}) => {
+  const { input, terminal } = await openTerminal(page);
+  await sendCommand(page, input, "backspace-probe");
+  await expect(terminal).toContainText("BACKSPACE_PROBE_READY");
+
+  await input.evaluate((element) => {
+    for (let index = 0; index < 4; index += 1) {
+      element.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          bubbles: true,
+          cancelable: true,
+          code: "Backspace",
+          key: "Backspace",
+          repeat: index > 0,
+        }),
+      );
+    }
+    element.dispatchEvent(
+      new KeyboardEvent("keyup", {
+        bubbles: true,
+        code: "Backspace",
+        key: "Backspace",
+      }),
+    );
+  });
+  await page.keyboard.press("Enter");
+
+  await expect(terminal).toContainText("PTY_BACKSPACE_COUNT:4");
+});
+
 test("round-trips multiline bracketed paste as one input", async ({ page }) => {
   const { input, terminal } = await openTerminal(page);
   const pastedText = "first line\nwide 界 and emoji 🙂";

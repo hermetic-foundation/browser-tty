@@ -40,6 +40,7 @@ let usingSgrMouseReporting = false;
 let usingFocusReporting = false;
 let waitingForInterrupt = false;
 let waitingForDefaultColors = false;
+let backspaceProbeCount;
 let interruptFlooding = false;
 let interruptFloodDrainListener;
 const capturedInputReports = [];
@@ -843,6 +844,12 @@ function respond(line) {
     return;
   }
 
+  if (command === "backspace-probe") {
+    backspaceProbeCount = 0;
+    writeLine("BACKSPACE_PROBE_READY");
+    return;
+  }
+
   if (command === "mouse-history") {
     startMouseHistoryScenario();
     return;
@@ -1104,6 +1111,18 @@ function processCommandInput(value) {
 
 function processPendingInput() {
   while (pendingInput.length > 0 && !exiting) {
+    if (backspaceProbeCount !== undefined) {
+      const character = pendingInput[0];
+      pendingInput = pendingInput.slice(1);
+      if (character === "\u007f" || character === "\b") {
+        backspaceProbeCount += 1;
+      } else if (character === "\r" || character === "\n") {
+        writeLine(`PTY_BACKSPACE_COUNT:${backspaceProbeCount}`);
+        backspaceProbeCount = undefined;
+      }
+      continue;
+    }
+
     if (pastedInput !== undefined) {
       const markerIndex = pendingInput.indexOf(BRACKETED_PASTE_END);
       if (markerIndex >= 0) {

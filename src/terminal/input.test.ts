@@ -134,17 +134,20 @@ function keyboardEvent(
   overrides: Partial<
     Pick<
       KeyboardEvent,
-      "altKey" | "ctrlKey" | "metaKey" | "shiftKey"
+      "altKey" | "code" | "ctrlKey" | "metaKey" | "repeat" | "shiftKey"
     >
   > = {},
+  type = "keydown",
 ): KeyboardEvent {
-  const event = new Event("keydown", { cancelable: true });
+  const event = new Event(type, { cancelable: true });
   Object.defineProperties(event, {
     altKey: { value: false },
+    code: { value: key },
     ctrlKey: { value: false },
     isComposing: { value: false },
     key: { value: key },
     metaKey: { value: false },
+    repeat: { value: false },
     shiftKey: { value: false },
     ...Object.fromEntries(
       Object.entries(overrides).map(([name, value]) => [name, { value }]),
@@ -231,6 +234,60 @@ describe("terminal keyboard input", () => {
     expect(keyToSequence(stroke("Tab", { shiftKey: true }))).toBe("\u001b[Z");
     expect(keyToSequence(stroke("Delete"))).toBe("\u001b[3~");
     expect(keyToSequence(stroke("PageDown"))).toBe("\u001b[6~");
+  });
+
+  it("repeats an effective Backspace mapped from a non-repeating key", () => {
+    vi.useFakeTimers();
+    const fixture = pointerInputFixture({ mode: 0, sgr: false, focus: false });
+
+    fixture.textarea.dispatchEvent(
+      keyboardEvent("Backspace", { code: "CapsLock" }),
+    );
+    vi.advanceTimersByTime(600);
+    fixture.textarea.dispatchEvent(
+      keyboardEvent("Backspace", { code: "CapsLock" }, "keyup"),
+    );
+    vi.advanceTimersByTime(100);
+
+    expect(fixture.sent.length).toBeGreaterThan(2);
+    expect(fixture.sent.every((value) => value === "\u007f")).toBe(true);
+    const sentAfterRelease = fixture.sent.length;
+    vi.advanceTimersByTime(500);
+    expect(fixture.sent).toHaveLength(sentAfterRelease);
+    fixture.input.destroy();
+    vi.useRealTimers();
+  });
+
+  it("defers to native repeat events without duplicating them", () => {
+    vi.useFakeTimers();
+    const fixture = pointerInputFixture({ mode: 0, sgr: false, focus: false });
+
+    fixture.textarea.dispatchEvent(
+      keyboardEvent("Backspace", { code: "CapsLock" }),
+    );
+    vi.advanceTimersByTime(400);
+    fixture.textarea.dispatchEvent(
+      keyboardEvent("CapsLock", { code: "CapsLock", repeat: true }),
+    );
+    vi.advanceTimersByTime(500);
+
+    expect(fixture.sent).toEqual(["\u007f", "\u007f"]);
+    fixture.input.destroy();
+    vi.useRealTimers();
+  });
+
+  it("leaves native Backspace repetition entirely browser-driven", () => {
+    vi.useFakeTimers();
+    const fixture = pointerInputFixture({ mode: 0, sgr: false, focus: false });
+
+    fixture.textarea.dispatchEvent(
+      keyboardEvent("Backspace", { code: "Backspace" }),
+    );
+    vi.advanceTimersByTime(1_000);
+
+    expect(fixture.sent).toEqual(["\u007f"]);
+    fixture.input.destroy();
+    vi.useRealTimers();
   });
 
   it("reports modified Enter after progressive keyboard negotiation", () => {
