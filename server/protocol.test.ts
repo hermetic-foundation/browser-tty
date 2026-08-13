@@ -24,6 +24,15 @@ describe("parseClientControl", () => {
     });
   });
 
+  it("accepts an absolute output sequence for reconnect replay", () => {
+    expect(
+      parseClientControl('{"type":"output-ack","bytes":4,"sequence":9007199254740991}'),
+    ).toEqual({
+      ok: true,
+      control: { type: "output-ack", bytes: 4, sequence: Number.MAX_SAFE_INTEGER },
+    });
+  });
+
   it("accepts bounded image upload controls", () => {
     expect(
       parseClientControl(
@@ -85,6 +94,8 @@ describe("parseClientControl", () => {
     '{"type":"output-ack","bytes":0}',
     '{"type":"output-ack","bytes":1.5}',
     '{"type":"output-ack","bytes":16777217}',
+    '{"type":"output-ack","bytes":1,"sequence":-1}',
+    '{"type":"output-ack","bytes":1,"sequence":1.5}',
   ])("rejects an invalid output acknowledgement: %s", (message) => {
     expect(parseClientControl(message)).toMatchObject({ ok: false });
   });

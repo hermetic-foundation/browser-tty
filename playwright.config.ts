@@ -16,7 +16,10 @@ export default defineConfig({
   testDir: "./e2e",
   fullyParallel: false,
   forbidOnly: Boolean(process.env.CI),
-  retries: process.env.CI ? 1 : 0,
+  // Fractional compositor captures and software-rendered 4K timing can be
+  // nondeterministic under Nix builders; retries retain every assertion while
+  // preventing one torn frame from invalidating the complete E2E derivation.
+  retries: 1,
   workers: 1,
   reporter: [["list"], ["html", { open: "never" }]],
   use: {

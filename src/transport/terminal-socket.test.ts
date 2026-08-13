@@ -8,6 +8,7 @@ import {
   tokenWebSocketProtocol,
   type TerminalSocketCallbacks,
 } from "./terminal-socket.js";
+import { decodeSequencedBytes, encodeSequencedBytes } from "../../shared/session-protocol.js";
 
 function memoryStorage(initial: Record<string, string> = {}) {
   const values = new Map(Object.entries(initial));
@@ -157,17 +158,69 @@ function socketFixture() {
   return { client: new TerminalSocket(callbacks), callbacks };
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+function decodedPayload(data: string | Uint8Array<ArrayBuffer>): string {
+  if (typeof data === "string") return data;
+  const decoded = decodeSequencedBytes(data);
+  if (decoded === null) throw new Error("Expected sequenced binary data");
+  return new TextDecoder().decode(decoded.payload);
+}
 
 describe("terminal input queue", () => {
+  it("resumes with absolute offsets and retransmits only unacknowledged input", () => {
+    vi.useFakeTimers();
+    const { client } = socketFixture();
+    client.resize(80, 24);
+    client.connect();
+    const original = sockets[0]!;
+    original.open();
+    original.receive(JSON.stringify({
+      type: "ready",
+      pid: 42,
+      shell: "/bin/sh",
+      cols: 80,
+      rows: 24,
+      protocol: 2,
+      sessionId: "a".repeat(32),
+      sessionCapability: "A".repeat(43),
+      outputSequence: 0,
+      inputSequence: 0,
+    }));
+    client.sendInput("abc");
+    original.receive(JSON.stringify({ type: "input-ack", sequence: 2 }));
+    original.receive(encodeSequencedBytes(0, new TextEncoder().encode("out")).buffer);
+    original.close(1012, "gateway restarting");
+    vi.advanceTimersByTime(100);
+
+    const replacement = sockets[1]!;
+    const url = new URL(replacement.url);
+    expect(url.searchParams.get("sessionId")).toBe("a".repeat(32));
+    expect(url.searchParams.get("sessionCapability")).toBe("A".repeat(43));
+    expect(url.searchParams.get("outputSequence")).toBe("3");
+    expect(url.searchParams.get("inputSequence")).toBe("2");
+    replacement.open();
+    expect(replacement.sent[0]).toBe(
+      JSON.stringify({ type: "resize", cols: 80, rows: 24 }),
+    );
+    const retransmit = decodeSequencedBytes(
+      replacement.sent[1] as Uint8Array<ArrayBuffer>,
+    );
+    expect(retransmit?.sequence).toBe(2);
+    expect(new TextDecoder().decode(retransmit?.payload)).toBe("c");
+  });
+
   it("acknowledges binary output only after delivering it", () => {
     const { client, callbacks } = socketFixture();
     client.resize(80, 24);
     client.connect();
     const socket = sockets[0];
     socket?.open();
-    const output = Uint8Array.of(1, 2, 3, 4).buffer;
-    const acknowledgement = JSON.stringify({ type: "output-ack", bytes: 4 });
+    const output = encodeSequencedBytes(0, Uint8Array.of(1, 2, 3, 4)).buffer;
+    const acknowledgement = JSON.stringify({ type: "output-ack", bytes: 4, sequence: 4 });
     let acknowledgedDuringDelivery = true;
     vi.mocked(callbacks.onData).mockImplementation(() => {
       acknowledgedDuringDelivery =
@@ -189,14 +242,15 @@ describe("terminal input queue", () => {
     socket?.open();
     vi.mocked(callbacks.onData).mockImplementation(() => client.close());
 
-    socket?.receive(Uint8Array.of(1, 2, 3, 4).buffer);
+    socket?.receive(encodeSequencedBytes(0, Uint8Array.of(1, 2, 3, 4)).buffer);
 
     expect(socket?.sent).not.toContain(
-      JSON.stringify({ type: "output-ack", bytes: 4 }),
+      JSON.stringify({ type: "output-ack", bytes: 4, sequence: 4 }),
     );
   });
 
-  it("reports a clean close initiated by the remote peer", () => {
+  it("reconnects after a remote gateway close", () => {
+    vi.useFakeTimers();
     const { client, callbacks } = socketFixture();
     client.resize(80, 24);
     client.connect();
@@ -206,9 +260,11 @@ describe("terminal input queue", () => {
     socket?.close(1000, "Backend complete");
 
     expect(callbacks.onState).toHaveBeenLastCalledWith(
-      "disconnected",
+      "reconnecting",
       "Backend complete",
     );
+    vi.advanceTimersByTime(100);
+    expect(sockets).toHaveLength(2);
   });
 
   it("suppresses the close event caused by explicit client teardown", () => {
@@ -240,9 +296,7 @@ describe("terminal input queue", () => {
       JSON.stringify({ type: "resize", cols: 100, rows: 30 }),
     );
     expect(
-      socket?.sent.slice(1).map((data) =>
-        typeof data === "string" ? data : new TextDecoder().decode(data),
-      ),
+      socket?.sent.slice(1).map(decodedPayload),
     ).toEqual(["first", "second"]);
   });
 
@@ -255,9 +309,9 @@ describe("terminal input queue", () => {
     client.sendInput(Uint8Array.of(0x1b, 0x5b, 0x4d, 0x20, 0x80, 0xff));
     socket?.open();
 
-    expect(socket?.sent[0]).toEqual(
-      Uint8Array.of(0x1b, 0x5b, 0x4d, 0x20, 0x80, 0xff),
-    );
+    const decoded = decodeSequencedBytes(socket?.sent[0] as Uint8Array<ArrayBuffer>);
+    expect(decoded?.sequence).toBe(0);
+    expect(decoded?.payload).toEqual(Uint8Array.of(0x1b, 0x5b, 0x4d, 0x20, 0x80, 0xff));
   });
 
   it("bounds connecting input at 64 KiB", () => {
@@ -273,11 +327,12 @@ describe("terminal input queue", () => {
     expect(socket?.sent).toHaveLength(1);
     expect(socket?.sent[0]).toBeInstanceOf(Uint8Array);
     expect((socket?.sent[0] as Uint8Array).byteLength).toBe(
+      8 +
       MAX_PENDING_INPUT_BYTES,
     );
   });
 
-  it("clears connecting input on an error", () => {
+  it("retains connecting input across a gateway error", () => {
     const { client } = socketFixture();
     client.resize(80, 24);
     client.connect();
@@ -288,7 +343,7 @@ describe("terminal input queue", () => {
     client.sendInput("after-error");
     socket?.open();
 
-    expect(socket?.sent).toEqual([]);
+    expect(socket?.sent.map(decodedPayload)).toEqual(["queued", "after-error"]);
   });
 
   it("does not buffer while disconnected or across explicit close", () => {
@@ -301,9 +356,7 @@ describe("terminal input queue", () => {
 
     client.resize(90, 30);
     client.connect();
-    const replacement = sockets[1];
-    replacement?.open();
-    expect(replacement?.sent).toEqual([]);
+    expect(sockets).toHaveLength(1);
   });
 });
 

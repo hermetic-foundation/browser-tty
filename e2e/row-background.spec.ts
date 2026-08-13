@@ -131,17 +131,30 @@ function isExpectedColor(color: string, expectedColor: string): boolean {
   );
 }
 
-function expectSeamless(
+async function expectSeamless(
+  colors: () => Promise<string[]>,
+  edgePixels: number,
+  expectedColor: string,
+): Promise<void> {
+  // A screenshot can straddle compositor frames while rows are moving. Wait
+  // for one complete frame instead of treating that capture artifact as a
+  // row-background seam.
+  await expect
+    .poll(async () =>
+      badSeamPixelCount(await colors(), edgePixels, expectedColor),
+    )
+    .toBe(0);
+}
+
+function badSeamPixelCount(
   colors: string[],
   edgePixels: number,
   expectedColor: string,
-): void {
+): number {
   const end = edgePixels === 0 ? colors.length : -edgePixels;
-  const bad = colors
+  return colors
     .slice(edgePixels, end)
-    .map((color, index) => ({ color, y: index + edgePixels }))
-    .filter(({ color }) => !isExpectedColor(color, expectedColor));
-  expect(bad).toEqual([]);
+    .filter((color) => !isExpectedColor(color, expectedColor)).length;
 }
 
 test("paints seamless row backgrounds at rest and during fractional motion", async ({
@@ -151,8 +164,8 @@ test("paints seamless row backgrounds at rest and during fractional motion", asy
   await startSeamScenario(page, input);
   const rows = terminal.locator(".terminal-rows");
   const sample = await backgroundSample(rows);
-  expectSeamless(
-    await verticalPixelColors(page, rows, sample.x),
+  await expectSeamless(
+    () => verticalPixelColors(page, rows, sample.x),
     2,
     sample.color,
   );
@@ -168,8 +181,8 @@ test("paints seamless row backgrounds at rest and during fractional motion", asy
       ),
     )
     .toBe(true);
-  expectSeamless(
-    await verticalPixelColors(page, rows, sample.x),
+  await expectSeamless(
+    () => verticalPixelColors(page, rows, sample.x),
     2,
     sample.color,
   );
@@ -182,8 +195,8 @@ test("paints indexed-color row backgrounds seamlessly during motion", async ({
   await startSeamScenario(page, input, "seams-indexed");
   const rows = terminal.locator(".terminal-rows");
   const sample = await backgroundSample(rows);
-  expectSeamless(
-    await verticalPixelColors(page, rows, sample.x),
+  await expectSeamless(
+    () => verticalPixelColors(page, rows, sample.x),
     2,
     sample.color,
   );
@@ -203,13 +216,15 @@ test("keeps partial-region backgrounds seamless without bleeding", async ({
     .evaluate((element) => element.getBoundingClientRect().height);
   const devicePixelRatio = await page.evaluate(() => window.devicePixelRatio);
   const rowPixels = Math.round(rowHeight * devicePixelRatio);
-  const colors = await verticalPixelColors(page, rows, sample.x);
-
-  expectSeamless(
-    colors.slice(rowPixels + 2, colors.length - rowPixels - 2),
+  await expectSeamless(
+    async () => {
+      const colors = await verticalPixelColors(page, rows, sample.x);
+      return colors.slice(rowPixels + 2, colors.length - rowPixels - 2);
+    },
     0,
     sample.color,
   );
+  const colors = await verticalPixelColors(page, rows, sample.x);
   expect(isExpectedColor(colors[Math.floor(rowPixels / 2)], sample.color)).toBe(
     false,
   );
@@ -241,8 +256,8 @@ test("keeps animated row backgrounds seamless at high device pixel ratio", async
         ),
       )
       .toBe("0.5px");
-    expectSeamless(
-      await verticalPixelColors(page, rows, sample.x),
+    await expectSeamless(
+      () => verticalPixelColors(page, rows, sample.x),
       4,
       sample.color,
     );

@@ -801,6 +801,13 @@ function respond(line) {
     return;
   }
 
+  if (command === "identity") {
+    writeLine(`PTY_PID:${process.pid}`);
+    writeLine(`PTY_CWD:${process.cwd()}`);
+    writeLine(`PTY_ENV:${process.env.E2E_WORKER_IDENTITY ?? "missing"}`);
+    return;
+  }
+
   if (command === "unicode") {
     writeLine(`PTY_UNICODE:${WIDE_TEXT}`);
     return;

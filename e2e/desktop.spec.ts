@@ -15,14 +15,14 @@ interface Endpoint {
 }
 
 function serverInvocation(): { command: string; args: string[] } {
-  const packaged = process.env.BROWSER_TTY_E2E_SERVER_COMMAND;
+  const packaged = process.env.BROWSER_TTY_E2E_GATEWAY_COMMAND;
   return packaged
     ? { command: packaged, args: [] }
     : { command: process.execPath, args: ["dist/server/index.js"] };
 }
 
 function launcherInvocation(): { command: string; args: string[] } {
-  const packaged = process.env.BROWSER_TTY_E2E_SERVER_COMMAND;
+  const packaged = process.env.BROWSER_TTY_E2E_GATEWAY_COMMAND;
   return packaged
     ? { command: join(dirname(packaged), "browser-tty-launch"), args: [] }
     : { command: process.execPath, args: ["dist/launcher/index.js"] };
@@ -80,6 +80,7 @@ test("desktop flow discovers, authenticates, launches, and uses an ephemeral ser
       HOST: "127.0.0.1",
       PORT: "0",
       BROWSER_TTY_RUNTIME_DIR: runtimeDirectory,
+      BROWSER_TTY_WORKER_LAUNCHER: "",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });

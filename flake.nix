@@ -182,7 +182,7 @@
             export XDG_RUNTIME_DIR="$TMPDIR/chromium-runtime"
             export PLAYWRIGHT_BROWSERS_PATH=${playwrightBrowsers}
             export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
-            export BROWSER_TTY_E2E_SERVER_COMMAND=${self.packages.${system}.default}/bin/browser-tty
+            export BROWSER_TTY_E2E_GATEWAY_COMMAND=${self.packages.${system}.default}/bin/browser-tty
             export BROWSER_TTY_COMMAND=${nodejs}/bin/node
             export BROWSER_TTY_ARGS="[\"$PWD/e2e/fixtures/terminal-fixture.mjs\"]"
             export BROWSER_TTY_CWD="$PWD"

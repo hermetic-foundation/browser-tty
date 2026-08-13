@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdtemp, mkdir, rm } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -27,8 +27,10 @@ const config = join(root, "config");
 const cache = join(root, "cache");
 const runtime = join(root, "runtime");
 const temporary = join(root, "tmp");
+const ipc = join("/tmp", `browser-tty-e2e-ipc-${process.pid}`);
+const serverRuntime = join(runtime, "test-server");
 await Promise.all(
-  [config, cache, runtime, temporary].map((path) =>
+  [config, cache, runtime, temporary, ipc].map((path) =>
     mkdir(path, { mode: 0o700 }),
   ),
 );
@@ -39,6 +41,8 @@ const environment = {
   HOST: "127.0.0.1",
   PORT: String(port),
   BROWSER_TTY_E2E_PORT: String(port),
+  BROWSER_TTY_SESSION_RUNTIME_DIR: serverRuntime,
+  BROWSER_TTY_IPC_DIR: ipc,
   TMPDIR: temporary,
   XDG_CACHE_HOME: cache,
   XDG_CONFIG_HOME: config,
@@ -64,6 +68,29 @@ process.once("SIGINT", forwardInterrupt);
 process.once("SIGTERM", forwardTermination);
 
 let result;
+async function stopOwnedWorkers() {
+  const sessions = join(serverRuntime, "sessions");
+  let entries = [];
+  try {
+    entries = await readdir(sessions, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  await Promise.all(entries.filter((entry) => entry.isDirectory() && /^[a-f0-9]{32}$/.test(entry.name)).map(async (entry) => {
+    try {
+      const metadata = JSON.parse(await readFile(join(sessions, entry.name, "worker.json"), "utf8"));
+      if (metadata.sessionId !== entry.name || !Number.isInteger(metadata.pid) || metadata.pid < 1) return;
+      const environment = await readFile(`/proc/${metadata.pid}/environ`, "utf8");
+      if (
+        !environment.includes("BROWSER_TTY_E2E_RESTART=1\0") ||
+        !environment.includes(`BROWSER_TTY_SESSION_RUNTIME_DIR=${serverRuntime}\0`)
+      ) return;
+      process.kill(metadata.pid, "SIGTERM");
+    } catch {
+      // The worker may already have exited and cleaned its metadata.
+    }
+  }));
+}
 try {
   result = await new Promise((resolve, reject) => {
     child.once("error", reject);
@@ -72,7 +99,9 @@ try {
 } finally {
   process.removeListener("SIGINT", forwardInterrupt);
   process.removeListener("SIGTERM", forwardTermination);
+  await stopOwnedWorkers();
   await rm(root, { recursive: true, force: true });
+  await rm(ipc, { recursive: true, force: true });
 }
 
 if (result.signal !== null) {
