@@ -107,6 +107,19 @@ textarea {
   vertical-align: top;
 }
 
+.terminal-cell-run.terminal-cell-background {
+  isolation: isolate;
+}
+
+.terminal-cell-run.terminal-cell-background::before {
+  position: absolute;
+  z-index: -1;
+  inset: calc(-1 * var(--terminal-device-pixel, 1px)) 0;
+  background: var(--terminal-cell-background, transparent);
+  content: "";
+  pointer-events: none;
+}
+
 .terminal-rows ::selection {
   color: var(--terminal-bg);
   background: #8aadf4;

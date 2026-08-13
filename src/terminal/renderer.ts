@@ -84,7 +84,12 @@ function styleRun(
   appearance: CellAppearance,
 ): void {
   if (appearance.backgroundColor !== undefined) {
+    element.classList.add("terminal-cell-background");
     element.style.backgroundColor = appearance.backgroundColor;
+    element.style.setProperty(
+      "--terminal-cell-background",
+      appearance.backgroundColor,
+    );
   }
   if (appearance.color !== undefined) {
     glyphElement.style.color = appearance.color;
@@ -150,6 +155,7 @@ export class TerminalRenderer {
     private readonly rowsElement: HTMLElement,
     debugSendRawInput?: (data: string) => void,
   ) {
+    this.updateDevicePixel();
     this.reducedMotionQuery =
       typeof window.matchMedia === "function"
         ? window.matchMedia("(prefers-reduced-motion: reduce)")
@@ -224,12 +230,21 @@ export class TerminalRenderer {
   /** Remeasure responsive font metrics and repaint without changing grid state. */
   public remeasure(): boolean {
     if (this.destroyed) return false;
+    this.updateDevicePixel();
     const nextRowHeight = measureRowHeight(this.rowsElement);
     if (Math.abs(nextRowHeight - this.rowHeight) < 0.001) return false;
 
     this.rowHeight = nextRowHeight;
     this.paint(performance.now(), true);
     return true;
+  }
+
+  private updateDevicePixel(): void {
+    const ratio = Math.max(1, window.devicePixelRatio || 1);
+    this.rowsElement.style.setProperty(
+      "--terminal-device-pixel",
+      `${1 / ratio}px`,
+    );
   }
 
   public schedule(

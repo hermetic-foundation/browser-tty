@@ -10,6 +10,9 @@ describe("terminal cell and cursor styling", () => {
     expect(stylesheet).toMatch(
       /\.terminal-cell-run\s*\{[^}]*display:\s*inline-block;[^}]*height:\s*100%;[^}]*vertical-align:\s*top;/s,
     );
+    expect(stylesheet).toMatch(
+      /\.terminal-cell-run\.terminal-cell-background::before\s*\{[^}]*inset:\s*calc\(-1 \* var\(--terminal-device-pixel, 1px\)\) 0;[^}]*background:\s*var\(--terminal-cell-background, transparent\);/s,
+    );
   });
 
   it("blinks only a cursor overlay and leaves the styled cell untouched", () => {

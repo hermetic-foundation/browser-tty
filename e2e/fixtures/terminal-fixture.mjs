@@ -157,6 +157,14 @@ function writeScrollingLine(label) {
   process.stdout.write(`\r\n${label}`);
 }
 
+function seamLine(label) {
+  return `\u001b[48;2;42;83;117m${label.padEnd(64, " ")}\u001b[0m`;
+}
+
+function indexedSeamLine(label) {
+  return `\u001b[48;5;24m${label.padEnd(64, " ")}\u001b[0m`;
+}
+
 function writeTimedScrolls(labels, generation, onComplete) {
   let index = 0;
 
@@ -196,6 +204,73 @@ function startSmoothScenario() {
       "SMOOTH_DONE",
     ],
     generation,
+  );
+}
+
+function startSeamScenario() {
+  const generation = beginScenario();
+  resetScrollMargins();
+  fillScreen((index) => seamLine(numberedLabel("SEAM_BASE", index)));
+  writeTimedScrolls(
+    [
+      "SEAM_NEW_001",
+      "SEAM_NEW_002",
+      "SEAM_NEW_003",
+      "SEAM_NEW_004",
+      "SEAM_NEW_005",
+      "SEAM_DONE",
+    ].map(seamLine),
+    generation,
+  );
+}
+
+function startIndexedSeamScenario() {
+  const generation = beginScenario();
+  resetScrollMargins();
+  fillScreen((index) =>
+    indexedSeamLine(numberedLabel("INDEXED_SEAM_BASE", index)),
+  );
+  writeTimedScrolls(
+    [
+      "INDEXED_SEAM_NEW_001",
+      "INDEXED_SEAM_NEW_002",
+      "INDEXED_SEAM_NEW_003",
+      "INDEXED_SEAM_DONE",
+    ].map(indexedSeamLine),
+    generation,
+  );
+}
+
+function startPartialSeamScenario() {
+  const generation = beginScenario();
+  resetScrollMargins();
+  const rows = screenRows();
+  if (rows < 4) {
+    writeLine("PARTIAL_SEAM_DONE");
+    return;
+  }
+
+  const scrollTop = 2;
+  const scrollBottom = rows - 1;
+  fillScreen((index) => {
+    if (index === 1) return "PARTIAL_SEAM_HEADER";
+    if (index === rows) return "PARTIAL_SEAM_FOOTER";
+    return seamLine(numberedLabel("PARTIAL_SEAM_BASE", index - 1));
+  });
+  process.stdout.write(
+    `\u001b[${scrollTop};${scrollBottom}r` +
+      `\u001b[${scrollBottom};1H`,
+  );
+  usingScrollMargins = true;
+  writeTimedScrolls(
+    [
+      "PARTIAL_SEAM_NEW_001",
+      "PARTIAL_SEAM_NEW_002",
+      "PARTIAL_SEAM_NEW_003",
+      "PARTIAL_SEAM_DONE",
+    ].map(seamLine),
+    generation,
+    resetScrollMargins,
   );
 }
 
@@ -779,6 +854,21 @@ function respond(line) {
 
   if (command === "smooth") {
     startSmoothScenario();
+    return;
+  }
+
+  if (command === "seams") {
+    startSeamScenario();
+    return;
+  }
+
+  if (command === "seams-indexed") {
+    startIndexedSeamScenario();
+    return;
+  }
+
+  if (command === "seams-partial") {
+    startPartialSeamScenario();
     return;
   }
 
