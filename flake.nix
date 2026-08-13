@@ -99,17 +99,35 @@
                 --add-flags "$out/lib/browser-tty/dist/server/index.js" \
                 --set NODE_ENV production \
                 --set-default BROWSER_TTY_COMMAND ${pkgs.bashInteractive}/bin/bash \
+                --set-default BROWSER_TTY_WORKER_LAUNCHER "$out/bin/browser-tty-worker-launch" \
+                --set-default BROWSER_TTY_WORKER_COMMAND "$out/bin/browser-tty-worker" \
                 --set BROWSER_TTY_PUBLIC_DIR "$out/lib/browser-tty/dist/client"
+              makeWrapper ${runtimeNodejs}/bin/node $out/bin/browser-tty-supervisor \
+                --add-flags "$out/lib/browser-tty/dist/launcher/gateway-supervisor.js"
               makeWrapper ${runtimeNodejs}/bin/node $out/bin/browser-tty-launch \
                 --add-flags "$out/lib/browser-tty/dist/launcher/index.js" \
                 --set-default BROWSER_TTY_SYSTEMCTL ${pkgs.systemd}/bin/systemctl \
                 --set-default BROWSER_TTY_OPEN_COMMAND ${pkgs.xdg-utils}/bin/xdg-open \
                 --set-default BROWSER_TTY_NOTIFY_COMMAND ${pkgs.libnotify}/bin/notify-send
+              makeWrapper ${runtimeNodejs}/bin/node $out/bin/browser-tty-worker \
+                --add-flags "$out/lib/browser-tty/dist/server/worker-main.js" \
+                --set NODE_ENV production
+              makeWrapper ${runtimeNodejs}/bin/node $out/bin/browser-tty-worker-launch \
+                --add-flags "$out/lib/browser-tty/dist/launcher/worker-launcher.js" \
+                --set-default BROWSER_TTY_SYSTEMD_RUN ${pkgs.systemd}/bin/systemd-run \
+                --set-default BROWSER_TTY_SYSTEMCTL ${pkgs.systemd}/bin/systemctl \
+                --set-default BROWSER_TTY_WORKER_COMMAND "$out/bin/browser-tty-worker"
+              substitute nix/browser-tty-stop.in $out/bin/browser-tty-stop \
+                --replace-fail @systemctl@ ${pkgs.systemd}/bin/systemctl
+              chmod 0555 $out/bin/browser-tty-stop
               install -Dm444 nix/browser-tty.desktop \
                 $out/share/applications/browser-tty.desktop
               substitute nix/browser-tty.service.in \
                 $out/share/systemd/user/browser-tty.service \
-                --replace-fail @browser_tty@ "$out"
+                --replace-fail @browser_tty@ "$out" \
+                --replace-fail @kill@ ${pkgs.coreutils}/bin/kill
+              install -Dm444 nix/browser-tty-sessions.target \
+                $out/share/systemd/user/browser-tty-sessions.target
               desktop-file-validate $out/share/applications/browser-tty.desktop
               runHook postInstall
             '';
@@ -332,6 +350,10 @@
               machine.succeed("test $(jq -r .port /run/user/1000/browser-tty/endpoint.json) -gt 0")
               machine.succeed("endpoint=/run/user/1000/browser-tty/endpoint.json; port=$(jq -r .port $endpoint); token=$(jq -r .token $endpoint); nonce=$(jq -r .nonce $endpoint); test $(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:$port/healthz) = 403; test $(curl -s -H \"Authorization: Bearer $token\" -H \"X-Browser-TTY-Nonce: $nonce\" http://127.0.0.1:$port/healthz) = ok")
               machine.succeed("endpoint=/run/user/1000/browser-tty/endpoint.json; port=$(jq -r .port $endpoint); ss -ltn | grep -F \"127.0.0.1:$port\"")
+              machine.succeed("endpoint=/run/user/1000/browser-tty/endpoint.json; jq -r '.pid, .port, .token' $endpoint > /tmp/browser-tty-before-restart")
+              machine.succeed("systemctl --machine=terminal@ --user reload browser-tty.service")
+              machine.wait_until_succeeds("endpoint=/run/user/1000/browser-tty/endpoint.json; old=$(sed -n 1p /tmp/browser-tty-before-restart); test $(jq -r .pid $endpoint) != $old")
+              machine.succeed("endpoint=/run/user/1000/browser-tty/endpoint.json; test $(jq -r .port $endpoint) = $(sed -n 2p /tmp/browser-tty-before-restart); test $(jq -r .token $endpoint) = $(sed -n 3p /tmp/browser-tty-before-restart)")
               machine.succeed("systemctl --machine=terminal@ --user stop browser-tty.service")
               machine.wait_until_succeeds("test ! -e /run/user/1000/browser-tty/endpoint.json")
             '';

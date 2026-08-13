@@ -39,6 +39,25 @@ describe("runtime state", () => {
     await expect(createRuntimeState(root)).rejects.toThrow(RuntimeStateError);
   });
 
+  it("reuses validated endpoint credentials during a gateway replacement", async () => {
+    const root = await mkdtemp(join(tmpdir(), "browser-tty-runtime-"));
+    const secrets = {
+      nonce: "0123456789abcdef0123456789abcdef",
+      token: "abcdefghijklmnopqrstuvwxyzABCDEFGH012345678",
+    };
+    const runtime = await createRuntimeState(root, secrets);
+    states.push(runtime);
+
+    await expect(runtime.publish(49155)).resolves.toMatchObject(secrets);
+  });
+
+  it("rejects malformed replacement credentials", async () => {
+    const root = await mkdtemp(join(tmpdir(), "browser-tty-runtime-"));
+    await expect(
+      createRuntimeState(root, { nonce: "invalid", token: "invalid" }),
+    ).rejects.toThrow("Preserved runtime credentials are invalid");
+  });
+
   it("rejects a concurrent owner before endpoint publication", async () => {
     const root = await mkdtemp(join(tmpdir(), "browser-tty-runtime-"));
     const runtime = await createRuntimeState(root);

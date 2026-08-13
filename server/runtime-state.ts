@@ -137,15 +137,30 @@ async function writePrivateFile(path: string, contents: string): Promise<void> {
   }
 }
 
-export async function createRuntimeState(directory: string): Promise<RuntimeState> {
+export interface RuntimeStateSecrets {
+  readonly nonce: string;
+  readonly token: string;
+}
+
+export async function createRuntimeState(
+  directory: string,
+  secrets?: RuntimeStateSecrets,
+): Promise<RuntimeState> {
   if (!directory) {
     throw new RuntimeStateError("BROWSER_TTY_RUNTIME_DIR must not be empty.");
+  }
+  if (
+    secrets !== undefined &&
+    (!/^[a-f0-9]{32}$/.test(secrets.nonce) ||
+      !/^[A-Za-z0-9_-]{43}$/.test(secrets.token))
+  ) {
+    throw new RuntimeStateError("Preserved runtime credentials are invalid.");
   }
   await ensurePrivateDirectory(directory);
   const endpointPath = join(directory, ENDPOINT_FILE_NAME);
   const lockPath = await acquireLock(directory, endpointPath);
-  const nonce = randomBytes(16).toString("hex");
-  const token = randomBytes(32).toString("base64url");
+  const nonce = secrets?.nonce ?? randomBytes(16).toString("hex");
+  const token = secrets?.token ?? randomBytes(32).toString("base64url");
   let published = false;
   let closed = false;
 

@@ -8,7 +8,10 @@ Type=simple
 Environment=HOST=127.0.0.1
 Environment=PORT=0
 Environment=BROWSER_TTY_RUNTIME_DIR=%t/browser-tty
-ExecStart=@browser_tty@/bin/browser-tty
+Environment=BROWSER_TTY_IPC_DIR=%t/browser-tty-ipc
+Environment=BROWSER_TTY_GATEWAY_COMMAND=@browser_tty@/bin/browser-tty
+ExecStart=@browser_tty@/bin/browser-tty-supervisor
+ExecReload=@kill@ -HUP $MAINPID
 Restart=on-failure
 RestartSec=1s
 

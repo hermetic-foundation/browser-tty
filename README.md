@@ -94,7 +94,8 @@ Uploads use the terminal's already-authenticated WebSocket and stream with
 per-chunk acknowledgements. They are limited to 8 MiB per image, 16 images and
 64 MiB per session, and time out when abandoned. Unsupported or malformed
 content is rejected. All saved and partial images are removed when the page,
-PTY, session, or server closes.
+PTY, or session closes. A gateway replacement leaves them with the still-live
+session worker.
 
 ### External binding
 
@@ -144,17 +145,17 @@ systemctl --user daemon-reload
 browser-tty-launch
 ```
 
-The package installs `browser-tty-launch`,
-`share/applications/browser-tty.desktop`, and a systemd user unit. Desktop
+The package installs `browser-tty-launch`, `browser-tty-stop`,
+`share/applications/browser-tty.desktop`, and systemd user units. Desktop
 environments expose the entry as **Browser Terminal**. Starting it is
 idempotent: the launcher asks the user manager to start `browser-tty.service`,
 waits for a healthy endpoint, and opens it with `xdg-open`. An already-running
-service is reused. The service remains available for later windows until it is
-stopped or the user manager exits:
+service is reused. Restarting only the gateway preserves live terminals. Use
+the full-stop command when the listener, gateway, and every PTY should end:
 
 ```sh
 systemctl --user status browser-tty.service
-systemctl --user stop browser-tty.service
+browser-tty-stop
 ```
 
 Startup errors are written to stderr and sent through `notify-send` when a
@@ -197,11 +198,16 @@ the configured session environment, then select the desktop entry or run
 
 ### Discovery and local security
 
-The user service always binds `127.0.0.1:0`; the kernel chooses a free port.
-It creates `$XDG_RUNTIME_DIR/browser-tty` with mode `0700`, holds an exclusive
-service lock, and atomically replaces a mode-`0600` `endpoint.json` after the
-listener is ready. The versioned document contains the exact loopback host,
-selected port, server PID, random startup nonce, and a 256-bit URL-safe token.
+The user service starts a small supervisor which lets the kernel choose a free
+`127.0.0.1` port for the first gateway. NixOS reloads that supervisor when a
+changed generation is activated; it replaces only the gateway and preserves
+the selected port and browser capability, so loaded pages reconnect to the
+same origin without a fixed port. The gateway creates
+`$XDG_RUNTIME_DIR/browser-tty` with mode `0700`, holds an exclusive service
+lock, and atomically replaces a mode-`0600` `endpoint.json` after listening.
+The document contains the loopback address, port, gateway PID, random startup
+nonce, and a 256-bit URL-safe token. An explicit service restart creates a new
+endpoint; a declarative rebuild uses the lossless reload path.
 
 The launcher rejects malformed, oversized, non-private, wrong-owner, stale-PID,
 or unhealthy endpoint state. Its health probe must present both the token and
@@ -215,9 +221,24 @@ use `Cache-Control: no-store`.
 The endpoint file is intentionally a capability: any process already running
 as the same Unix user can read that user's files and control that user's shell.
 Other users cannot traverse the private runtime directory. The endpoint file
-is removed during clean shutdown; stale locks and discovery documents are
+is removed during gateway shutdown; stale locks and discovery documents are
 recovered only after their recorded process is no longer alive. The service
 never binds `0.0.0.0`, `[::]`, or a fixed port in desktop mode.
+
+Each terminal has a separate 256-bit capability. A private per-session worker
+owns the PTY, bounded replay state, resize/input state, and clipboard images
+through gateway replacements. Browser input and worker output use monotonic
+byte offsets and absolute acknowledgements, so reconnects discard overlap and
+replay only missing bytes. Resume requests require the exact page origin and
+are authenticated again by the worker over a mode-`0600` Unix socket in a
+private mode-`0700` IPC directory. A wrong session/capability pair cannot
+attach to another PTY.
+
+Closing a page terminates its worker. A crashed page or gateway leaves a
+disconnected worker for at most 30 minutes so upgrades can be adopted without
+unbounded orphan processes. `browser-tty-stop` stops the session target and
+gateway; logout or user-manager shutdown also tears
+down the transient session units.
 
 ## Architecture
 
@@ -248,14 +269,15 @@ never binds `0.0.0.0`, `[::]`, or a fixed port in desktop mode.
 - DEC synchronized-output transactions paint atomically, with a bounded timeout
   fallback. Pending snapshots, semantic shifts, debug frames, and outgoing DOM
   rows are all capped for sustained or background-tab output.
-- The Node server serves the application, validates `/terminal` WebSocket
-  upgrades, and connects each accepted socket to one `node-pty` process. Binary
-  frames carry PTY bytes; text frames carry bounded control messages. The
-  browser acknowledges output only after the emulator processes it, allowing
-  the server to pause and resume the PTY at a 64 KiB in-flight high-water mark
-  so interrupt input remains responsive during unbounded output.
-- Disconnect and shutdown paths terminate their PTYs and remove their
-  ephemeral scrollback stores. Each live store holds a Web Lock, allowing a
+- The replaceable Node gateway serves the application, validates `/terminal`
+  upgrades, and proxies each page to an independently managed session worker.
+  The worker owns `node-pty`, a bounded 4 MiB replay tier, and flow control.
+  Sequenced binary frames carry PTY/input bytes; text frames carry bounded
+  controls and absolute acknowledgements. The worker pauses the PTY while
+  unacknowledged output is high, so disconnects cannot create an unbounded log.
+- Page closure and intentional full shutdown terminate their PTYs and remove
+  their ephemeral scrollback stores. Gateway restart only detaches them. Each
+  live store holds a Web Lock, allowing a
   later terminal to distinguish active tabs from abandoned crash/reload data
   and sweep only the latter. Buffered output, incoming message size,
   dimensions, resident history, and stored history are bounded. Browser-tty
@@ -269,8 +291,9 @@ normal use.
 ## Intentional limits
 
 - One terminal per page, with no tabs, splits, multiplexer, or saved sessions.
-- Sessions are ephemeral. Reloading or disconnecting terminates the PTY; there
-  is no reconnection, transcript persistence, or process persistence.
+- Sessions are ephemeral but tolerate gateway replacement. Closing or
+  reloading the owning page terminates the PTY; there is no named-session UI or
+  persistence across logout and intentional full shutdown.
 - This is a local process bridge, not an SSH client, shell sandbox, TLS
   terminator, or multi-user authorization service.
 - The current core advertises `xterm-256color` plus `COLORTERM=truecolor` and

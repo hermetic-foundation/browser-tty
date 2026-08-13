@@ -43,10 +43,16 @@ in
     environment.systemPackages = [ cfg.package ];
     environment.sessionVariables.BROWSER_TTY_OPEN_COMMAND = cfg.openCommand;
 
+    systemd.user.targets.browser-tty-sessions = {
+      description = "Live browser-tty terminal sessions";
+    };
+
     systemd.user.services.browser-tty = {
       description = "Browser terminal service";
       documentation = [ "https://github.com/hermetic-foundation/browser-tty" ];
       after = [ "graphical-session-pre.target" ];
+      restartIfChanged = false;
+      reloadIfChanged = true;
       # NixOS otherwise gives user services only its minimal default utility
       # path. The PTY must see the same declarative system packages as a local
       # login shell, while user-profile and direnv additions remain the shell's
@@ -58,10 +64,15 @@ in
         BROWSER_TTY_RUNTIME_DIR = "%t/browser-tty";
         BROWSER_TTY_COMMAND = cfg.command;
         BROWSER_TTY_ARGS = builtins.toJSON cfg.arguments;
+        BROWSER_TTY_IPC_DIR = "%t/browser-tty-ipc";
+        # This symlink advances atomically with the system generation. The
+        # long-lived supervisor follows it only when the unit is reloaded.
+        BROWSER_TTY_GATEWAY_COMMAND = "/run/current-system/sw/bin/browser-tty";
       };
       serviceConfig = {
         Type = "simple";
-        ExecStart = "${cfg.package}/bin/browser-tty";
+        ExecStart = "${cfg.package}/bin/browser-tty-supervisor";
+        ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
         WorkingDirectory = cfg.workingDirectory;
         Restart = "on-failure";
         RestartSec = "1s";

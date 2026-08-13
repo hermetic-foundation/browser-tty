@@ -13,7 +13,11 @@ import { attachTerminalEndpoint } from "./terminal-endpoint.js";
 const isDevelopment = process.argv.includes("--dev");
 const { host, port } = readListenConfig();
 const runtimeDirectory = process.env.BROWSER_TTY_RUNTIME_DIR;
-if (runtimeDirectory !== undefined && (host !== "127.0.0.1" || port !== 0)) {
+const preservesEndpoint = process.env.BROWSER_TTY_PRESERVE_ENDPOINT === "1";
+if (
+  runtimeDirectory !== undefined &&
+  (host !== "127.0.0.1" || (port !== 0 && !preservesEndpoint))
+) {
   throw new Error(
     "Runtime discovery requires HOST=127.0.0.1 and PORT=0.",
   );
@@ -21,7 +25,15 @@ if (runtimeDirectory !== undefined && (host !== "127.0.0.1" || port !== 0)) {
 const runtimeState =
   runtimeDirectory === undefined
     ? undefined
-    : await createRuntimeState(runtimeDirectory);
+    : await createRuntimeState(
+        runtimeDirectory,
+        preservesEndpoint
+          ? {
+              nonce: process.env.BROWSER_TTY_NONCE ?? "",
+              token: process.env.BROWSER_TTY_TOKEN ?? "",
+            }
+          : undefined,
+      );
 
 const app = express();
 
