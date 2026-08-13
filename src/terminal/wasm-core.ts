@@ -14,6 +14,7 @@ const BG_RGB_PRESENT = 0x02;
 
 export interface BrowserTerminalCore extends TerminalCore {
   keyboardEnhancementFlags(): number;
+  setDefaultColors(foreground: number, background: number): void;
 }
 
 interface BrowserTerminalWasmExports extends WebAssembly.Exports {
@@ -42,6 +43,7 @@ interface BrowserTerminalWasmExports extends WebAssembly.Exports {
   getSynchronizedOutput(): number;
   getSynchronizedOutputGeneration(): number;
   getKeyboardEnhancementFlags(): number;
+  setDefaultColors(foreground: number, background: number): void;
   getTitleChanged(): number;
   getTitlePtr(): number;
   getTitleLen(): number;
@@ -81,6 +83,7 @@ const REQUIRED_FUNCTION_EXPORTS = [
   "getSynchronizedOutput",
   "getSynchronizedOutputGeneration",
   "getKeyboardEnhancementFlags",
+  "setDefaultColors",
   "getTitleChanged",
   "getTitlePtr",
   "getTitleLen",
@@ -301,6 +304,10 @@ export class WasmTerminalCore implements BrowserTerminalCore {
 
   public keyboardEnhancementFlags(): number {
     return this.exports.getKeyboardEnhancementFlags();
+  }
+
+  public setDefaultColors(foreground: number, background: number): void {
+    this.exports.setDefaultColors(foreground, background);
   }
 
   public getTitle(): string | null {

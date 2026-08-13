@@ -10,8 +10,12 @@ const DISABLE_MOUSE_REPORTING =
   "\u001b[?1000l\u001b[?1002l\u001b[?1006l";
 const ENABLE_FOCUS_REPORTING = "\u001b[?1004h";
 const DISABLE_FOCUS_REPORTING = "\u001b[?1004l";
+const DEFAULT_COLOR_REPORTS = [
+  "\u001b]10;rgb:d8d8/dede/e9e9\u001b\\",
+  "\u001b]11;rgb:0b0b/0e0e/1414\u001b\\",
+];
 const INPUT_REPORT_PATTERN =
-  /\u001b\[<\d+;\d+;\d+[Mm]|\u001b\[[IO]|\u001b\[\?\d+u|\u001b\[13;\d+(?::\d+)?u/g;
+  /\u001b\](?:10|11);rgb:[0-9a-f]{4}\/[0-9a-f]{4}\/[0-9a-f]{4}\u001b\\|\u001b\[\d+;\d+R|\u001b\[<\d+;\d+;\d+[Mm]|\u001b\[[IO]|\u001b\[\?\d+u|\u001b\[13;\d+(?::\d+)?u/g;
 const WIDE_TEXT = "A界B🙂C café";
 const SCENARIO_INTERVAL_MS = 24;
 const MAX_HISTORY_ROWS = 2_000;
@@ -35,9 +39,11 @@ let mouseReportingMode;
 let usingSgrMouseReporting = false;
 let usingFocusReporting = false;
 let waitingForInterrupt = false;
+let waitingForDefaultColors = false;
 let interruptFlooding = false;
 let interruptFloodDrainListener;
 const capturedInputReports = [];
+const receivedDefaultColorReports = new Set();
 const scenarioTimers = new Set();
 
 function writeLine(value) {
@@ -90,6 +96,8 @@ function clearScenarioTimers() {
   saturatedReleaseGeneration = undefined;
   synchronizedReleaseGeneration = undefined;
   interruptFlooding = false;
+  waitingForDefaultColors = false;
+  receivedDefaultColorReports.clear();
   for (const timer of scenarioTimers) {
     clearTimeout(timer);
   }
@@ -685,6 +693,24 @@ function respond(line) {
     return;
   }
 
+  if (command === "codex-colors") {
+    capturedInputReports.length = 0;
+    receivedDefaultColorReports.clear();
+    waitingForDefaultColors = true;
+    process.stdout.write(
+      "\u001b[6n\u001b]10;?\u001b\\\u001b]11;?\u001b\\\u001b[?u\u001b[c",
+    );
+    const timer = setTimeout(() => {
+      scenarioTimers.delete(timer);
+      if (!waitingForDefaultColors) return;
+      waitingForDefaultColors = false;
+      writeLine("CODEX_COLOR_PROBE_TIMEOUT");
+    }, 100);
+    timer.unref();
+    scenarioTimers.add(timer);
+    return;
+  }
+
   if (command === "interrupt-wait") {
     waitingForInterrupt = true;
     interruptFlooding = false;
@@ -918,7 +944,7 @@ function inputReportPrefixLength(value) {
     suffix === "\u001b[" ||
     suffix === "\u001b[<" ||
     /^\u001b\[<\d+(?:;\d*)?(?:;\d*)?$/.test(suffix) ||
-    /^\u001b\[(?:\?|13;)?\d*(?::\d*)?$/.test(suffix)
+    /^\u001b\[(?:\?|13;)?\d*(?:;\d*)?(?::\d*)?[R]?$/.test(suffix)
   ) {
     return suffix.length;
   }
@@ -929,6 +955,19 @@ function inputReportPrefixLength(value) {
 function nextInputReport(value) {
   INPUT_REPORT_PATTERN.lastIndex = 0;
   return INPUT_REPORT_PATTERN.exec(value);
+}
+
+function captureInputReport(report) {
+  capturedInputReports.push(Buffer.from(report, "ascii").toString("hex"));
+  if (!waitingForDefaultColors) return;
+
+  const index = DEFAULT_COLOR_REPORTS.indexOf(report);
+  if (index < 0) return;
+  receivedDefaultColorReports.add(index);
+  if (receivedDefaultColorReports.size !== DEFAULT_COLOR_REPORTS.length) return;
+
+  waitingForDefaultColors = false;
+  writeLine("\u001b[39;48;5;235mCODEX_POPUP_BACKGROUND\u001b[0m");
 }
 
 function processCommandInput(value) {
@@ -1004,9 +1043,7 @@ function processPendingInput() {
 
     if (inputReport !== null) {
       processCommandInput(pendingInput.slice(0, reportIndex));
-      capturedInputReports.push(
-        Buffer.from(inputReport[0], "ascii").toString("hex"),
-      );
+      captureInputReport(inputReport[0]);
       pendingInput = pendingInput.slice(reportIndex + inputReport[0].length);
       continue;
     }
@@ -1014,6 +1051,9 @@ function processPendingInput() {
     const retained = Math.max(
       markerPrefixLength(pendingInput, BRACKETED_PASTE_START),
       inputReportPrefixLength(pendingInput),
+      ...DEFAULT_COLOR_REPORTS.map((report) =>
+        markerPrefixLength(pendingInput, report),
+      ),
     );
     processCommandInput(pendingInput.slice(0, pendingInput.length - retained));
     pendingInput = pendingInput.slice(pendingInput.length - retained);

@@ -540,6 +540,34 @@ test("renders exact truecolor foregrounds and backgrounds from a real PTY", asyn
   });
 });
 
+test("answers the Codex startup probe batch and renders its indexed popup background", async ({
+  page,
+}) => {
+  const { input, terminal } = await openTerminal(page);
+  await sendCommand(page, input, "codex-colors");
+
+  const popup = terminal.locator(".terminal-row", {
+    hasText: "CODEX_POPUP_BACKGROUND",
+  });
+  await expect(popup).toHaveCount(1);
+  expect(
+    await terminalTextStyle(popup, "CODEX_POPUP_BACKGROUND"),
+  ).toMatchObject({
+    backgroundColor: "rgb(38, 38, 38)",
+    opacity: "1",
+  });
+  const reports = await inputReports(page, terminal, "codex-colors", input);
+  expect(reports).toHaveLength(4);
+  expect(Buffer.from(reports[0] ?? "", "hex").toString("ascii")).toMatch(
+    /^\u001b\[\d+;\d+R$/,
+  );
+  expect(reports.slice(1)).toEqual([
+    "1b5d31303b7267623a643864382f646564652f653965391b5c",
+    "1b5d31313b7267623a306230622f306530652f313431341b5c",
+    "1b5b3f3075",
+  ]);
+});
+
 test("routes keyboard input through the websocket and PTY", async ({ page }) => {
   const { input, terminal } = await openTerminal(page);
 

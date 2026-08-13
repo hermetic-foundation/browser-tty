@@ -22,6 +22,7 @@
             ./nix/wterm-hot-scrollback.patch
             ./nix/wterm-keyboard-protocol.patch
             ./nix/wterm-truecolor.patch
+            ./nix/wterm-default-colors.patch
           ];
           nativeBuildInputs = [ pkgs.zig_0_16 ];
           strictDeps = true;
@@ -195,7 +196,7 @@
               .update(wasmBytes)
               .digest("hex");
             const expectedSha256 =
-              "3d8c1ff4f2ba2d930c683aed97434c10c3c2eb3569301a06c41f97805cef9780";
+              "f9bb70e647adc1dc0c17f788f27c0863c7c36f4be85add5e0af4b542219a0f95";
             if (wasmSha256 !== expectedSha256) {
               throw new Error(
                 "Wterm WASM sha256 was " + wasmSha256 +
@@ -261,6 +262,24 @@
             ) {
               throw new Error("Wterm did not retain RGB background on erase");
             }
+
+            core.setDefaultColors(0xd8dee9, 0x0b0e14);
+            write("\x1b]10;?\x1b\\\x1b]11;?\x07");
+            const readResponse = () => decoder.decode(
+              new Uint8Array(
+                core.memory.buffer,
+                core.getResponsePtr(),
+                core.getResponseLen(),
+              ),
+            );
+            if (readResponse() !== "\x1b]10;rgb:d8d8/dede/e9e9\x1b\\") {
+              throw new Error("Wterm returned an incorrect OSC 10 response");
+            }
+            core.clearResponse();
+            if (readResponse() !== "\x1b]11;rgb:0b0b/0e0e/1414\x1b\\") {
+              throw new Error("Wterm returned an incorrect OSC 11 response");
+            }
+            core.clearResponse();
 
             core.init(80, 24);
             const payload = encoder.encode(

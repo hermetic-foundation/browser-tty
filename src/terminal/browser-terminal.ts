@@ -26,6 +26,8 @@ import {
 } from "./paged-scrollback.js";
 import { snapshotTerminal, type TerminalSnapshot } from "./snapshot.js";
 import { SynchronizedOutputGate } from "./synchronized-output-gate.js";
+import { drainTerminalResponses } from "./terminal-responses.js";
+import { readTerminalThemeColors } from "./theme-colors.js";
 import type { VisualRowShift } from "./visual-rows.js";
 import {
   WasmTerminalCore,
@@ -165,6 +167,8 @@ export class BrowserTerminal {
 
       const geometry = measureTerminal(this.elements.screen);
       core.init(geometry.cols, geometry.rows);
+      const theme = readTerminalThemeColors(this.elements.root);
+      core.setDefaultColors(theme.foreground, theme.background);
       this.core = core;
       this.geometry = geometry;
       this.scrollback = new PagedScrollback({
@@ -366,10 +370,9 @@ export class BrowserTerminal {
   }
 
   private flushCoreResponse(): void {
-    const response = this.core?.getResponse();
-    if (response !== null && response !== undefined) {
-      this.socket.sendInput(response);
-    }
+    const core = this.core;
+    if (core === undefined) return;
+    drainTerminalResponses(core, (response) => this.socket.sendInput(response));
   }
 
   private sendUserInput(data: EncodedTerminalInput): void {

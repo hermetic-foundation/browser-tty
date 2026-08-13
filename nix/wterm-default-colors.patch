@@ -1,0 +1,145 @@
+--- a/src/terminal.zig
++++ b/src/terminal.zig
+@@ -109,6 +109,9 @@
+     current_color_flags: u8 = 0,
+     current_flags: u8 = 0,
+ 
++    default_fg_rgb: u32 = 0xd8dee9,
++    default_bg_rgb: u32 = 0x0b0e14,
++
+     scroll_top: u16 = 0,
+     scroll_bottom: u16 = 0,
+ 
+@@ -394,6 +397,11 @@
+             self.keyboard_main.flags;
+     }
+ 
++    pub fn setDefaultColors(self: *Terminal, foreground: u32, background: u32) void {
++        self.default_fg_rgb = foreground & 0xff_ffff;
++        self.default_bg_rgb = background & 0xff_ffff;
++    }
++
+     fn enqueueResponse(self: *Terminal, response: []const u8) void {
+         if (self.response_count == RESPONSE_QUEUE_MAX) return;
+         const len = @min(response.len, RESPONSE_MAX_BYTES);
+@@ -1285,6 +1293,15 @@
+         if (self.parser.osc_len < 2) return;
+         const data = self.parser.osc_data[0..self.parser.osc_len];
+ 
++        if (@import("std").mem.eql(u8, data, "10;?")) {
++            self.enqueueColorResponse(10, self.default_fg_rgb);
++            return;
++        }
++        if (@import("std").mem.eql(u8, data, "11;?")) {
++            self.enqueueColorResponse(11, self.default_bg_rgb);
++            return;
++        }
++
+         // OSC 0;title ST  or  OSC 2;title ST
+         if ((data[0] == '0' or data[0] == '2') and data[1] == ';') {
+             const title = data[2..];
+@@ -1298,6 +1315,46 @@
+         }
+     }
+ 
++    fn enqueueColorResponse(self: *Terminal, code: u8, rgb: u32) void {
++        const hex = "0123456789abcdef";
++        var response: [32]u8 = undefined;
++        var position: usize = 0;
++        response[position] = 0x1b;
++        position += 1;
++        response[position] = ']';
++        position += 1;
++        if (code >= 10) {
++            response[position] = '0' + code / 10;
++            position += 1;
++        }
++        response[position] = '0' + code % 10;
++        position += 1;
++        @memcpy(response[position .. position + 5], ";rgb:");
++        position += 5;
++
++        const channels = [_]u8{
++            @intCast((rgb >> 16) & 0xff),
++            @intCast((rgb >> 8) & 0xff),
++            @intCast(rgb & 0xff),
++        };
++        for (channels, 0..) |channel, index| {
++            const high = hex[channel >> 4];
++            const low = hex[channel & 0x0f];
++            response[position] = high;
++            response[position + 1] = low;
++            response[position + 2] = high;
++            response[position + 3] = low;
++            position += 4;
++            if (index + 1 < channels.len) {
++                response[position] = '/';
++                position += 1;
++            }
++        }
++        response[position] = 0x1b;
++        response[position + 1] = '\\';
++        self.enqueueResponse(response[0 .. position + 2]);
++    }
++
+     // -- Tab stops --
+ 
+     fn initTabStops() [grid_mod.MAX_COLS]u8 {
+@@ -1449,6 +1506,25 @@
+     try testing.expectEqual(@as(u8, 0), t.responseLen());
+ }
+ 
++test "queues configured default color query responses in order" {
++    const testing = @import("std").testing;
++    var t = Terminal.init(80, 24);
++    t.setDefaultColors(0xd8dee9, 0x0b0e14);
++
++    for ("\x1b]10;?\x1b\\\x1b]11;?\x07") |byte| {
++        t.write(&[_]u8{byte});
++    }
++    try testing.expectEqualStrings(
++        "\x1b]10;rgb:d8d8/dede/e9e9\x1b\\",
++        t.responsePtr()[0..t.responseLen()],
++    );
++    t.popResponse();
++    try testing.expectEqualStrings(
++        "\x1b]11;rgb:0b0b/0e0e/1414\x1b\\",
++        t.responsePtr()[0..t.responseLen()],
++    );
++}
++
+ test "response FIFO wraps and drops newest when full" {
+     const testing = @import("std").testing;
+     var t = Terminal.init(80, 24);
+--- a/src/wasm_api.zig
++++ b/src/wasm_api.zig
+@@ -10,6 +10,8 @@
+ var alt_grid: grid_mod.Grid = undefined;
+ var input_buffer: [8192]u8 = undefined;
+ var initialized: bool = false;
++var default_fg_rgb: u32 = 0xd8dee9;
++var default_bg_rgb: u32 = 0x0b0e14;
+ 
+ // -- Lifecycle --
+ 
+@@ -19,6 +21,7 @@
+     terminal.reset(c, r);
+     terminal.scrollback = &scrollback;
+     terminal.alt_grid = &alt_grid;
++    terminal.setDefaultColors(default_fg_rgb, default_bg_rgb);
+     scrollback.reset();
+     initialized = true;
+ }
+@@ -112,6 +115,12 @@
+     return terminal.keyboardEnhancementFlags();
+ }
+ 
++export fn setDefaultColors(foreground: u32, background: u32) void {
++    default_fg_rgb = foreground & 0xff_ffff;
++    default_bg_rgb = background & 0xff_ffff;
++    terminal.setDefaultColors(default_fg_rgb, default_bg_rgb);
++}
++
+ // -- Title --
+ 
+ export fn getTitlePtr() [*]const u8 {
