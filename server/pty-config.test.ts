@@ -41,7 +41,7 @@ describe("readPtyLaunchConfig", () => {
 });
 
 describe("childEnvironment", () => {
-  it("removes server configuration and advertises its xterm-256 capability", () => {
+  it("removes server configuration and advertises truecolor", () => {
     expect(
       childEnvironment({
         PATH: "/usr/bin",
@@ -53,6 +53,7 @@ describe("childEnvironment", () => {
         UNDEFINED: undefined,
       }),
     ).toEqual({
+      COLORTERM: "truecolor",
       PATH: "/usr/bin",
       TERM: "xterm-256color",
     });

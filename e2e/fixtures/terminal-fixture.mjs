@@ -474,7 +474,11 @@ function startPagedHistoryScenario(token, count) {
     const end = Math.min(count + 1, index + 64);
     let output = "";
     while (index < end) {
-      output += `\r\n${pagedLabel(token, index)}`;
+      const label = pagedLabel(token, index);
+      output +=
+        index === 1
+          ? `\r\n\u001b[38;2;18;171;239;48;2;233;144;169m${label}\u001b[0m`
+          : `\r\n${label}`;
       index += 1;
     }
     process.stdout.write(output);
@@ -660,6 +664,24 @@ function respond(line) {
   if (command === "keyboard-off") {
     process.stdout.write("\u001b[<u\u001b[?u");
     writeLine("KEYBOARD_OFF_READY");
+    return;
+  }
+
+  if (command === "truecolor") {
+    writeLine(
+      "\u001b[38;2;18;171;239;48;2;233;144;169mRGB_SEMICOLON\u001b[0m",
+    );
+    writeLine(
+      "\u001b[38:2::246:226:183;48:2::18:171:239mRGB_COLON\u001b[0m",
+    );
+    writeLine(
+      "\u001b[38;2;18;171;239;48;2;233;144;169;7mRGB_INVERSE\u001b[0m",
+    );
+    writeLine("\u001b[48;2;18;171;239;2m   RGB_DIM\u001b[0m");
+    writeLine("\u001b[48;2;233;144;169;8mRGB_CONCEAL\u001b[0m");
+    process.stdout.write(
+      "\u001b[48;2;18;171;239mRGB_CURSOR\u001b[10D",
+    );
     return;
   }
 

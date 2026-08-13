@@ -74,9 +74,9 @@ fixture and Chromium supplied by Nix.
 | `BROWSER_TTY_PUBLIC_DIR` | Bundled `dist/client` | Production web asset directory. The Nix package sets this automatically. |
 | `BROWSER_TTY_RUNTIME_DIR` | Unset | Enables private endpoint discovery. Requires exactly `HOST=127.0.0.1` and `PORT=0`. |
 
-The child process inherits the server environment after all
-`BROWSER_TTY_*` variables and `COLORTERM` are removed. Its `TERM` is forced to
-`xterm-256color`.
+The child process inherits the server environment after all `BROWSER_TTY_*`
+variables are removed. Its `TERM` is forced to `xterm-256color` and
+`COLORTERM=truecolor` advertises exact 24-bit color support.
 
 ### External binding
 
@@ -255,9 +255,9 @@ normal use.
   is no reconnection, transcript persistence, or process persistence.
 - This is a local process bridge, not an SSH client, shell sandbox, TLS
   terminator, or multi-user authorization service.
-- The current core advertises `xterm-256color` and limits the grid to 256
-  columns by 200 rows. Complete parity with every terminal extension is not a
-  goal.
+- The current core advertises `xterm-256color` plus `COLORTERM=truecolor` and
+  limits the grid to 256 columns by 200 rows. Complete parity with every
+  terminal extension is not a goal.
 - Normal history is unavailable in the alternate screen. Typing or pasting
   while viewing primary-screen history returns to the live bottom.
 - Text selection is supported, but application mouse-reporting protocols are

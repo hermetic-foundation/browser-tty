@@ -329,6 +329,30 @@ async function terminalTextColor(row: Locator, marker: string) {
   }, marker);
 }
 
+async function terminalTextStyle(row: Locator, marker: string) {
+  return row.evaluate((element, text) => {
+    const content = element.textContent ?? "";
+    const markerOffset = content.indexOf(text);
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    let offset = 0;
+
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const length = node.textContent?.length ?? 0;
+      if (markerOffset >= offset && markerOffset < offset + length) {
+        const glyph = node.parentElement ?? element;
+        const cell = glyph.parentElement ?? glyph;
+        return {
+          backgroundColor: getComputedStyle(cell).backgroundColor,
+          color: getComputedStyle(glyph).color,
+          opacity: getComputedStyle(glyph).opacity,
+        };
+      }
+      offset += length;
+    }
+    return undefined;
+  }, marker);
+}
+
 async function waitForLayoutFrames(page: Page): Promise<void> {
   await page.evaluate(
     () =>
@@ -457,6 +481,63 @@ test("connects to the real PTY and renders ANSI styled output", async ({
   });
 
   expect(color).toBe(READY_RGB);
+});
+
+test("renders exact truecolor foregrounds and backgrounds from a real PTY", async ({
+  page,
+}) => {
+  const { input, terminal } = await openTerminal(page);
+  await sendCommand(page, input, "truecolor");
+
+  const semicolon = terminal.locator(".terminal-row", {
+    hasText: "RGB_SEMICOLON",
+  });
+  const colon = terminal.locator(".terminal-row", { hasText: "RGB_COLON" });
+  const inverse = terminal.locator(".terminal-row", {
+    hasText: "RGB_INVERSE",
+  });
+  const dim = terminal.locator(".terminal-row", { hasText: "RGB_DIM" });
+  const conceal = terminal.locator(".terminal-row", {
+    hasText: "RGB_CONCEAL",
+  });
+  const cursor = terminal.locator(".terminal-row", { hasText: "RGB_CURSOR" });
+
+  await expect(cursor).toHaveCount(1);
+  expect(await terminalTextStyle(semicolon, "RGB_SEMICOLON")).toEqual({
+    backgroundColor: "rgb(233, 144, 169)",
+    color: "rgb(18, 171, 239)",
+    opacity: "1",
+  });
+  expect(await terminalTextStyle(colon, "RGB_COLON")).toEqual({
+    backgroundColor: "rgb(18, 171, 239)",
+    color: "rgb(246, 226, 183)",
+    opacity: "1",
+  });
+  expect(await terminalTextStyle(inverse, "RGB_INVERSE")).toEqual({
+    backgroundColor: "rgb(18, 171, 239)",
+    color: "rgb(233, 144, 169)",
+    opacity: "1",
+  });
+  expect(await terminalTextStyle(dim, "RGB_DIM")).toMatchObject({
+    backgroundColor: "rgb(18, 171, 239)",
+    opacity: "0.5",
+  });
+  expect(await terminalTextStyle(conceal, "RGB_CONCEAL")).toMatchObject({
+    backgroundColor: "rgb(233, 144, 169)",
+    opacity: "0",
+  });
+  expect(await terminalTextStyle(cursor, "RGB_CURSOR")).toMatchObject({
+    backgroundColor: "rgb(18, 171, 239)",
+    opacity: "1",
+  });
+
+  await page.evaluate(() => {
+    (document.activeElement as HTMLElement | null)?.blur();
+  });
+  expect(await terminalTextStyle(cursor, "RGB_CURSOR")).toMatchObject({
+    backgroundColor: "rgb(18, 171, 239)",
+    opacity: "1",
+  });
 });
 
 test("routes keyboard input through the websocket and PTY", async ({ page }) => {
@@ -1867,6 +1948,18 @@ test("pages old styled history while bounding resident rows and preserving ancho
   const readyRow = terminal.locator(".terminal-row", { hasText: "PTY_READY" });
   await expect(readyRow).toHaveCount(1);
   expect(await terminalTextColor(readyRow, "PTY_READY")).toBe(READY_RGB);
+  await page.mouse.wheel(0, 400);
+  await awaitScrollbackIdle(page);
+  const truecolorRow = terminal.locator(".terminal-row", {
+    hasText: `PAGED_${token}_000001`,
+  });
+  await expect(truecolorRow).toHaveCount(1);
+  expect(
+    await terminalTextStyle(truecolorRow, `PAGED_${token}_000001`),
+  ).toMatchObject({
+    backgroundColor: "rgb(233, 144, 169)",
+    color: "rgb(18, 171, 239)",
+  });
   expect((await scrollbackStats(page)).diskReads).toBeGreaterThan(readsBefore);
 
   const anchoredRows = await activeRowTexts(page);

@@ -8,6 +8,9 @@ import type {
 const WRITE_BUFFER_SIZE = 8192;
 const DIRTY_ROW_CAPACITY = 256;
 const MINIMUM_CELL_SIZE = 10;
+const TRUECOLOR_CELL_SIZE = 20;
+const FG_RGB_PRESENT = 0x01;
+const BG_RGB_PRESENT = 0x02;
 
 export interface BrowserTerminalCore extends TerminalCore {
   keyboardEnhancementFlags(): number;
@@ -214,13 +217,23 @@ export class WasmTerminalCore implements BrowserTerminalCore {
 
   private readCell(offset: number): CellData {
     const view = this.dataView;
-    return {
+    const cell: CellData = {
       char: view.getUint32(offset, true),
       fg: view.getUint16(offset + 4, true),
       bg: view.getUint16(offset + 6, true),
       flags: view.getUint8(offset + 8),
       width: view.getUint8(offset + 9),
     };
+    if (this.cellSize < TRUECOLOR_CELL_SIZE) return cell;
+
+    const colorFlags = view.getUint8(offset + 10);
+    if ((colorFlags & FG_RGB_PRESENT) !== 0) {
+      cell.fgRgb = view.getUint32(offset + 12, true) & 0xff_ffff;
+    }
+    if ((colorFlags & BG_RGB_PRESENT) !== 0) {
+      cell.bgRgb = view.getUint32(offset + 16, true) & 0xff_ffff;
+    }
+    return cell;
   }
 
   public isDirtyRow(row: number): boolean {

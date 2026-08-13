@@ -1,0 +1,370 @@
+--- a/src/cell.zig
++++ b/src/cell.zig
+@@ -13,15 +13,20 @@
+ pub const WIDTH_NARROW: u8 = 1;
+ pub const WIDTH_WIDE: u8 = 2;
+ 
+-/// 12-byte extern struct with C-compatible layout so JS can read directly from WASM memory.
++pub const COLOR_FLAG_FG_RGB: u8 = 0x01;
++pub const COLOR_FLAG_BG_RGB: u8 = 0x02;
++
++/// 20-byte extern struct with stable legacy offsets and exact RGB extensions.
+ pub const Cell = extern struct {
+     char: u32 = ' ',
+     fg: u16 = DEFAULT_COLOR,
+     bg: u16 = DEFAULT_COLOR,
+     flags: u8 = 0,
+     width: u8 = WIDTH_NARROW,
+-    _pad2: u8 = 0,
++    color_flags: u8 = 0,
+     _pad3: u8 = 0,
++    fg_rgb: u32 = 0,
++    bg_rgb: u32 = 0,
+ 
+     pub const BYTE_SIZE = @sizeOf(Cell);
+ };
+--- a/src/terminal.zig
++++ b/src/terminal.zig
+@@ -97,10 +97,16 @@
+     saved_cursor_col: u16 = 0,
+     saved_fg: u16 = cell_mod.DEFAULT_COLOR,
+     saved_bg: u16 = cell_mod.DEFAULT_COLOR,
++    saved_fg_rgb: u32 = 0,
++    saved_bg_rgb: u32 = 0,
++    saved_color_flags: u8 = 0,
+     saved_flags: u8 = 0,
+ 
+     current_fg: u16 = cell_mod.DEFAULT_COLOR,
+     current_bg: u16 = cell_mod.DEFAULT_COLOR,
++    current_fg_rgb: u32 = 0,
++    current_bg_rgb: u32 = 0,
++    current_color_flags: u8 = 0,
+     current_flags: u8 = 0,
+ 
+     scroll_top: u16 = 0,
+@@ -126,6 +132,9 @@
+     alt_saved_cursor_col: u16 = 0,
+     alt_saved_fg: u16 = cell_mod.DEFAULT_COLOR,
+     alt_saved_bg: u16 = cell_mod.DEFAULT_COLOR,
++    alt_saved_fg_rgb: u32 = 0,
++    alt_saved_bg_rgb: u32 = 0,
++    alt_saved_color_flags: u8 = 0,
+     alt_saved_flags: u8 = 0,
+     using_alt_screen: bool = false,
+ 
+@@ -162,7 +171,11 @@
+     /// Foreground and flags are intentionally omitted: ECMA-48 BCE specifies
+     /// that erased cells inherit only the background color, not other attrs.
+     fn blankCell(self: *const Terminal) Cell {
+-        return Cell{ .bg = self.current_bg };
++        return Cell{
++            .bg = self.current_bg,
++            .bg_rgb = self.current_bg_rgb,
++            .color_flags = self.current_color_flags & cell_mod.COLOR_FLAG_BG_RGB,
++        };
+     }
+ 
+     fn continuationCell(self: *const Terminal) Cell {
+@@ -170,6 +183,9 @@
+             .char = 0,
+             .fg = self.current_fg,
+             .bg = self.current_bg,
++            .fg_rgb = self.current_fg_rgb,
++            .bg_rgb = self.current_bg_rgb,
++            .color_flags = self.current_color_flags,
+             .flags = self.current_flags,
+             .width = cell_mod.WIDTH_CONTINUATION,
+         };
+@@ -307,9 +323,15 @@
+         self.saved_cursor_col = 0;
+         self.saved_fg = cell_mod.DEFAULT_COLOR;
+         self.saved_bg = cell_mod.DEFAULT_COLOR;
++        self.saved_fg_rgb = 0;
++        self.saved_bg_rgb = 0;
++        self.saved_color_flags = 0;
+         self.saved_flags = 0;
+         self.current_fg = cell_mod.DEFAULT_COLOR;
+         self.current_bg = cell_mod.DEFAULT_COLOR;
++        self.current_fg_rgb = 0;
++        self.current_bg_rgb = 0;
++        self.current_color_flags = 0;
+         self.current_flags = 0;
+         self.scroll_top = 0;
+         self.scroll_bottom = rows;
+@@ -328,6 +350,9 @@
+         self.alt_saved_cursor_col = 0;
+         self.alt_saved_fg = cell_mod.DEFAULT_COLOR;
+         self.alt_saved_bg = cell_mod.DEFAULT_COLOR;
++        self.alt_saved_fg_rgb = 0;
++        self.alt_saved_bg_rgb = 0;
++        self.alt_saved_color_flags = 0;
+         self.alt_saved_flags = 0;
+         self.using_alt_screen = false;
+         self.title_len = 0;
+@@ -546,6 +571,9 @@
+             .char = @intCast(codepoint),
+             .fg = self.current_fg,
+             .bg = self.current_bg,
++            .fg_rgb = self.current_fg_rgb,
++            .bg_rgb = self.current_bg_rgb,
++            .color_flags = self.current_color_flags,
+             .flags = self.current_flags,
+             .width = width,
+         });
+@@ -664,6 +692,9 @@
+         self.saved_cursor_col = self.cursor_col;
+         self.saved_fg = self.current_fg;
+         self.saved_bg = self.current_bg;
++        self.saved_fg_rgb = self.current_fg_rgb;
++        self.saved_bg_rgb = self.current_bg_rgb;
++        self.saved_color_flags = self.current_color_flags;
+         self.saved_flags = self.current_flags;
+     }
+ 
+@@ -672,6 +703,9 @@
+         self.cursor_col = self.saved_cursor_col;
+         self.current_fg = self.saved_fg;
+         self.current_bg = self.saved_bg;
++        self.current_fg_rgb = self.saved_fg_rgb;
++        self.current_bg_rgb = self.saved_bg_rgb;
++        self.current_color_flags = self.saved_color_flags;
+         self.current_flags = self.saved_flags;
+         self.wrap_pending = false;
+     }
+@@ -861,6 +895,9 @@
+         self.alt_saved_cursor_col = self.cursor_col;
+         self.alt_saved_fg = self.current_fg;
+         self.alt_saved_bg = self.current_bg;
++        self.alt_saved_fg_rgb = self.current_fg_rgb;
++        self.alt_saved_bg_rgb = self.current_bg_rgb;
++        self.alt_saved_color_flags = self.current_color_flags;
+         self.alt_saved_flags = self.current_flags;
+     }
+ 
+@@ -869,6 +906,9 @@
+         self.cursor_col = self.alt_saved_cursor_col;
+         self.current_fg = self.alt_saved_fg;
+         self.current_bg = self.alt_saved_bg;
++        self.current_fg_rgb = self.alt_saved_fg_rgb;
++        self.current_bg_rgb = self.alt_saved_bg_rgb;
++        self.current_color_flags = self.alt_saved_color_flags;
+         self.current_flags = self.alt_saved_flags;
+         self.wrap_pending = false;
+     }
+@@ -1148,18 +1188,18 @@
+                 27 => self.current_flags &= ~cell_mod.FLAG_REVERSE,
+                 28 => self.current_flags &= ~cell_mod.FLAG_INVISIBLE,
+                 29 => self.current_flags &= ~cell_mod.FLAG_STRIKETHROUGH,
+-                30...37 => self.current_fg = @intCast(p - 30),
++                30...37 => self.setIndexedColor(true, @intCast(p - 30)),
+                 38 => {
+-                    i += self.parseExtendedColor(i, &self.current_fg);
++                    i += self.parseExtendedColor(i, true);
+                 },
+-                39 => self.current_fg = cell_mod.DEFAULT_COLOR,
+-                40...47 => self.current_bg = @intCast(p - 40),
++                39 => self.setIndexedColor(true, cell_mod.DEFAULT_COLOR),
++                40...47 => self.setIndexedColor(false, @intCast(p - 40)),
+                 48 => {
+-                    i += self.parseExtendedColor(i, &self.current_bg);
++                    i += self.parseExtendedColor(i, false);
+                 },
+-                49 => self.current_bg = cell_mod.DEFAULT_COLOR,
+-                90...97 => self.current_fg = @intCast(p - 90 + 8),
+-                100...107 => self.current_bg = @intCast(p - 100 + 8),
++                49 => self.setIndexedColor(false, cell_mod.DEFAULT_COLOR),
++                90...97 => self.setIndexedColor(true, @intCast(p - 90 + 8)),
++                100...107 => self.setIndexedColor(false, @intCast(p - 100 + 8)),
+                 else => {
+                     // Skip colon sub-parameters we don't handle
+                     while (i + 1 < self.parser.param_count and self.parser.subparam[i + 1]) {
+@@ -1171,23 +1211,61 @@
+         }
+     }
+ 
+-    /// Parses 38;5;n (256-color) and 38;2;r;g;b (24-bit color)
+-    fn parseExtendedColor(self: *const Terminal, start: u8, color: *u16) u8 {
++    fn setIndexedColor(self: *Terminal, foreground: bool, color: u16) void {
++        if (foreground) {
++            self.current_fg = color;
++            self.current_fg_rgb = 0;
++            self.current_color_flags &= ~cell_mod.COLOR_FLAG_FG_RGB;
++        } else {
++            self.current_bg = color;
++            self.current_bg_rgb = 0;
++            self.current_color_flags &= ~cell_mod.COLOR_FLAG_BG_RGB;
++        }
++    }
++
++    fn setRgbColor(self: *Terminal, foreground: bool, r: u16, g: u16, b: u16) void {
++        if (r > 255 or g > 255 or b > 255) return;
++        const rgb_value = (@as(u32, r) << 16) | (@as(u32, g) << 8) | @as(u32, b);
++        if (foreground) {
++            self.current_fg = cell_mod.DEFAULT_COLOR;
++            self.current_fg_rgb = rgb_value;
++            self.current_color_flags |= cell_mod.COLOR_FLAG_FG_RGB;
++        } else {
++            self.current_bg = cell_mod.DEFAULT_COLOR;
++            self.current_bg_rgb = rgb_value;
++            self.current_color_flags |= cell_mod.COLOR_FLAG_BG_RGB;
++        }
++    }
++
++    /// Parses semicolon and ISO colon forms of indexed and 24-bit colors.
++    fn parseExtendedColor(self: *Terminal, start: u8, foreground: bool) u8 {
+         if (start + 1 >= self.parser.param_count) return 0;
+         const kind = self.parser.params[start + 1];
+         if (kind == 5 and start + 2 < self.parser.param_count) {
+-            color.* = self.parser.params[start + 2];
++            const color = self.parser.params[start + 2];
++            if (color <= 255) self.setIndexedColor(foreground, color);
+             return 2;
+         }
+-        if (kind == 2 and start + 4 < self.parser.param_count) {
+-            const r = self.parser.params[start + 2];
+-            const g = self.parser.params[start + 3];
+-            const b_val = self.parser.params[start + 4];
+-            // Pack RGB into u16: use color indices 257+ for RGB
+-            // Store as index into a separate RGB table via WASM API
+-            // For now, find closest 256-color match
+-            color.* = rgbTo256(@intCast(r), @intCast(g), @intCast(b_val));
+-            return 4;
++        if (kind == 2) {
++            const colon_form = self.parser.subparam[start + 1];
++            if (colon_form and start + 5 < self.parser.param_count) {
++                self.setRgbColor(
++                    foreground,
++                    self.parser.params[start + 3],
++                    self.parser.params[start + 4],
++                    self.parser.params[start + 5],
++                );
++                return 5;
++            }
++            if (start + 4 < self.parser.param_count) {
++                self.setRgbColor(
++                    foreground,
++                    self.parser.params[start + 2],
++                    self.parser.params[start + 3],
++                    self.parser.params[start + 4],
++                );
++                return 4;
++            }
+         }
+         return 0;
+     }
+@@ -1195,6 +1273,9 @@
+     fn resetStyle(self: *Terminal) void {
+         self.current_fg = cell_mod.DEFAULT_COLOR;
+         self.current_bg = cell_mod.DEFAULT_COLOR;
++        self.current_fg_rgb = 0;
++        self.current_bg_rgb = 0;
++        self.current_color_flags = 0;
+         self.current_flags = 0;
+     }
+ 
+@@ -1251,21 +1332,6 @@
+     return pos;
+ }
+ 
+-fn rgbTo256(r: u8, g: u8, b: u8) u16 {
+-    // Check grayscale ramp first
+-    if (r == g and g == b) {
+-        if (r < 8) return 16;
+-        if (r > 248) return 231;
+-        const idx = @min(23, (@as(u32, r) - 8) / 10);
+-        return @as(u16, @intCast(idx)) + 232;
+-    }
+-    // Map to 6x6x6 color cube (indices 16-231)
+-    const ri: u16 = @intCast((@as(u32, r) * 5 + 127) / 255);
+-    const gi: u16 = @intCast((@as(u32, g) * 5 + 127) / 255);
+-    const bi: u16 = @intCast((@as(u32, b) * 5 + 127) / 255);
+-    return 16 + ri * 36 + gi * 6 + bi;
+-}
+-
+ test "basic print" {
+     var t = Terminal.init(80, 24);
+     t.write("Hello");
+@@ -1471,6 +1537,83 @@
+     try @import("std").testing.expectEqual(cell_mod.DEFAULT_COLOR, n_cell.fg);
+ }
+ 
++test "preserves exact semicolon and colon RGB colors" {
++    const testing = @import("std").testing;
++    var t = Terminal.init(80, 24);
++    t.write("\x1b[38;2;18;171;239;48:2::233:144:169mX");
++    const cell = t.grid.getCell(0, 0);
++
++    try testing.expectEqual(
++        cell_mod.COLOR_FLAG_FG_RGB | cell_mod.COLOR_FLAG_BG_RGB,
++        cell.color_flags,
++    );
++    try testing.expectEqual(@as(u32, 0x12abef), cell.fg_rgb);
++    try testing.expectEqual(@as(u32, 0xe990a9), cell.bg_rgb);
++}
++
++test "distinguishes exact black from absent RGB and resets to indexed colors" {
++    const testing = @import("std").testing;
++    var t = Terminal.init(80, 24);
++    t.write("\x1b[38;2;0;0;0;48;2;1;2;3mA\x1b[38;5;202;49mB");
++    const exact = t.grid.getCell(0, 0);
++    const indexed = t.grid.getCell(0, 1);
++
++    try testing.expectEqual(@as(u32, 0), exact.fg_rgb);
++    try testing.expect((exact.color_flags & cell_mod.COLOR_FLAG_FG_RGB) != 0);
++    try testing.expectEqual(@as(u16, 202), indexed.fg);
++    try testing.expectEqual(@as(u8, 0), indexed.color_flags);
++}
++
++test "carries exact background through erase and exact colors through wide cells" {
++    const testing = @import("std").testing;
++    var t = Terminal.init(8, 2);
++    t.write("\x1b[48;2;18;171;239mA\x1b[2K");
++    const blank = t.grid.getCell(0, 0);
++    try testing.expectEqual(cell_mod.COLOR_FLAG_BG_RGB, blank.color_flags);
++    try testing.expectEqual(@as(u32, 0x12abef), blank.bg_rgb);
++
++    t.write("\x1b[1;1H\x1b[38;2;1;2;3;48;2;4;5;6m\xF0\x9F\x93\x81");
++    const lead = t.grid.getCell(0, 0);
++    const continuation = t.grid.getCell(0, 1);
++    try testing.expectEqual(lead.color_flags, continuation.color_flags);
++    try testing.expectEqual(lead.fg_rgb, continuation.fg_rgb);
++    try testing.expectEqual(lead.bg_rgb, continuation.bg_rgb);
++}
++
++test "restores exact colors with saved cursor and alternate screen" {
++    const testing = @import("std").testing;
++    var t = Terminal.init(8, 2);
++    var alternate = Grid.init(8, 2);
++    t.alt_grid = &alternate;
++
++    t.write("\x1b[38;2;1;2;3;48;2;4;5;6m\x1b7\x1b[31;42m\x1b8A");
++    const restored = t.grid.getCell(0, 0);
++    try testing.expectEqual(@as(u32, 0x010203), restored.fg_rgb);
++    try testing.expectEqual(@as(u32, 0x040506), restored.bg_rgb);
++
++    t.write("\x1b[?1049h\x1b[38;2;7;8;9mB\x1b[?1049lC");
++    const primary = t.grid.getCell(0, 1);
++    try testing.expectEqual(@as(u32, 0x010203), primary.fg_rgb);
++}
++
++test "preserves exact colors in native scrollback" {
++    const testing = @import("std").testing;
++    const sb = try testing.allocator.create(Scrollback);
++    defer testing.allocator.destroy(sb);
++    sb.* = .{};
++    var t = Terminal.init(8, 2);
++    t.scrollback = sb;
++    t.write("\x1b[38;2;18;171;239;48;2;233;144;169mRGB\r\nNEXT\r\nLAST");
++
++    const cell = sb.getLine(0).?.cells[0];
++    try testing.expectEqual(@as(u32, 0x12abef), cell.fg_rgb);
++    try testing.expectEqual(@as(u32, 0xe990a9), cell.bg_rgb);
++    try testing.expectEqual(
++        cell_mod.COLOR_FLAG_FG_RGB | cell_mod.COLOR_FLAG_BG_RGB,
++        cell.color_flags,
++    );
++}
++
+ test "erase in display" {
+     var t = Terminal.init(80, 24);
+     t.write("ABCDE\x1b[1;3H\x1b[J");

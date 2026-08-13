@@ -51,6 +51,7 @@ export function childEnvironment(
 
   return {
     ...sanitized,
+    COLORTERM: "truecolor",
     TERM: "xterm-256color",
   };
 }

@@ -21,6 +21,7 @@
           patches = [
             ./nix/wterm-hot-scrollback.patch
             ./nix/wterm-keyboard-protocol.patch
+            ./nix/wterm-truecolor.patch
           ];
           nativeBuildInputs = [ pkgs.zig_0_16 ];
           strictDeps = true;
@@ -29,6 +30,7 @@
             runHook preBuild
             export ZIG_GLOBAL_CACHE_DIR="$TMPDIR/zig-global-cache"
             export ZIG_LOCAL_CACHE_DIR="$TMPDIR/zig-local-cache"
+            zig build test
             zig build -Doptimize=ReleaseSmall
             runHook postBuild
           '';
@@ -193,7 +195,7 @@
               .update(wasmBytes)
               .digest("hex");
             const expectedSha256 =
-              "06472a64c89a3cb17c21ae2428837a8140314fe1d2fcdcfc5e5bda471781dec3";
+              "3d8c1ff4f2ba2d930c683aed97434c10c3c2eb3569301a06c41f97805cef9780";
             if (wasmSha256 !== expectedSha256) {
               throw new Error(
                 "Wterm WASM sha256 was " + wasmSha256 +
@@ -236,6 +238,31 @@
               throw new Error("Wterm did not restore keyboard flags");
             }
 
+            core.init(80, 24);
+            write("\x1b[38;2;18;171;239;48:2::233:144:169mX");
+            if (core.getCellSize() !== 20) {
+              throw new Error(
+                "Wterm true-color cell size was " + core.getCellSize(),
+              );
+            }
+            const cell = core.getGridPtr();
+            const cells = new DataView(core.memory.buffer);
+            if (
+              cells.getUint8(cell + 10) !== 3 ||
+              cells.getUint32(cell + 12, true) !== 0x12abef ||
+              cells.getUint32(cell + 16, true) !== 0xe990a9
+            ) {
+              throw new Error("Wterm did not retain exact RGB cell data");
+            }
+            write("\x1b[2K");
+            if (
+              cells.getUint8(cell + 10) !== 2 ||
+              cells.getUint32(cell + 16, true) !== 0xe990a9
+            ) {
+              throw new Error("Wterm did not retain RGB background on erase");
+            }
+
+            core.init(80, 24);
             const payload = encoder.encode(
               "scrollback-capacity\r\n".repeat(expectedCapacity + 100),
             );
