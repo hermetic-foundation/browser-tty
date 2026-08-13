@@ -30,6 +30,7 @@ export interface ResizeControl {
 export interface OutputAckControl {
   type: "output-ack";
   bytes: number;
+  sequence?: number;
 }
 
 export interface ImageUploadStartControl {
@@ -73,6 +74,11 @@ export type ServerControl =
       shell: string;
       cols: number;
       rows: number;
+      protocol?: number;
+      sessionId?: string;
+      sessionCapability?: string;
+      outputSequence?: number;
+      inputSequence?: number;
     }
   | {
       type: "exit";
@@ -81,7 +87,7 @@ export type ServerControl =
     }
   | {
       type: "error";
-      code: "invalid-control" | "spawn-failed" | "output-overflow";
+      code: "invalid-control" | "spawn-failed" | "output-overflow" | "session-unavailable";
       message: string;
     }
   | {
@@ -199,9 +205,19 @@ export function parseClientControl(text: string): ParseClientControlResult {
         message: `Output acknowledgement must use integer bytes 1..${MAX_OUTPUT_ACK_BYTES}.`,
       };
     }
+    if (
+      value.sequence !== undefined &&
+      !isIntegerInRange(value.sequence, 0, Number.MAX_SAFE_INTEGER)
+    ) {
+      return { ok: false, message: "Output acknowledgement sequence is invalid." };
+    }
     return {
       ok: true,
-      control: { type: "output-ack", bytes: value.bytes },
+      control: {
+        type: "output-ack",
+        bytes: value.bytes,
+        ...(value.sequence === undefined ? {} : { sequence: value.sequence }),
+      },
     };
   }
 

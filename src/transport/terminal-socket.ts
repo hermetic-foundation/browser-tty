@@ -3,9 +3,17 @@ import {
   MAX_IMAGE_UPLOAD_BYTES,
   isSupportedImageMimeType,
 } from "../../shared/image-upload.js";
+import {
+  decodeSequencedBytes,
+  encodeSequencedBytes,
+  SESSION_CAPABILITY_PATTERN,
+  SESSION_ID_PATTERN,
+  SESSION_PROTOCOL_VERSION,
+} from "../../shared/session-protocol.js";
 
 export type ConnectionState =
   | "connecting"
+  | "reconnecting"
   | "connected"
   | "disconnected"
   | "error"
@@ -18,6 +26,11 @@ export type ServerControl =
       shell: string;
       cols: number;
       rows: number;
+      protocol?: number;
+      sessionId?: string;
+      sessionCapability?: string;
+      outputSequence?: number;
+      inputSequence?: number;
     }
   | { type: "exit"; exitCode: number; signal?: number }
   | { type: "error"; code: string; message: string };
@@ -53,6 +66,7 @@ type TokenHistory = Pick<History, "state" | "replaceState">;
 
 export const MAX_PENDING_INPUT_BYTES = 64 * 1024;
 export const TERMINAL_TOKEN_STORAGE_KEY = "browser-tty.token";
+export const TERMINAL_SESSION_STORAGE_KEY = "browser-tty.session";
 const MAX_TERMINAL_TOKEN_BYTES = 8 * 1024;
 const encoder = new TextEncoder();
 
@@ -202,16 +216,26 @@ interface UploadWaiter {
 export class TerminalSocket {
   private socket: WebSocket | undefined;
   private pendingResize: TerminalSize | undefined;
-  private readonly pendingInput: Uint8Array<ArrayBuffer>[] = [];
+  private currentSize: TerminalSize | undefined;
+  private readonly pendingInput: Array<{ sequence: number; data: Uint8Array<ArrayBuffer> }> = [];
   private pendingInputBytes = 0;
   private acceptsPendingInput = false;
   private receivedExitControl = false;
   private uploadQueue: Promise<unknown> = Promise.resolve();
   private uploadWaiter: UploadWaiter | undefined;
+  private sessionId: string | undefined;
+  private sessionCapability: string | undefined;
+  private inputSequence = 0;
+  private acknowledgedInputSequence = 0;
+  private outputSequence = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  private reconnectAttempt = 0;
+  private explicitlyClosed = false;
 
   public constructor(private readonly callbacks: TerminalSocketCallbacks) {}
 
   public connect(): void {
+    if (this.explicitlyClosed) return;
     if (
       this.socket !== undefined &&
       (this.socket.readyState === WebSocket.CONNECTING ||
@@ -220,14 +244,14 @@ export class TerminalSocket {
       return;
     }
 
-    const initialSize = this.pendingResize;
+    const initialSize = this.pendingResize ?? this.currentSize;
     if (initialSize === undefined) {
       this.callbacks.onState("error", "Terminal size is unavailable");
       return;
     }
-    this.pendingResize = undefined;
-    this.clearPendingInput();
-    this.callbacks.onState("connecting");
+    this.currentSize = initialSize;
+    this.pendingResize = this.sessionId === undefined ? undefined : initialSize;
+    this.callbacks.onState(this.reconnectAttempt === 0 ? "connecting" : "reconnecting");
 
     let token: string | undefined;
     try {
@@ -243,7 +267,13 @@ export class TerminalSocket {
     let socket: WebSocket;
     try {
       socket = new WebSocket(
-        terminalWebSocketUrl(window.location, initialSize),
+        terminalWebSocketUrl(window.location, initialSize, {
+          protocol: String(SESSION_PROTOCOL_VERSION),
+          sessionId: this.sessionId,
+          sessionCapability: this.sessionCapability,
+          outputSequence: String(this.outputSequence),
+          inputSequence: String(this.acknowledgedInputSequence),
+        }),
         token === undefined
           ? ["browser-tty"]
           : ["browser-tty", tokenWebSocketProtocol(token)],
@@ -261,6 +291,7 @@ export class TerminalSocket {
     socket.addEventListener("open", () => {
       if (this.socket !== socket) return;
       this.acceptsPendingInput = false;
+      this.reconnectAttempt = 0;
       this.callbacks.onState("connected");
       this.flushResize();
       this.flushInput(socket);
@@ -268,15 +299,27 @@ export class TerminalSocket {
     socket.addEventListener("message", (event) => {
       if (this.socket !== socket) return;
       if (event.data instanceof ArrayBuffer) {
-        const data = new Uint8Array(event.data);
-        this.callbacks.onData(data);
+        const decoded = decodeSequencedBytes(new Uint8Array(event.data));
+        if (decoded === null || decoded.sequence > this.outputSequence) {
+          socket.close(1008, "invalid terminal output sequence");
+          return;
+        }
+        const duplicateBytes = this.outputSequence - decoded.sequence;
+        const data = decoded.payload.subarray(Math.max(duplicateBytes, 0));
+        if (data.byteLength > 0) {
+          this.callbacks.onData(data);
+          this.outputSequence += data.byteLength;
+        }
         if (
-          data.byteLength > 0 &&
           this.socket === socket &&
           socket.readyState === WebSocket.OPEN
         ) {
           socket.send(
-            JSON.stringify({ type: "output-ack", bytes: data.byteLength }),
+            JSON.stringify({
+              type: "output-ack",
+              bytes: Math.max(data.byteLength, 1),
+              sequence: this.outputSequence,
+            }),
           );
         }
         return;
@@ -286,50 +329,46 @@ export class TerminalSocket {
     socket.addEventListener("error", () => {
       if (this.socket === socket) {
         this.rejectUpload(new Error("The terminal connection failed during image paste."));
-        this.acceptsPendingInput = false;
-        this.clearPendingInput();
-        this.callbacks.onState("error", "WebSocket connection failed");
+        this.callbacks.onState("reconnecting", "Gateway connection lost");
       }
     });
     socket.addEventListener("close", (event) => {
       if (this.socket !== socket) return;
       this.socket = undefined;
       this.rejectUpload(new Error("The terminal connection closed during image paste."));
-      this.acceptsPendingInput = false;
-      this.clearPendingInput();
       if (!this.receivedExitControl) {
-        this.callbacks.onState(
-          "disconnected",
-          event.reason || `Connection closed (${event.code})`,
-        );
+        if (!this.explicitlyClosed && event.code !== 1008) {
+          this.callbacks.onState("reconnecting", event.reason || "Gateway unavailable");
+          this.scheduleReconnect();
+        } else {
+          if (event.code === 1008) this.clearSession();
+          this.callbacks.onState("disconnected", event.reason || `Connection closed (${event.code})`);
+        }
       }
     });
   }
 
   public sendInput(data: string | Uint8Array): void {
     const socket = this.socket;
-    if (socket === undefined || data.length === 0) return;
+    if (data.length === 0 || this.explicitlyClosed) return;
 
     const encoded =
       typeof data === "string" ? encoder.encode(data) : Uint8Array.from(data);
-    if (socket.readyState === WebSocket.OPEN) {
-      socket.send(encoded);
+    if (this.pendingInputBytes + encoded.byteLength > MAX_PENDING_INPUT_BYTES) {
       return;
     }
-    if (
-      socket.readyState !== WebSocket.CONNECTING ||
-      !this.acceptsPendingInput ||
-      this.pendingInputBytes + encoded.byteLength > MAX_PENDING_INPUT_BYTES
-    ) {
-      return;
-    }
-
-    this.pendingInput.push(encoded);
+    const queued = { sequence: this.inputSequence, data: encoded };
+    this.inputSequence += encoded.byteLength;
+    this.pendingInput.push(queued);
     this.pendingInputBytes += encoded.byteLength;
+    if (socket?.readyState === WebSocket.OPEN) {
+      socket.send(encodeSequencedBytes(queued.sequence, queued.data));
+    }
   }
 
   public resize(cols: number, rows: number): void {
     this.pendingResize = { cols, rows };
+    this.currentSize = this.pendingResize;
     this.flushResize();
   }
 
@@ -340,6 +379,9 @@ export class TerminalSocket {
   }
 
   public close(): void {
+    this.explicitlyClosed = true;
+    this.clearSession();
+    if (this.reconnectTimer !== undefined) clearTimeout(this.reconnectTimer);
     const socket = this.socket;
     this.socket = undefined;
     this.rejectUpload(new Error("Image paste was cancelled."));
@@ -355,11 +397,17 @@ export class TerminalSocket {
   }
 
   private flushInput(socket: WebSocket): void {
-    const pending = this.pendingInput.splice(0);
-    this.pendingInputBytes = 0;
-    for (const data of pending) {
+    for (const pending of this.pendingInput) {
       if (this.socket !== socket || socket.readyState !== WebSocket.OPEN) return;
-      socket.send(data);
+      const duplicate = this.acknowledgedInputSequence - pending.sequence;
+      if (duplicate < pending.data.byteLength) {
+        socket.send(
+          encodeSequencedBytes(
+            pending.sequence + Math.max(duplicate, 0),
+            pending.data.subarray(Math.max(duplicate, 0)),
+          ),
+        );
+      }
     }
   }
 
@@ -382,6 +430,14 @@ export class TerminalSocket {
   private handleTextMessage(message: string): void {
     try {
       const control: unknown = JSON.parse(message);
+      if (
+        typeof control === "object" && control !== null &&
+        (control as { type?: unknown }).type === "input-ack" &&
+        Number.isSafeInteger((control as { sequence?: unknown }).sequence)
+      ) {
+        this.acknowledgeInput((control as { sequence: number }).sequence);
+        return;
+      }
       if (isIncomingControl(control)) {
         if (
           control.type === "image-upload-accepted" ||
@@ -392,12 +448,64 @@ export class TerminalSocket {
           this.handleUploadControl(control);
           return;
         }
-        if (control.type === "exit") this.receivedExitControl = true;
+        if (control.type === "ready") this.acceptReady(control);
+        if (control.type === "error" && control.code === "session-unavailable") {
+          this.receivedExitControl = true;
+          this.clearSession();
+        }
+        if (control.type === "exit") {
+          this.receivedExitControl = true;
+          this.clearSession();
+        }
         this.callbacks.onControl(control);
       }
     } catch {
       this.callbacks.onState("error", "Received an invalid server message");
     }
+  }
+
+  private acceptReady(control: Extract<ServerControl, { type: "ready" }>): void {
+    if (
+      control.protocol !== SESSION_PROTOCOL_VERSION ||
+      typeof control.sessionId !== "string" || !SESSION_ID_PATTERN.test(control.sessionId) ||
+      typeof control.sessionCapability !== "string" || !SESSION_CAPABILITY_PATTERN.test(control.sessionCapability)
+    ) return;
+    this.sessionId = control.sessionId;
+    this.sessionCapability = control.sessionCapability;
+    try {
+      window.sessionStorage.setItem(
+        TERMINAL_SESSION_STORAGE_KEY,
+        JSON.stringify({ sessionId: this.sessionId, sessionCapability: this.sessionCapability }),
+      );
+    } catch {}
+  }
+
+  private acknowledgeInput(sequence: number): void {
+    if (sequence < this.acknowledgedInputSequence || sequence > this.inputSequence) return;
+    this.acknowledgedInputSequence = sequence;
+    while (this.pendingInput[0]) {
+      const first = this.pendingInput[0];
+      const end = first.sequence + first.data.byteLength;
+      if (end > sequence) break;
+      this.pendingInput.shift();
+      this.pendingInputBytes -= first.data.byteLength;
+    }
+  }
+
+  private scheduleReconnect(): void {
+    if (this.explicitlyClosed || this.receivedExitControl || this.reconnectTimer !== undefined) return;
+    const delay = Math.min(100 * 2 ** this.reconnectAttempt, 2_000);
+    this.reconnectAttempt += 1;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = undefined;
+      this.connect();
+    }, delay);
+  }
+
+  private clearSession(): void {
+    this.sessionId = undefined;
+    this.sessionCapability = undefined;
+    try { window.sessionStorage.removeItem(TERMINAL_SESSION_STORAGE_KEY); } catch {}
   }
 
   private async performImageUpload(image: Blob): Promise<string> {

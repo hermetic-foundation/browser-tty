@@ -4,18 +4,24 @@ import WebSocket, { WebSocketServer } from "ws";
 import type { AccessConfig } from "./access-config.js";
 import { parseInitialTerminalSize, type TerminalSize } from "./protocol.js";
 import { readPtyLaunchConfig } from "./pty-config.js";
-import { sendServerControl, TerminalSession } from "./terminal-session.js";
+import { TerminalProxy } from "./terminal-proxy.js";
 import {
   evaluateWebSocketAccess,
+  hasSameOrigin,
   isTerminalUpgradePath,
 } from "./websocket-policy.js";
+import {
+  SESSION_CAPABILITY_PATTERN,
+  SESSION_ID_PATTERN,
+  SESSION_PROTOCOL_VERSION,
+} from "../shared/session-protocol.js";
 
 const MAX_INCOMING_MESSAGE_BYTES = 1024 * 1024;
 const CLOSE_GRACE_PERIOD_MS = 500;
 
 export interface TerminalEndpoint {
   readonly sessionCount: number;
-  close(): Promise<void>;
+  close(options?: { readonly terminateSessions?: boolean }): Promise<void>;
 }
 
 function rejectUpgrade(socket: Duplex, status: number, reason: string): void {
@@ -52,9 +58,27 @@ function initialSize(request: IncomingMessage): TerminalSize | null {
   }
 }
 
+function isAuthenticatedResume(request: IncomingMessage): boolean {
+  if (!hasSameOrigin(request.headers)) return false;
+  const host = Array.isArray(request.headers.host)
+    ? request.headers.host[0]
+    : request.headers.host;
+  try {
+    const parameters = new URL(request.url ?? "", `http://${host ?? "localhost"}`).searchParams;
+    return (
+      parameters.get("protocol") === String(SESSION_PROTOCOL_VERSION) &&
+      SESSION_ID_PATTERN.test(parameters.get("sessionId") ?? "") &&
+      SESSION_CAPABILITY_PATTERN.test(parameters.get("sessionCapability") ?? "")
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function attachTerminalEndpoint(
   server: HttpServer,
   accessConfig: AccessConfig,
+  runtimeDirectory: string,
 ): TerminalEndpoint {
   const webSocketServer = new WebSocketServer({
     noServer: true,
@@ -64,7 +88,7 @@ export function attachTerminalEndpoint(
     handleProtocols: (protocols) =>
       protocols.has("browser-tty") ? "browser-tty" : false,
   });
-  const sessions = new Set<TerminalSession>();
+  const sessions = new Set<TerminalProxy>();
   let closing = false;
   let closePromise: Promise<void> | undefined;
 
@@ -84,24 +108,51 @@ export function attachTerminalEndpoint(
     try {
       launchConfig = readPtyLaunchConfig();
     } catch (error) {
-      sendServerControl(socket, {
+      if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({
         type: "error",
         code: "spawn-failed",
         message:
           error instanceof Error
             ? error.message
             : "Terminal configuration is invalid.",
-      });
+      }));
       socket.close(1011, "terminal configuration is invalid");
       return;
     }
 
-    let session: TerminalSession;
-    session = new TerminalSession(socket, launchConfig, requestedSize, () => {
-      sessions.delete(session);
+    const host = Array.isArray(request.headers.host)
+      ? request.headers.host[0]
+      : request.headers.host;
+    let parameters: URLSearchParams;
+    try {
+      parameters = new URL(request.url ?? "", `http://${host ?? "localhost"}`).searchParams;
+    } catch {
+      socket.close(1008, "terminal request is invalid");
+      return;
+    }
+    void TerminalProxy.create(
+      socket,
+      parameters,
+      runtimeDirectory,
+      launchConfig,
+      requestedSize,
+      () => {
+        if (session !== undefined) sessions.delete(session);
+      },
+    ).then((created) => {
+      session = created;
+      sessions.add(created);
+    }).catch((error: unknown) => {
+      if (socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({
+          type: "error",
+          code: parameters.has("sessionId") ? "session-unavailable" : "spawn-failed",
+          message: error instanceof Error ? error.message : "Session worker failed to start.",
+        }));
+        socket.close(parameters.has("sessionId") ? 1008 : 1011, "session worker failed to start");
+      }
     });
-    sessions.add(session);
-    session.start();
+    let session: TerminalProxy | undefined;
   });
 
   const handleUpgrade = (
@@ -121,7 +172,10 @@ export function attachTerminalEndpoint(
       headers: request.headers,
       ...(request.url === undefined ? {} : { url: request.url }),
     };
-    if (!evaluateWebSocketAccess(accessRequest, accessConfig).allow) {
+    if (
+      !evaluateWebSocketAccess(accessRequest, accessConfig).allow &&
+      !isAuthenticatedResume(request)
+    ) {
       rejectUpgrade(socket, 403, "Forbidden");
       return;
     }
@@ -146,14 +200,16 @@ export function attachTerminalEndpoint(
     get sessionCount() {
       return sessions.size;
     },
-    close() {
+    close(options = {}) {
       if (closePromise) {
         return closePromise;
       }
       closing = true;
       server.off("upgrade", handleUpgrade);
 
-      const sessionClosures = [...sessions].map((session) => session.close());
+      for (const session of sessions) {
+        session.closeForGatewayReplacement(options.terminateSessions === true);
+      }
       for (const socket of webSocketServer.clients) {
         if (socket.readyState === WebSocket.OPEN) {
           socket.close(1001, "server shutting down");
@@ -173,9 +229,7 @@ export function attachTerminalEndpoint(
           resolve();
         });
       });
-      closePromise = Promise.all([...sessionClosures, webSocketClosure]).then(
-        () => undefined,
-      );
+      closePromise = webSocketClosure;
       return closePromise;
     },
   };

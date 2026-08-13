@@ -698,6 +698,7 @@ export class BrowserTerminal {
     this.elements.status.dataset.state = state;
     const label: Record<ConnectionState, string> = {
       connecting: "Connecting",
+      reconnecting: "Reconnecting",
       connected: "Connected",
       disconnected: "Disconnected",
       error: "Connection error",

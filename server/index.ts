@@ -1,7 +1,9 @@
 import express from "express";
 import { timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
+import { mkdir } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readAccessConfig } from "./access-config.js";
 import { readListenConfig } from "./config.js";
@@ -58,6 +60,13 @@ app.get("/healthz", (request, response) => {
   response.type("text/plain").send("ok");
 });
 
+if (process.env.BROWSER_TTY_E2E_RESTART === "1") {
+  app.post("/__browser_tty_e2e/restart", (_request, response) => {
+    response.status(202).type("text/plain").send("restarting");
+    response.once("finish", () => setImmediate(() => process.exit(75)));
+  });
+}
+
 if (isDevelopment) {
   const { createServer: createViteServer } = await import("vite");
   const vite = await createViteServer({
@@ -89,26 +98,44 @@ if (isDevelopment) {
 }
 
 const server = createServer(app);
+const socketActivated =
+  process.platform === "linux" &&
+  process.env.LISTEN_PID === String(process.pid) &&
+  process.env.LISTEN_FDS === "1";
 await new Promise<void>((resolve, reject) => {
   server.once("error", reject);
-  server.listen(port, host, () => {
+  const onListening = () => {
     server.off("error", reject);
     resolve();
-  });
+  };
+  if (socketActivated) server.listen({ fd: 3 }, onListening);
+  else server.listen(port, host, onListening);
 });
 const address = server.address() as AddressInfo;
+const sessionRuntimeDirectory =
+  runtimeState?.directory ??
+  process.env.BROWSER_TTY_SESSION_RUNTIME_DIR ??
+  join(
+    process.env.XDG_RUNTIME_DIR ?? "/tmp",
+    `browser-tty-standalone-${process.getuid?.() ?? "user"}-${address.port}`,
+  );
+await mkdir(sessionRuntimeDirectory, { recursive: true, mode: 0o700 });
 const accessConfig = readAccessConfig(
   { host, port: address.port },
   runtimeState === undefined
     ? process.env
     : { ...process.env, BROWSER_TTY_TOKEN: runtimeState.token },
 );
-const terminalEndpoint = attachTerminalEndpoint(server, accessConfig);
+const terminalEndpoint = attachTerminalEndpoint(
+  server,
+  accessConfig,
+  sessionRuntimeDirectory,
+);
 if (runtimeState !== undefined) await runtimeState.publish(address.port);
 process.stdout.write(`browser-tty listening on http://${host}:${address.port}\n`);
 
 let isShuttingDown = false;
-const shutdown = () => {
+const shutdown = (terminateSessions: boolean) => {
   if (isShuttingDown) {
     return;
   }
@@ -119,10 +146,10 @@ const shutdown = () => {
   });
   void Promise.all([
     httpServerClosed,
-    terminalEndpoint.close(),
+    terminalEndpoint.close({ terminateSessions }),
     runtimeState?.close(),
   ]).finally(() => process.exit(0));
 };
 
-process.once("SIGINT", shutdown);
-process.once("SIGTERM", shutdown);
+process.once("SIGINT", () => shutdown(true));
+process.once("SIGTERM", () => shutdown(false));
