@@ -1,7 +1,12 @@
 import { defineConfig, devices } from "@playwright/test";
 
 const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
-const e2ePort = process.env.BROWSER_TTY_E2E_PORT ?? "43117";
+const e2ePort = process.env.BROWSER_TTY_E2E_PORT;
+if (e2ePort === undefined || !/^\d+$/.test(e2ePort)) {
+  throw new Error(
+    "BROWSER_TTY_E2E_PORT is required; run E2E through npm run test:e2e:only",
+  );
+}
 const baseURL = `http://127.0.0.1:${e2ePort}`;
 const webServerCommand =
   process.env.BROWSER_TTY_E2E_SERVER_COMMAND ??

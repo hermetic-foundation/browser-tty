@@ -58,7 +58,10 @@ nix flake check --print-build-logs
 
 `nix flake check` performs the package build, unit suite, and production browser
 E2E suite in the flake environment. The E2E suite uses a deterministic PTY
-fixture and Chromium supplied by Nix.
+fixture and Chromium supplied by Nix. Every E2E invocation starts a fresh
+test-only server on a dynamically allocated loopback port with private
+temporary XDG directories; it never discovers, reuses, restarts, or stops an
+installed browser-tty user service.
 
 ## Configuration
 

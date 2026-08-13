@@ -3,7 +3,8 @@ import { access, readFile, stat } from "node:fs/promises";
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import WebSocket, { type RawData } from "ws";
 
-const TERMINAL_PORT = process.env.BROWSER_TTY_E2E_PORT ?? "43117";
+const TERMINAL_PORT = process.env.BROWSER_TTY_E2E_PORT;
+if (TERMINAL_PORT === undefined) throw new Error("E2E port is unavailable");
 const TERMINAL_ORIGIN = `http://127.0.0.1:${TERMINAL_PORT}`;
 const TERMINAL_WEBSOCKET_URL =
   `ws://127.0.0.1:${TERMINAL_PORT}/terminal?cols=80&rows=24`;

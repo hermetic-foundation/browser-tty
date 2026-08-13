@@ -164,10 +164,7 @@
             export XDG_RUNTIME_DIR="$TMPDIR/chromium-runtime"
             export PLAYWRIGHT_BROWSERS_PATH=${playwrightBrowsers}
             export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
-            export BROWSER_TTY_E2E_PORT=43117
             export BROWSER_TTY_E2E_SERVER_COMMAND=${self.packages.${system}.default}/bin/browser-tty
-            export HOST=127.0.0.1
-            export PORT="$BROWSER_TTY_E2E_PORT"
             export BROWSER_TTY_COMMAND=${nodejs}/bin/node
             export BROWSER_TTY_ARGS="[\"$PWD/e2e/fixtures/terminal-fixture.mjs\"]"
             export BROWSER_TTY_CWD="$PWD"
