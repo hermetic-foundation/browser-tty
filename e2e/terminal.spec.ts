@@ -800,6 +800,29 @@ test("renders Unicode and wide cells without corrupting their text", async ({
   expect(((await wideRow.textContent()) ?? "").trimEnd()).toBe(WIDE_OUTPUT);
 });
 
+test("negotiates Codex keyboard mode and reports Shift+Enter", async ({
+  page,
+}) => {
+  const { input, terminal } = await openTerminal(page);
+
+  await sendCommand(page, input, "keyboard-on");
+  await expect(terminal).toContainText("KEYBOARD_ON_READY");
+  await input.focus();
+  await page.keyboard.down("Shift");
+  await page.keyboard.press("Enter");
+  await page.keyboard.up("Shift");
+
+  expect(await inputReports(page, terminal, "keyboard-enabled", input)).toEqual(
+    [asciiHex("\u001b[?7u"), asciiHex("\u001b[13;2u")],
+  );
+
+  await sendCommand(page, input, "keyboard-off");
+  await expect(terminal).toContainText("KEYBOARD_OFF_READY");
+  expect(await inputReports(page, terminal, "keyboard-disabled", input)).toEqual(
+    [asciiHex("\u001b[?0u")],
+  );
+});
+
 test("round-trips multiline bracketed paste as one input", async ({ page }) => {
   const { input, terminal } = await openTerminal(page);
   const pastedText = "first line\nwide 界 and emoji 🙂";

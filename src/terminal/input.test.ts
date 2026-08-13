@@ -154,7 +154,12 @@ function keyboardEvent(
 }
 
 function pointerInputFixture(
-  tracking: { mode: 0 | 1000 | 1002; sgr: boolean; focus: boolean },
+  tracking: {
+    mode: 0 | 1000 | 1002;
+    sgr: boolean;
+    focus: boolean;
+    keyboardFlags?: number;
+  },
 ) {
   const document = new FakeDocument();
   const root = new FakePointerElement(document);
@@ -165,6 +170,7 @@ function pointerInputFixture(
   const core = {
     cursorKeysApp: () => false,
     focusEvents: () => tracking.focus,
+    keyboardEnhancementFlags: () => tracking.keyboardFlags ?? 0,
     getCols: () => 256,
     getRows: () => 200,
     mouseSgr: () => tracking.sgr,
@@ -220,10 +226,44 @@ describe("terminal keyboard input", () => {
 
   it("maps editing and paging keys", () => {
     expect(keyToSequence(stroke("Enter"))).toBe("\r");
+    expect(keyToSequence(stroke("Enter", { shiftKey: true }))).toBe("\r");
     expect(keyToSequence(stroke("Backspace"))).toBe("\u007f");
     expect(keyToSequence(stroke("Tab", { shiftKey: true }))).toBe("\u001b[Z");
     expect(keyToSequence(stroke("Delete"))).toBe("\u001b[3~");
     expect(keyToSequence(stroke("PageDown"))).toBe("\u001b[6~");
+  });
+
+  it("reports modified Enter after progressive keyboard negotiation", () => {
+    expect(
+      keyToSequence(stroke("Enter", { shiftKey: true }), false, 7),
+    ).toBe("\u001b[13;2u");
+    expect(
+      keyToSequence(
+        stroke("Enter", { repeat: true, shiftKey: true }),
+        false,
+        7,
+      ),
+    ).toBe("\u001b[13;2:2u");
+    expect(keyToSequence(stroke("Enter"), false, 7)).toBe("\r");
+    expect(
+      keyToSequence(stroke("Enter", { altKey: true }), false, 7),
+    ).toBe("\u001b[13;3u");
+  });
+
+  it("uses the core's active progressive keyboard flags", () => {
+    const fixture = pointerInputFixture({
+      mode: 0,
+      sgr: false,
+      focus: false,
+      keyboardFlags: 7,
+    });
+
+    fixture.textarea.dispatchEvent(
+      keyboardEvent("Enter", { shiftKey: true }),
+    );
+
+    expect(fixture.sent).toEqual(["\u001b[13;2u"]);
+    fixture.input.destroy();
   });
 
   it("leaves AltGraph text to the browser input event", () => {

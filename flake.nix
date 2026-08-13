@@ -18,7 +18,10 @@
           pname = "browser-tty-wterm-wasm";
           version = "4e353e7";
           src = wterm;
-          patches = [ ./nix/wterm-hot-scrollback.patch ];
+          patches = [
+            ./nix/wterm-hot-scrollback.patch
+            ./nix/wterm-keyboard-protocol.patch
+          ];
           nativeBuildInputs = [ pkgs.zig_0_16 ];
           strictDeps = true;
           dontConfigure = true;
@@ -190,7 +193,7 @@
               .update(wasmBytes)
               .digest("hex");
             const expectedSha256 =
-              "c083cfed0bbd7f7552e0a7af8164d5d70c2195007c52838e1d199bc62a6971db";
+              "06472a64c89a3cb17c21ae2428837a8140314fe1d2fcdcfc5e5bda471781dec3";
             if (wasmSha256 !== expectedSha256) {
               throw new Error(
                 "Wterm WASM sha256 was " + wasmSha256 +
@@ -202,10 +205,40 @@
             );
             const core = instance.exports;
             core.init(80, 24);
-            const payload = new TextEncoder().encode(
+            const encoder = new TextEncoder();
+            const decoder = new TextDecoder();
+            const writeBuffer = core.getWriteBuffer();
+            const write = (text) => {
+              const bytes = encoder.encode(text);
+              new Uint8Array(core.memory.buffer, writeBuffer, 8192).set(bytes);
+              core.writeBytes(bytes.length);
+            };
+            write("\x1b[>7u\x1b[?u");
+            if (core.getKeyboardEnhancementFlags() !== 7) {
+              throw new Error("Wterm did not activate keyboard flags 7");
+            }
+            const keyboardResponse = decoder.decode(
+              new Uint8Array(
+                core.memory.buffer,
+                core.getResponsePtr(),
+                core.getResponseLen(),
+              ),
+            );
+            if (keyboardResponse !== "\x1b[?7u") {
+              throw new Error(
+                "Wterm keyboard query returned " +
+                  JSON.stringify(keyboardResponse),
+              );
+            }
+            core.clearResponse();
+            write("\x1b[<u");
+            if (core.getKeyboardEnhancementFlags() !== 0) {
+              throw new Error("Wterm did not restore keyboard flags");
+            }
+
+            const payload = encoder.encode(
               "scrollback-capacity\r\n".repeat(expectedCapacity + 100),
             );
-            const writeBuffer = core.getWriteBuffer();
             for (let offset = 0; offset < payload.length; offset += 8192) {
               const chunk = payload.subarray(offset, offset + 8192);
               new Uint8Array(core.memory.buffer, writeBuffer, 8192).set(chunk);

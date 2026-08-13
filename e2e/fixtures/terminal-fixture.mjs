@@ -10,7 +10,8 @@ const DISABLE_MOUSE_REPORTING =
   "\u001b[?1000l\u001b[?1002l\u001b[?1006l";
 const ENABLE_FOCUS_REPORTING = "\u001b[?1004h";
 const DISABLE_FOCUS_REPORTING = "\u001b[?1004l";
-const INPUT_REPORT_PATTERN = /\u001b\[<\d+;\d+;\d+[Mm]|\u001b\[[IO]/g;
+const INPUT_REPORT_PATTERN =
+  /\u001b\[<\d+;\d+;\d+[Mm]|\u001b\[[IO]|\u001b\[\?\d+u|\u001b\[13;\d+(?::\d+)?u/g;
 const WIDE_TEXT = "A界B🙂C café";
 const SCENARIO_INTERVAL_MS = 24;
 const MAX_HISTORY_ROWS = 2_000;
@@ -650,6 +651,18 @@ function respond(line) {
     return;
   }
 
+  if (command === "keyboard-on") {
+    process.stdout.write("\u001b[>7u\u001b[?u");
+    writeLine("KEYBOARD_ON_READY");
+    return;
+  }
+
+  if (command === "keyboard-off") {
+    process.stdout.write("\u001b[<u\u001b[?u");
+    writeLine("KEYBOARD_OFF_READY");
+    return;
+  }
+
   if (command === "interrupt-wait") {
     waitingForInterrupt = true;
     interruptFlooding = false;
@@ -882,7 +895,8 @@ function inputReportPrefixLength(value) {
     suffix === "\u001b" ||
     suffix === "\u001b[" ||
     suffix === "\u001b[<" ||
-    /^\u001b\[<\d+(?:;\d*)?(?:;\d*)?$/.test(suffix)
+    /^\u001b\[<\d+(?:;\d*)?(?:;\d*)?$/.test(suffix) ||
+    /^\u001b\[(?:\?|13;)?\d*(?::\d*)?$/.test(suffix)
   ) {
     return suffix.length;
   }

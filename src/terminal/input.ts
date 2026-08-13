@@ -52,12 +52,16 @@ const FIXED_KEYS: Readonly<Record<string, string>> = {
   F12: "\u001b[24~",
 };
 
+const KEYBOARD_DISAMBIGUATE = 0x01;
+const KEYBOARD_REPORT_EVENTS = 0x02;
+
 export interface KeyStroke {
   key: string;
   altKey: boolean;
   ctrlKey: boolean;
   metaKey: boolean;
   shiftKey: boolean;
+  repeat?: boolean;
   getModifierState?: (keyArg: string) => boolean;
 }
 
@@ -135,10 +139,35 @@ export function prepareNativeSelection(
 export function keyToSequence(
   event: KeyStroke,
   applicationCursorKeys = false,
+  keyboardEnhancementFlags = 0,
 ): string | undefined {
   // AltGraph is commonly reported as Ctrl+Alt. Let the browser perform its
   // keyboard-layout mapping and deliver the resulting text through `input`.
   if (isAltGraph(event)) return undefined;
+
+  if (
+    event.key === "Enter" &&
+    (keyboardEnhancementFlags & KEYBOARD_DISAMBIGUATE) !== 0 &&
+    (event.shiftKey ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      (event.repeat === true &&
+        (keyboardEnhancementFlags & KEYBOARD_REPORT_EVENTS) !== 0))
+  ) {
+    const modifier =
+      1 +
+      (event.shiftKey ? 1 : 0) +
+      (event.altKey ? 2 : 0) +
+      (event.ctrlKey ? 4 : 0) +
+      (event.metaKey ? 8 : 0);
+    const eventType =
+      event.repeat === true &&
+      (keyboardEnhancementFlags & KEYBOARD_REPORT_EVENTS) !== 0
+        ? ":2"
+        : "";
+    return `\u001b[13;${modifier}${eventType}u`;
+  }
 
   if (event.ctrlKey && !event.metaKey && !event.altKey) {
     if (event.key === " " || event.key === "@") return "\u0000";
@@ -192,6 +221,10 @@ export interface TerminalInputOptions {
   readonly sendProtocol?: (data: EncodedTerminalInput) => void;
 }
 
+type TerminalInputCore = TerminalCore & {
+  keyboardEnhancementFlags?: () => number;
+};
+
 interface ActivePointer {
   readonly button: TerminalMouseButton;
   readonly pointerId: number;
@@ -224,7 +257,7 @@ export class TerminalInput {
   public constructor(
     private readonly root: HTMLElement,
     private readonly textarea: HTMLTextAreaElement,
-    private readonly core: TerminalCore,
+    private readonly core: TerminalInputCore,
     private readonly send: (data: EncodedTerminalInput) => void,
     options: TerminalInputOptions = {},
   ) {
@@ -400,7 +433,11 @@ export class TerminalInput {
     if ((event.ctrlKey || event.metaKey) && key === "v") return;
     if (event.metaKey && !event.ctrlKey && !event.altKey) return;
 
-    const sequence = keyToSequence(event, this.core.cursorKeysApp());
+    const sequence = keyToSequence(
+      event,
+      this.core.cursorKeysApp(),
+      this.core.keyboardEnhancementFlags?.() ?? 0,
+    );
     if (sequence === undefined) return;
 
     event.preventDefault();

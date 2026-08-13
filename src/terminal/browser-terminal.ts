@@ -1,4 +1,3 @@
-import { WasmBridge, type TerminalCore } from "@wterm/core";
 import { rowRegion } from "../animation/index.js";
 import { measureTerminal, type TerminalGeometry } from "./geometry.js";
 import {
@@ -28,6 +27,10 @@ import {
 import { snapshotTerminal, type TerminalSnapshot } from "./snapshot.js";
 import { SynchronizedOutputGate } from "./synchronized-output-gate.js";
 import type { VisualRowShift } from "./visual-rows.js";
+import {
+  WasmTerminalCore,
+  type BrowserTerminalCore,
+} from "./wasm-core.js";
 import {
   TerminalSocket,
   type ConnectionState,
@@ -113,7 +116,7 @@ function createTerminalElements(container: HTMLElement): TerminalElements {
 export class BrowserTerminal {
   private readonly elements: TerminalElements;
   private readonly socket: TerminalSocket;
-  private core: TerminalCore | undefined;
+  private core: BrowserTerminalCore | undefined;
   private renderer: TerminalRenderer | undefined;
   private output: OrderedTerminalOutput | undefined;
   private renderGate:
@@ -157,7 +160,7 @@ export class BrowserTerminal {
   public async start(): Promise<void> {
     try {
       await document.fonts.ready;
-      const core = await WasmBridge.load("/wterm.wasm");
+      const core = await WasmTerminalCore.load("/wterm.wasm");
       if (this.destroyed) return;
 
       const geometry = measureTerminal(this.elements.screen);
