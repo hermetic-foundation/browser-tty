@@ -78,6 +78,21 @@ The child process inherits the server environment after all `BROWSER_TTY_*`
 variables are removed. Its `TERM` is forced to `xterm-256color` and
 `COLORTERM=truecolor` advertises exact 24-bit color support.
 
+### Clipboard images
+
+Paste a PNG, JPEG, GIF, or WebP with the browser paste shortcut or the
+terminal's right-click **Paste** action. Browser-tty saves the image in a
+mode-`0700` directory owned by that terminal session, creates the image with
+mode `0600`, and pastes its shell-quoted path into the PTY. Text precedes image
+paths when a clipboard contains both, and the combined value is delivered as
+one bracketed paste when the application enables that protocol.
+
+Uploads use the terminal's already-authenticated WebSocket and stream with
+per-chunk acknowledgements. They are limited to 8 MiB per image, 16 images and
+64 MiB per session, and time out when abandoned. Unsupported or malformed
+content is rejected. All saved and partial images are removed when the page,
+PTY, session, or server closes.
+
 ### External binding
 
 An external terminal is remote code execution as the account running the

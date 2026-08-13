@@ -7,12 +7,14 @@ import {
   type ServerControl,
   type TerminalSize,
 } from "./protocol.js";
+import { ImageUploadError, SessionImageStore } from "./session-images.js";
 
 const MAX_BUFFERED_OUTPUT_BYTES = 4 * 1024 * 1024;
 const PAUSE_UNACKNOWLEDGED_OUTPUT_BYTES = 64 * 1024;
 const RESUME_UNACKNOWLEDGED_OUTPUT_BYTES = 16 * 1024;
 const FORCE_KILL_DELAY_MS = 750;
 const EXIT_OBSERVATION_DELAY_MS = 250;
+const IMAGE_UPLOAD_IDLE_TIMEOUT_MS = 15_000;
 
 type PtyOutput = string | Buffer;
 
@@ -61,6 +63,7 @@ export class TerminalSession {
   readonly #initialSize: TerminalSize;
   readonly #onFinished: () => void;
   readonly #closed: Promise<void>;
+  readonly #images: SessionImageStore;
 
   #pty: IPty | undefined;
   #dataListener: IDisposable | undefined;
@@ -72,6 +75,9 @@ export class TerminalSession {
   #outputPaused = false;
   #ptyExited = false;
   #unacknowledgedOutputBytes = 0;
+  #imageQueue = Promise.resolve();
+  #imageUploadRequestId: string | undefined;
+  #imageUploadTimer: NodeJS.Timeout | undefined;
 
   constructor(
     socket: WebSocket,
@@ -83,6 +89,7 @@ export class TerminalSession {
     this.#launchConfig = launchConfig;
     this.#initialSize = initialSize;
     this.#onFinished = onFinished;
+    this.#images = new SessionImageStore();
     this.#closed = new Promise((resolve) => {
       this.#resolveClosed = resolve;
     });
@@ -180,6 +187,20 @@ export class TerminalSession {
       return;
     }
 
+    if (
+      parsed.control.type === "image-upload-start" ||
+      parsed.control.type === "image-upload-chunk" ||
+      parsed.control.type === "image-upload-finish" ||
+      parsed.control.type === "image-upload-cancel"
+    ) {
+      this.#imageQueue = this.#imageQueue
+        .then(() => this.#handleImageUpload(parsed.control))
+        .catch(() => undefined);
+      return;
+    }
+
+    if (parsed.control.type !== "resize") return;
+
     try {
       ptyProcess.resize(parsed.control.cols, parsed.control.rows);
     } catch {
@@ -190,6 +211,119 @@ export class TerminalSession {
       });
     }
   };
+
+  async #handleImageUpload(
+    control: Extract<
+      ReturnType<typeof parseClientControl>,
+      { ok: true }
+    >["control"],
+  ): Promise<void> {
+    if (this.#finished || !control.type.startsWith("image-upload-")) return;
+    try {
+      if (control.type === "image-upload-start") {
+        await this.#images.start(
+          control.requestId,
+          control.mimeType,
+          control.bytes,
+        );
+        sendServerControl(this.#socket, {
+          type: "image-upload-accepted",
+          requestId: control.requestId,
+        });
+        this.#armImageUploadTimeout(control.requestId);
+        return;
+      }
+      if (control.type === "image-upload-chunk") {
+        const bytes = await this.#images.append(
+          control.requestId,
+          control.offset,
+          control.data,
+        );
+        sendServerControl(this.#socket, {
+          type: "image-upload-ack",
+          requestId: control.requestId,
+          bytes,
+        });
+        this.#armImageUploadTimeout(control.requestId);
+        return;
+      }
+      if (control.type === "image-upload-finish") {
+        const path = await this.#images.finish(control.requestId);
+        sendServerControl(this.#socket, {
+          type: "image-upload-complete",
+          requestId: control.requestId,
+          path,
+        });
+        this.#clearImageUploadTimeout(control.requestId);
+        return;
+      }
+      if (control.type === "image-upload-cancel") {
+        await this.#images.cancel(control.requestId);
+        this.#clearImageUploadTimeout(control.requestId);
+      }
+    } catch (error) {
+      const uploadError =
+        error instanceof ImageUploadError
+          ? error
+          : new ImageUploadError(
+              "write-failed",
+              "The clipboard image could not be saved.",
+            );
+      sendServerControl(this.#socket, {
+        type: "image-upload-error",
+        requestId:
+          "requestId" in control && typeof control.requestId === "string"
+            ? control.requestId
+            : "",
+        code: uploadError.code,
+        message: uploadError.message,
+      });
+      this.#clearImageUploadTimeout(
+        "requestId" in control && typeof control.requestId === "string"
+          ? control.requestId
+          : undefined,
+      );
+    }
+  }
+
+  #armImageUploadTimeout(requestId: string): void {
+    if (this.#imageUploadTimer !== undefined) {
+      clearTimeout(this.#imageUploadTimer);
+    }
+    this.#imageUploadRequestId = requestId;
+    this.#imageUploadTimer = setTimeout(() => {
+      this.#imageUploadTimer = undefined;
+      if (this.#imageUploadRequestId !== requestId || this.#finished) return;
+      this.#imageUploadRequestId = undefined;
+      this.#imageQueue = this.#imageQueue
+        .then(async () => {
+          await this.#images.cancel(requestId);
+          sendServerControl(this.#socket, {
+            type: "image-upload-error",
+            requestId,
+            code: "upload-timeout",
+            message: "Clipboard image paste timed out.",
+          });
+        })
+        .catch(() => undefined);
+    }, IMAGE_UPLOAD_IDLE_TIMEOUT_MS);
+    this.#imageUploadTimer.unref();
+  }
+
+  #clearImageUploadTimeout(requestId?: string): void {
+    if (
+      requestId !== undefined &&
+      this.#imageUploadRequestId !== undefined &&
+      requestId !== this.#imageUploadRequestId
+    ) {
+      return;
+    }
+    if (this.#imageUploadTimer !== undefined) {
+      clearTimeout(this.#imageUploadTimer);
+      this.#imageUploadTimer = undefined;
+    }
+    this.#imageUploadRequestId = undefined;
+  }
 
   readonly #handlePtyData = (data: PtyOutput): void => {
     if (this.#socket.readyState !== WebSocket.OPEN || this.#finished) {
@@ -328,6 +462,7 @@ export class TerminalSession {
       return;
     }
     this.#finished = true;
+    this.#clearImageUploadTimeout();
     this.#clearOutputFlow();
 
     if (this.#forceKillTimer) {
@@ -346,9 +481,15 @@ export class TerminalSession {
     this.#socket.off("message", this.#handleMessage);
     this.#socket.off("close", this.#handleSocketClose);
     this.#socket.off("error", this.#handleSocketError);
-    this.#onFinished();
-    this.#resolveClosed?.();
-    this.#resolveClosed = undefined;
+    void this.#imageQueue
+      .catch(() => undefined)
+      .then(() => this.#images.close())
+      .catch(() => undefined)
+      .finally(() => {
+        this.#onFinished();
+        this.#resolveClosed?.();
+        this.#resolveClosed = undefined;
+      });
   }
 
   #clearOutputFlow(): void {

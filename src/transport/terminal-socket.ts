@@ -1,3 +1,9 @@
+import {
+  IMAGE_UPLOAD_CHUNK_BYTES,
+  MAX_IMAGE_UPLOAD_BYTES,
+  isSupportedImageMimeType,
+} from "../../shared/image-upload.js";
+
 export type ConnectionState =
   | "connecting"
   | "connected"
@@ -15,6 +21,19 @@ export type ServerControl =
     }
   | { type: "exit"; exitCode: number; signal?: number }
   | { type: "error"; code: string; message: string };
+
+type ImageUploadControl =
+  | { type: "image-upload-accepted"; requestId: string }
+  | { type: "image-upload-ack"; requestId: string; bytes: number }
+  | { type: "image-upload-complete"; requestId: string; path: string }
+  | {
+      type: "image-upload-error";
+      requestId: string;
+      code: string;
+      message: string;
+    };
+
+type IncomingControl = ServerControl | ImageUploadControl;
 
 export interface TerminalSocketCallbacks {
   onData: (data: Uint8Array) => void;
@@ -136,12 +155,48 @@ export function consumeTerminalToken(
   return undefined;
 }
 
-function isServerControl(value: unknown): value is ServerControl {
+function isIncomingControl(value: unknown): value is IncomingControl {
   if (typeof value !== "object" || value === null || !("type" in value)) {
     return false;
   }
   const type = (value as { type?: unknown }).type;
-  return type === "ready" || type === "exit" || type === "error";
+  if (type === "ready" || type === "exit" || type === "error") return true;
+  if (
+    type !== "image-upload-accepted" &&
+    type !== "image-upload-ack" &&
+    type !== "image-upload-complete" &&
+    type !== "image-upload-error"
+  ) {
+    return false;
+  }
+  return (
+    "requestId" in value &&
+    typeof (value as { requestId?: unknown }).requestId === "string"
+  );
+}
+
+const uploadControlTimeoutMs = 15_000;
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
+function uploadFailure(
+  control: Extract<ImageUploadControl, { type: "image-upload-error" }>,
+): Error {
+  const error = new Error(control.message);
+  error.name = control.code;
+  return error;
+}
+
+interface UploadWaiter {
+  readonly requestId: string;
+  readonly accept: (control: ImageUploadControl) => boolean;
+  readonly resolve: (control: ImageUploadControl) => void;
+  readonly reject: (error: Error) => void;
+  readonly timeout: ReturnType<typeof setTimeout>;
 }
 
 export class TerminalSocket {
@@ -151,6 +206,8 @@ export class TerminalSocket {
   private pendingInputBytes = 0;
   private acceptsPendingInput = false;
   private receivedExitControl = false;
+  private uploadQueue: Promise<unknown> = Promise.resolve();
+  private uploadWaiter: UploadWaiter | undefined;
 
   public constructor(private readonly callbacks: TerminalSocketCallbacks) {}
 
@@ -228,6 +285,7 @@ export class TerminalSocket {
     });
     socket.addEventListener("error", () => {
       if (this.socket === socket) {
+        this.rejectUpload(new Error("The terminal connection failed during image paste."));
         this.acceptsPendingInput = false;
         this.clearPendingInput();
         this.callbacks.onState("error", "WebSocket connection failed");
@@ -236,6 +294,7 @@ export class TerminalSocket {
     socket.addEventListener("close", (event) => {
       if (this.socket !== socket) return;
       this.socket = undefined;
+      this.rejectUpload(new Error("The terminal connection closed during image paste."));
       this.acceptsPendingInput = false;
       this.clearPendingInput();
       if (!this.receivedExitControl) {
@@ -274,9 +333,16 @@ export class TerminalSocket {
     this.flushResize();
   }
 
+  public uploadImage(image: Blob): Promise<string> {
+    const upload = this.uploadQueue.then(() => this.performImageUpload(image));
+    this.uploadQueue = upload.catch(() => undefined);
+    return upload;
+  }
+
   public close(): void {
     const socket = this.socket;
     this.socket = undefined;
+    this.rejectUpload(new Error("Image paste was cancelled."));
     this.acceptsPendingInput = false;
     this.clearPendingInput();
     if (
@@ -316,12 +382,128 @@ export class TerminalSocket {
   private handleTextMessage(message: string): void {
     try {
       const control: unknown = JSON.parse(message);
-      if (isServerControl(control)) {
+      if (isIncomingControl(control)) {
+        if (
+          control.type === "image-upload-accepted" ||
+          control.type === "image-upload-ack" ||
+          control.type === "image-upload-complete" ||
+          control.type === "image-upload-error"
+        ) {
+          this.handleUploadControl(control);
+          return;
+        }
         if (control.type === "exit") this.receivedExitControl = true;
         this.callbacks.onControl(control);
       }
     } catch {
       this.callbacks.onState("error", "Received an invalid server message");
     }
+  }
+
+  private async performImageUpload(image: Blob): Promise<string> {
+    if (!isSupportedImageMimeType(image.type)) {
+      throw new Error("Clipboard image type is not supported.");
+    }
+    if (image.size <= 0 || image.size > MAX_IMAGE_UPLOAD_BYTES) {
+      throw new Error(
+        `Clipboard images must be at most ${MAX_IMAGE_UPLOAD_BYTES / (1024 * 1024)} MiB.`,
+      );
+    }
+
+    const requestId = crypto.randomUUID();
+    try {
+      this.sendUploadControl({
+        type: "image-upload-start",
+        requestId,
+        mimeType: image.type,
+        bytes: image.size,
+      });
+      await this.waitForUploadControl(
+        requestId,
+        (control) => control.type === "image-upload-accepted",
+      );
+
+      let offset = 0;
+      while (offset < image.size) {
+        const bytes = new Uint8Array(
+          await image
+            .slice(offset, offset + IMAGE_UPLOAD_CHUNK_BYTES)
+            .arrayBuffer(),
+        );
+        this.sendUploadControl({
+          type: "image-upload-chunk",
+          requestId,
+          offset,
+          data: bytesToBase64(bytes),
+        });
+        offset += bytes.byteLength;
+        await this.waitForUploadControl(
+          requestId,
+          (control) =>
+            control.type === "image-upload-ack" && control.bytes === offset,
+        );
+      }
+
+      this.sendUploadControl({ type: "image-upload-finish", requestId });
+      const complete = await this.waitForUploadControl(
+        requestId,
+        (control) => control.type === "image-upload-complete",
+      );
+      if (complete.type !== "image-upload-complete") {
+        throw new Error("The image upload completed with an invalid response.");
+      }
+      return complete.path;
+    } catch (error) {
+      if (this.socket?.readyState === WebSocket.OPEN) {
+        this.socket.send(
+          JSON.stringify({ type: "image-upload-cancel", requestId }),
+        );
+      }
+      throw error;
+    }
+  }
+
+  private sendUploadControl(control: object): void {
+    if (this.socket?.readyState !== WebSocket.OPEN) {
+      throw new Error("The terminal is not connected.");
+    }
+    this.socket.send(JSON.stringify(control));
+  }
+
+  private waitForUploadControl(
+    requestId: string,
+    accept: (control: ImageUploadControl) => boolean,
+  ): Promise<ImageUploadControl> {
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        if (this.uploadWaiter?.requestId !== requestId) return;
+        this.uploadWaiter = undefined;
+        reject(new Error("Image paste timed out."));
+      }, uploadControlTimeoutMs);
+      this.uploadWaiter = { requestId, accept, resolve, reject, timeout };
+    });
+  }
+
+  private handleUploadControl(control: ImageUploadControl): void {
+    const waiter = this.uploadWaiter;
+    if (waiter === undefined || waiter.requestId !== control.requestId) return;
+    if (control.type === "image-upload-error") {
+      clearTimeout(waiter.timeout);
+      this.uploadWaiter = undefined;
+      waiter.reject(uploadFailure(control));
+      return;
+    }
+    if (!waiter.accept(control)) return;
+    clearTimeout(waiter.timeout);
+    this.uploadWaiter = undefined;
+    waiter.resolve(control);
+  }
+
+  private rejectUpload(error: Error): void {
+    const waiter = this.uploadWaiter;
+    if (waiter === undefined) return;
+    clearTimeout(waiter.timeout);
+    this.uploadWaiter = undefined;
+    waiter.reject(error);
   }
 }

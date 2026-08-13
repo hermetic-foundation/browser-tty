@@ -6,6 +6,8 @@ import {
 } from "./protocol.js";
 
 describe("parseClientControl", () => {
+  const requestId = "8a2074cf-4dd8-4d46-8f84-c9e90f7e6bea";
+
   it("accepts a resize within the supported bounds", () => {
     expect(
       parseClientControl('{"type":"resize","cols":132,"rows":43}'),
@@ -20,6 +22,45 @@ describe("parseClientControl", () => {
       ok: true,
       control: { type: "output-ack", bytes: 65_536 },
     });
+  });
+
+  it("accepts bounded image upload controls", () => {
+    expect(
+      parseClientControl(
+        JSON.stringify({
+          type: "image-upload-start",
+          requestId,
+          mimeType: "image/png",
+          bytes: 1024,
+        }),
+      ),
+    ).toMatchObject({ ok: true });
+    expect(
+      parseClientControl(
+        JSON.stringify({
+          type: "image-upload-chunk",
+          requestId,
+          offset: 0,
+          data: "AQID",
+        }),
+      ),
+    ).toMatchObject({ ok: true });
+    expect(
+      parseClientControl(JSON.stringify({ type: "image-upload-finish", requestId })),
+    ).toMatchObject({ ok: true });
+    expect(
+      parseClientControl(JSON.stringify({ type: "image-upload-cancel", requestId })),
+    ).toMatchObject({ ok: true });
+  });
+
+  it.each([
+    { type: "image-upload-start", requestId: "../bad", mimeType: "image/png", bytes: 1 },
+    { type: "image-upload-start", requestId, mimeType: "image/svg+xml", bytes: 1 },
+    { type: "image-upload-start", requestId, mimeType: "image/png", bytes: 8 * 1024 * 1024 + 1 },
+    { type: "image-upload-chunk", requestId, offset: -1, data: "AQID" },
+    { type: "image-upload-chunk", requestId, offset: 0, data: "not base64!" },
+  ])("rejects invalid image upload controls: $type", (control) => {
+    expect(parseClientControl(JSON.stringify(control))).toMatchObject({ ok: false });
   });
 
   it.each([

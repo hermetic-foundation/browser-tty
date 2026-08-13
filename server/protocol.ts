@@ -1,3 +1,12 @@
+import {
+  IMAGE_UPLOAD_CHUNK_BYTES,
+  MAX_IMAGE_UPLOAD_BYTES,
+  MAX_IMAGE_UPLOAD_SESSION_BYTES,
+  isImageUploadRequestId,
+  isSupportedImageMimeType,
+  type SupportedImageMimeType,
+} from "../shared/image-upload.js";
+
 export const MIN_TERMINAL_COLUMNS = 2;
 // @wterm/core's WASM grid is compiled with 256 columns. Keep the PTY and the
 // canonical browser grid on the same limit so applications wrap identically.
@@ -23,7 +32,37 @@ export interface OutputAckControl {
   bytes: number;
 }
 
-export type ClientControl = ResizeControl | OutputAckControl;
+export interface ImageUploadStartControl {
+  type: "image-upload-start";
+  requestId: string;
+  mimeType: SupportedImageMimeType;
+  bytes: number;
+}
+
+export interface ImageUploadChunkControl {
+  type: "image-upload-chunk";
+  requestId: string;
+  offset: number;
+  data: string;
+}
+
+export interface ImageUploadFinishControl {
+  type: "image-upload-finish";
+  requestId: string;
+}
+
+export interface ImageUploadCancelControl {
+  type: "image-upload-cancel";
+  requestId: string;
+}
+
+export type ClientControl =
+  | ResizeControl
+  | OutputAckControl
+  | ImageUploadStartControl
+  | ImageUploadChunkControl
+  | ImageUploadFinishControl
+  | ImageUploadCancelControl;
 
 const MAX_OUTPUT_ACK_BYTES = 16 * 1024 * 1024;
 
@@ -43,6 +82,26 @@ export type ServerControl =
   | {
       type: "error";
       code: "invalid-control" | "spawn-failed" | "output-overflow";
+      message: string;
+    }
+  | {
+      type: "image-upload-accepted";
+      requestId: string;
+    }
+  | {
+      type: "image-upload-ack";
+      requestId: string;
+      bytes: number;
+    }
+  | {
+      type: "image-upload-complete";
+      requestId: string;
+      path: string;
+    }
+  | {
+      type: "image-upload-error";
+      requestId: string;
+      code: string;
       message: string;
     };
 
@@ -78,6 +137,59 @@ export function parseClientControl(text: string): ParseClientControlResult {
 
   if (!isRecord(value)) {
     return { ok: false, message: "Unsupported control message." };
+  }
+
+  if (value.type === "image-upload-start") {
+    if (
+      !isImageUploadRequestId(value.requestId) ||
+      typeof value.mimeType !== "string" ||
+      !isSupportedImageMimeType(value.mimeType) ||
+      !isIntegerInRange(value.bytes, 1, MAX_IMAGE_UPLOAD_BYTES)
+    ) {
+      return { ok: false, message: "Image upload metadata is invalid." };
+    }
+    return {
+      ok: true,
+      control: {
+        type: "image-upload-start",
+        requestId: value.requestId,
+        mimeType: value.mimeType,
+        bytes: value.bytes,
+      },
+    };
+  }
+
+  if (value.type === "image-upload-chunk") {
+    const maximumEncodedBytes = Math.ceil(IMAGE_UPLOAD_CHUNK_BYTES / 3) * 4;
+    if (
+      !isImageUploadRequestId(value.requestId) ||
+      !isIntegerInRange(value.offset, 0, MAX_IMAGE_UPLOAD_SESSION_BYTES) ||
+      typeof value.data !== "string" ||
+      value.data.length === 0 ||
+      value.data.length > maximumEncodedBytes ||
+      !/^[A-Za-z0-9+/]+={0,2}$/.test(value.data)
+    ) {
+      return { ok: false, message: "Image upload chunk is invalid." };
+    }
+    return {
+      ok: true,
+      control: {
+        type: "image-upload-chunk",
+        requestId: value.requestId,
+        offset: value.offset,
+        data: value.data,
+      },
+    };
+  }
+
+  if (value.type === "image-upload-finish" || value.type === "image-upload-cancel") {
+    if (!isImageUploadRequestId(value.requestId)) {
+      return { ok: false, message: "Image upload request is invalid." };
+    }
+    return {
+      ok: true,
+      control: { type: value.type, requestId: value.requestId },
+    };
   }
 
   if (value.type === "output-ack") {

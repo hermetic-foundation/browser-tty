@@ -5,6 +5,7 @@ import {
   HOT_SCROLLBACK_ROWS,
 } from "./history-row.js";
 import { TerminalInput } from "./input.js";
+import { preparePaste } from "./input.js";
 import type { EncodedTerminalInput } from "./mouse-protocol.js";
 import {
   OrderedTerminalOutput,
@@ -45,6 +46,7 @@ interface TerminalElements {
   rows: HTMLElement;
   input: HTMLTextAreaElement;
   status: HTMLElement;
+  pasteStatus: HTMLElement;
 }
 
 interface PendingTerminalRender {
@@ -100,6 +102,13 @@ function createTerminalElements(container: HTMLElement): TerminalElements {
           role="status"
           aria-live="polite"
         >Initializing</div>
+        <div
+          class="paste-status"
+          data-testid="paste-status"
+          role="status"
+          aria-live="polite"
+          hidden
+        ></div>
       </div>
     </section>
   `;
@@ -109,10 +118,22 @@ function createTerminalElements(container: HTMLElement): TerminalElements {
   const rows = container.querySelector<HTMLElement>(".terminal-rows");
   const input = container.querySelector<HTMLTextAreaElement>(".terminal-input");
   const status = container.querySelector<HTMLElement>(".connection-status");
-  if (!root || !screen || !rows || !input || !status) {
+  const pasteStatus = container.querySelector<HTMLElement>(".paste-status");
+  if (!root || !screen || !rows || !input || !status || !pasteStatus) {
     throw new Error("Unable to create terminal elements");
   }
-  return { root, screen, rows, input, status };
+  return { root, screen, rows, input, status, pasteStatus };
+}
+
+export function shellQuotePath(path: string): string {
+  return `'${path.replaceAll("'", `'\\''`)}'`;
+}
+
+export function composeClipboardPaste(text: string, paths: readonly string[]): string {
+  if (paths.length === 0) return text;
+  const quotedPaths = paths.map(shellQuotePath).join(" ");
+  if (text.length === 0) return quotedPaths;
+  return `${text}${/\s$/u.test(text) ? "" : " "}${quotedPaths}`;
 }
 
 export class BrowserTerminal {
@@ -139,6 +160,7 @@ export class BrowserTerminal {
     | PendingScrollbackPreparationRender
     | undefined;
   private wheelRemainder = 0;
+  private pasteStatusTimer: ReturnType<typeof setTimeout> | undefined;
 
   public constructor(container: HTMLElement) {
     this.elements = createTerminalElements(container);
@@ -200,6 +222,8 @@ export class BrowserTerminal {
               ? this.renderer?.hitTestCell(clientX, clientY)
               : undefined,
           sendProtocol: (data) => this.socket.sendInput(data),
+          paste: (text, images) => this.pasteClipboard(text, images),
+          onPasteError: (message) => this.showPasteStatus(message, true),
         },
       );
       this.input = input;
@@ -230,6 +254,7 @@ export class BrowserTerminal {
     this.renderer?.destroy();
     this.renderer = undefined;
     this.elements.root.removeEventListener("wheel", this.onWheel);
+    if (this.pasteStatusTimer !== undefined) clearTimeout(this.pasteStatusTimer);
     this.socket.close();
   }
 
@@ -395,6 +420,40 @@ export class BrowserTerminal {
       this.wheelRemainder = 0;
     }
     this.socket.sendInput(data);
+  }
+
+  private async pasteClipboard(text: string, images: readonly Blob[]): Promise<void> {
+    const paths: string[] = [];
+    if (images.length > 0) this.showPasteStatus("Saving clipboard image…", false);
+    try {
+      for (const image of images) paths.push(await this.socket.uploadImage(image));
+      const pasted = composeClipboardPaste(text, paths);
+      if (pasted.length > 0) {
+        this.sendUserInput(preparePaste(pasted, this.core?.bracketedPaste() ?? false));
+      }
+      if (images.length > 0) {
+        this.showPasteStatus(
+          `${images.length} clipboard image${images.length === 1 ? "" : "s"} pasted`,
+          false,
+        );
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Clipboard image paste failed.";
+      this.showPasteStatus(message, true);
+      throw error;
+    }
+  }
+
+  private showPasteStatus(message: string, error: boolean): void {
+    if (this.pasteStatusTimer !== undefined) clearTimeout(this.pasteStatusTimer);
+    this.elements.pasteStatus.hidden = false;
+    this.elements.pasteStatus.dataset.state = error ? "error" : "active";
+    this.elements.pasteStatus.textContent = message;
+    this.pasteStatusTimer = setTimeout(() => {
+      this.elements.pasteStatus.hidden = true;
+      this.elements.pasteStatus.textContent = "";
+      this.pasteStatusTimer = undefined;
+    }, 4_000);
   }
 
   private render(

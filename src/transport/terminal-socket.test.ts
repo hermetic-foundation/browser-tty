@@ -306,3 +306,80 @@ describe("terminal input queue", () => {
     expect(replacement?.sent).toEqual([]);
   });
 });
+
+describe("clipboard image transport", () => {
+  it("uploads bounded chunks one acknowledgement at a time", async () => {
+    const { client } = socketFixture();
+    client.resize(80, 24);
+    client.connect();
+    const socket = sockets[0];
+    socket?.open();
+    const bytes = new Uint8Array(48 * 1024 + 3).fill(0x5a);
+    const result = client.uploadImage(new Blob([bytes], { type: "image/png" }));
+
+    await vi.waitFor(() => expect(socket?.sent).toHaveLength(1));
+    const start = JSON.parse(String(socket?.sent[0])) as { requestId: string };
+    socket?.receive(
+      JSON.stringify({ type: "image-upload-accepted", requestId: start.requestId }),
+    );
+
+    await vi.waitFor(() => expect(socket?.sent).toHaveLength(2));
+    const first = JSON.parse(String(socket?.sent[1])) as {
+      data: string;
+      offset: number;
+    };
+    expect(first.offset).toBe(0);
+    expect(Buffer.from(first.data, "base64")).toEqual(Buffer.from(bytes.slice(0, 48 * 1024)));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(socket?.sent).toHaveLength(2);
+    socket?.receive(
+      JSON.stringify({
+        type: "image-upload-ack",
+        requestId: start.requestId,
+        bytes: 48 * 1024,
+      }),
+    );
+
+    await vi.waitFor(() => expect(socket?.sent).toHaveLength(3));
+    const second = JSON.parse(String(socket?.sent[2])) as { data: string; offset: number };
+    expect(second.offset).toBe(48 * 1024);
+    expect(Buffer.from(second.data, "base64")).toEqual(Buffer.from(bytes.slice(48 * 1024)));
+    socket?.receive(
+      JSON.stringify({
+        type: "image-upload-ack",
+        requestId: start.requestId,
+        bytes: bytes.byteLength,
+      }),
+    );
+
+    await vi.waitFor(() => expect(socket?.sent).toHaveLength(4));
+    socket?.receive(
+      JSON.stringify({
+        type: "image-upload-complete",
+        requestId: start.requestId,
+        path: "/run/user/1000/browser-tty/images/session/clipboard.png",
+      }),
+    );
+    await expect(result).resolves.toBe(
+      "/run/user/1000/browser-tty/images/session/clipboard.png",
+    );
+  });
+
+  it("rejects unsupported and oversized clipboard images before transport", async () => {
+    const { client } = socketFixture();
+    client.resize(80, 24);
+    client.connect();
+    const socket = sockets[0];
+    socket?.open();
+
+    await expect(
+      client.uploadImage(new Blob(["<svg/>"], { type: "image/svg+xml" })),
+    ).rejects.toThrow("not supported");
+    await expect(
+      client.uploadImage(
+        new Blob([new Uint8Array(8 * 1024 * 1024 + 1)], { type: "image/png" }),
+      ),
+    ).rejects.toThrow("at most 8 MiB");
+    expect(socket?.sent).toEqual([]);
+  });
+});

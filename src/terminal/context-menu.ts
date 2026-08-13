@@ -1,6 +1,12 @@
 export interface TerminalClipboard {
   readText(): Promise<string>;
   writeText(text: string): Promise<void>;
+  read?(): Promise<readonly TerminalClipboardItem[]>;
+}
+
+export interface TerminalClipboardItem {
+  readonly types: readonly string[];
+  getType(type: string): Promise<Blob>;
 }
 
 export function terminalSelectionText(
@@ -35,7 +41,7 @@ export function terminalSelectionText(
 export interface TerminalContextMenuOptions {
   readonly clipboard?: TerminalClipboard;
   readonly focusTerminal: () => void;
-  readonly onPaste: (text: string) => void;
+  readonly onPaste: (text: string, images: readonly Blob[]) => Promise<void> | void;
 }
 
 export class TerminalContextMenu {
@@ -155,12 +161,29 @@ export class TerminalContextMenu {
     const clipboard = this.options.clipboard;
     if (clipboard === undefined) return;
     try {
-      const text = await clipboard.readText();
-      if (text.length > 0) this.options.onPaste(text);
+      let text = "";
+      const images: Blob[] = [];
+      if (clipboard.read !== undefined) {
+        for (const item of await clipboard.read()) {
+          for (const type of item.types) {
+            if (type === "text/plain" && text.length === 0) {
+              text = await (await item.getType(type)).text();
+            } else if (type.startsWith("image/")) {
+              images.push(await item.getType(type));
+            }
+          }
+        }
+      } else {
+        text = await clipboard.readText();
+      }
+      if (text.length > 0 || images.length > 0) {
+        await this.options.onPaste(text, images);
+      }
       this.close();
       this.options.focusTerminal();
-    } catch {
-      this.status.textContent = "Paste denied by the browser";
+    } catch (error) {
+      this.status.textContent =
+        error instanceof Error ? error.message : "Paste denied by the browser";
       this.pasteButton.focus({ preventScroll: true });
     }
   };

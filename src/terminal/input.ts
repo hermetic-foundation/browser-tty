@@ -219,6 +219,8 @@ export interface TerminalInputOptions {
     clientY: number,
   ) => TerminalCell | undefined;
   readonly sendProtocol?: (data: EncodedTerminalInput) => void;
+  readonly paste?: (text: string, images: readonly Blob[]) => Promise<void> | void;
+  readonly onPasteError?: (message: string) => void;
 }
 
 type TerminalInputCore = TerminalCore & {
@@ -252,6 +254,8 @@ export class TerminalInput {
     | ((clientX: number, clientY: number) => TerminalCell | undefined)
     | undefined;
   private readonly sendProtocol: (data: EncodedTerminalInput) => void;
+  private readonly paste: (text: string, images: readonly Blob[]) => Promise<void>;
+  private readonly onPasteError: ((message: string) => void) | undefined;
   private readonly contextMenu: TerminalContextMenu | undefined;
 
   public constructor(
@@ -263,13 +267,20 @@ export class TerminalInput {
   ) {
     this.hitTestCell = options.hitTestCell;
     this.sendProtocol = options.sendProtocol ?? send;
+    this.onPasteError = options.onPasteError;
+    this.paste = async (text, images) => {
+      if (options.paste !== undefined) {
+        await options.paste(text, images);
+      } else if (text.length > 0) {
+        this.send(preparePaste(text, this.core.bracketedPaste()));
+      }
+    };
     if (typeof root.ownerDocument.createElement === "function") {
       const clipboard = root.ownerDocument.defaultView?.navigator.clipboard;
       this.contextMenu = new TerminalContextMenu(root, {
         ...(clipboard === undefined ? {} : { clipboard }),
         focusTerminal: () => this.focus(),
-        onPaste: (text) =>
-          this.send(preparePaste(text, this.core.bracketedPaste())),
+        onPaste: this.paste,
       });
     }
     textarea.addEventListener("keydown", this.onKeyDown);
@@ -399,8 +410,16 @@ export class TerminalInput {
   private readonly onPaste = (event: ClipboardEvent): void => {
     event.preventDefault();
     const text = event.clipboardData?.getData("text/plain") ?? "";
-    if (text.length === 0) return;
-    this.send(preparePaste(text, this.core.bracketedPaste()));
+    const images = Array.from(event.clipboardData?.items ?? [])
+      .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+      .map((item) => item.getAsFile())
+      .filter((file): file is File => file !== null);
+    if (text.length === 0 && images.length === 0) return;
+    void this.paste(text, images).catch((error: unknown) => {
+      this.onPasteError?.(
+        error instanceof Error ? error.message : "Clipboard image paste failed.",
+      );
+    });
   };
 
   private readonly onKeyDown = (event: KeyboardEvent): void => {
