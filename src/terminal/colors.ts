@@ -17,9 +17,9 @@ export interface CellAppearance {
   backgroundColor?: string;
   fontWeight?: "bold";
   fontStyle?: "italic";
-  opacity?: "0.5";
+  /** Applied to the glyph layer only so the cell background stays opaque. */
+  foregroundOpacity?: "0" | "0.5";
   textDecoration?: string;
-  visibility?: "hidden";
 }
 
 export function packedRgbToCss(packed: number): string {
@@ -77,18 +77,17 @@ export function resolveCellAppearance(cell: CellData): CellAppearance {
     ...((cell.flags & CELL_FLAGS.bold) === 0
       ? {}
       : { fontWeight: "bold" as const }),
-    ...((cell.flags & CELL_FLAGS.dim) === 0
-      ? {}
-      : { opacity: "0.5" as const }),
     ...((cell.flags & CELL_FLAGS.italic) === 0
       ? {}
       : { fontStyle: "italic" as const }),
     ...(decoration.length === 0
       ? {}
       : { textDecoration: decoration.join(" ") }),
-    ...((cell.flags & CELL_FLAGS.invisible) === 0
-      ? {}
-      : { visibility: "hidden" as const }),
+    ...((cell.flags & CELL_FLAGS.invisible) !== 0
+      ? { foregroundOpacity: "0" as const }
+      : (cell.flags & CELL_FLAGS.dim) !== 0
+        ? { foregroundOpacity: "0.5" as const }
+        : {}),
   };
 }
 
@@ -98,8 +97,7 @@ export function appearanceKey(appearance: CellAppearance): string {
     appearance.backgroundColor ?? "",
     appearance.fontWeight ?? "",
     appearance.fontStyle ?? "",
-    appearance.opacity ?? "",
+    appearance.foregroundOpacity ?? "",
     appearance.textDecoration ?? "",
-    appearance.visibility ?? "",
   ].join("\u0000");
 }

@@ -99,6 +99,14 @@ textarea {
   white-space: pre;
 }
 
+.terminal-cell-run {
+  position: relative;
+  display: inline-block;
+  height: 100%;
+  line-height: inherit;
+  vertical-align: top;
+}
+
 .terminal-rows ::selection {
   color: var(--terminal-bg);
   background: #8aadf4;
@@ -151,20 +159,25 @@ textarea {
   white-space: normal;
 }
 
-.terminal-cursor {
-  color: var(--terminal-bg) !important;
-  background: var(--terminal-cursor) !important;
+.terminal-cursor::after {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  background: var(--terminal-cursor);
+  content: "";
+  mix-blend-mode: difference;
   outline: 1px solid color-mix(in srgb, var(--terminal-cursor) 85%, transparent);
   outline-offset: -1px;
+  pointer-events: none;
 }
 
-.terminal:not(.is-focused) .terminal-cursor {
-  color: inherit !important;
-  background: transparent !important;
+.terminal:not(.is-focused) .terminal-cursor::after {
+  background: transparent;
+  mix-blend-mode: normal;
   outline-style: solid;
 }
 
-.terminal.is-focused .terminal-cursor {
+.terminal.is-focused .terminal-cursor::after {
   animation: cursor-blink 1.1s step-end infinite;
 }
 
@@ -265,14 +278,14 @@ textarea {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .terminal.is-focused .terminal-cursor {
+  .terminal.is-focused .terminal-cursor::after {
     animation: none;
   }
 }
 
 @media (forced-colors: active) {
   .connection-status,
-  .terminal-cursor {
+  .terminal-cursor::after {
     forced-color-adjust: none;
   }
 }

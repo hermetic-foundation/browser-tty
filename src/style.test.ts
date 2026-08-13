@@ -1,0 +1,29 @@
+/// <reference types="node" />
+
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+
+const stylesheet = readFileSync(new URL("./style.css", import.meta.url), "utf8");
+
+describe("terminal cell and cursor styling", () => {
+  it("paints each run through the full row height", () => {
+    expect(stylesheet).toMatch(
+      /\.terminal-cell-run\s*\{[^}]*display:\s*inline-block;[^}]*height:\s*100%;[^}]*vertical-align:\s*top;/s,
+    );
+  });
+
+  it("blinks only a cursor overlay and leaves the styled cell untouched", () => {
+    expect(stylesheet).toMatch(
+      /\.terminal-cursor::after\s*\{[^}]*position:\s*absolute;[^}]*inset:\s*0;[^}]*mix-blend-mode:\s*difference;/s,
+    );
+    expect(stylesheet).toMatch(
+      /\.terminal\.is-focused \.terminal-cursor::after\s*\{[^}]*animation:\s*cursor-blink/s,
+    );
+    expect(stylesheet).toMatch(
+      /\.terminal:not\(\.is-focused\) \.terminal-cursor::after\s*\{[^}]*background:\s*transparent;[^}]*mix-blend-mode:\s*normal;/s,
+    );
+    expect(stylesheet).not.toMatch(
+      /\.terminal-cursor\s*\{[^}]*(?:color|background|opacity)\s*:/s,
+    );
+  });
+});

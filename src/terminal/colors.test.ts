@@ -40,8 +40,40 @@ describe("terminal colors", () => {
       backgroundColor: "var(--terminal-fg)",
       fontWeight: "bold",
       fontStyle: "italic",
-      opacity: "0.5",
+      foregroundOpacity: "0.5",
       textDecoration: "underline line-through",
+    });
+  });
+
+  it("dims only the foreground while preserving an exact true-color background", () => {
+    expect(
+      resolveCellAppearance({
+        char: 65,
+        fg: 256,
+        fgRgb: 0xddeeff,
+        bg: 256,
+        bgRgb: 0x123456,
+        flags: CELL_FLAGS.dim,
+      }),
+    ).toEqual({
+      color: "rgb(221,238,255)",
+      backgroundColor: "rgb(18,52,86)",
+      foregroundOpacity: "0.5",
+    });
+  });
+
+  it("conceals the foreground without concealing its background", () => {
+    expect(
+      resolveCellAppearance({
+        char: 65,
+        fg: 4,
+        bg: 2,
+        flags: CELL_FLAGS.dim | CELL_FLAGS.invisible,
+      }),
+    ).toEqual({
+      color: "var(--terminal-color-4)",
+      backgroundColor: "var(--terminal-color-2)",
+      foregroundOpacity: "0",
     });
   });
 });

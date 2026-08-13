@@ -78,29 +78,32 @@ declare global {
 const DEBUG_FRAME_LIMIT = 360;
 const DEBUG_ROW_SAMPLE_LIMIT = 4_096;
 
-function styleRun(element: HTMLElement, appearance: CellAppearance): void {
-  if (appearance.color !== undefined) element.style.color = appearance.color;
+function styleRun(
+  element: HTMLElement,
+  glyphElement: HTMLElement,
+  appearance: CellAppearance,
+): void {
   if (appearance.backgroundColor !== undefined) {
     element.style.backgroundColor = appearance.backgroundColor;
   }
+  if (appearance.color !== undefined) {
+    glyphElement.style.color = appearance.color;
+  }
   if (appearance.fontWeight !== undefined) {
-    element.style.fontWeight = appearance.fontWeight;
+    glyphElement.style.fontWeight = appearance.fontWeight;
   }
   if (appearance.fontStyle !== undefined) {
-    element.style.fontStyle = appearance.fontStyle;
+    glyphElement.style.fontStyle = appearance.fontStyle;
   }
-  if (appearance.opacity !== undefined) {
-    element.style.opacity = appearance.opacity;
+  if (appearance.foregroundOpacity !== undefined) {
+    glyphElement.style.opacity = appearance.foregroundOpacity;
   }
   if (appearance.textDecoration !== undefined) {
-    element.style.textDecoration = appearance.textDecoration;
-  }
-  if (appearance.visibility !== undefined) {
-    element.style.visibility = appearance.visibility;
+    glyphElement.style.textDecoration = appearance.textDecoration;
   }
 }
 
-function makeRuns(
+export function makeRuns(
   cells: CellData[],
   cursorColumn: number | undefined,
 ): CellRun[] {
@@ -501,9 +504,13 @@ export class TerminalRenderer {
       const content = document.createDocumentFragment();
       for (const run of makeRuns(row.row.cells, cursorColumn)) {
         const span = document.createElement("span");
+        span.classList.add("terminal-cell-run");
         if (run.cursor) span.classList.add("terminal-cursor");
-        styleRun(span, run.appearance);
-        span.textContent = run.text;
+        const glyph = document.createElement("span");
+        glyph.className = "terminal-glyph";
+        styleRun(span, glyph, run.appearance);
+        glyph.textContent = run.text;
+        span.append(glyph);
         content.append(span);
       }
       element.replaceChildren(content);
