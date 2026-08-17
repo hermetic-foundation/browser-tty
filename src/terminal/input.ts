@@ -1,5 +1,8 @@
 import type { TerminalCore } from "@wterm/core";
-import { TerminalContextMenu } from "./context-menu.js";
+import {
+  TerminalContextMenu,
+  type TerminalClipboard,
+} from "./context-menu.js";
 import {
   encodeMouseReport,
   focusReport,
@@ -233,6 +236,9 @@ export interface TerminalInputOptions {
   readonly sendProtocol?: (data: EncodedTerminalInput) => void;
   readonly paste?: (text: string, images: readonly Blob[]) => Promise<void> | void;
   readonly onPasteError?: (message: string) => void;
+  readonly copyNewSessionAddress?: (
+    clipboard: TerminalClipboard,
+  ) => Promise<void>;
 }
 
 type TerminalInputCore = TerminalCore & {
@@ -293,6 +299,9 @@ export class TerminalInput {
       this.contextMenu = new TerminalContextMenu(root, {
         ...(clipboard === undefined ? {} : { clipboard }),
         focusTerminal: () => this.focus(),
+        ...(options.copyNewSessionAddress === undefined
+          ? {}
+          : { onCopyNewSessionAddress: options.copyNewSessionAddress }),
         onPaste: this.paste,
       });
     }

@@ -228,6 +228,93 @@ test("desktop flow discovers, authenticates, launches, and uses an ephemeral ser
   await expect(stat(endpointPath)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
+test("a copied one-time address opens one distinct terminal session", async ({
+  context,
+  page,
+}) => {
+  const root = await mkdtemp(join(tmpdir(), "browser-tty-new-session-e2e-"));
+  const runtimeDirectory = join(root, "runtime", "browser-tty");
+  const endpointPath = join(runtimeDirectory, "endpoint.json");
+  const invocation = serverInvocation();
+  const child = spawn(invocation.command, invocation.args, {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      HOST: "127.0.0.1",
+      PORT: "0",
+      BROWSER_TTY_RUNTIME_DIR: runtimeDirectory,
+      BROWSER_TTY_COMMAND: process.execPath,
+      BROWSER_TTY_ARGS: JSON.stringify([
+        new URL("./fixtures/terminal-fixture.mjs", import.meta.url).pathname,
+      ]),
+      BROWSER_TTY_WORKER_LAUNCHER: "",
+      E2E_WORKER_IDENTITY: "copied-new-session",
+    },
+    stdio: "ignore",
+  });
+
+  try {
+    const endpoint = await waitForEndpoint(endpointPath);
+    const origin = `http://${endpoint.host}:${endpoint.port}`;
+    await context.grantPermissions(["clipboard-read", "clipboard-write"], {
+      origin,
+    });
+    await page.goto(`${origin}/#token=${endpoint.token}`);
+    await expect(page.getByTestId("connection-status")).toContainText(
+      /connected/i,
+    );
+    const sourceInput = page.getByTestId("terminal-input");
+    await sourceInput.focus();
+    await page.keyboard.type("identity");
+    await page.keyboard.press("Enter");
+    const sourceTerminal = page.getByTestId("terminal");
+    await expect(sourceTerminal).toContainText("PTY_ENV:copied-new-session");
+    const sourcePid = (await sourceTerminal.innerText()).match(/PTY_PID:(\d+)/)?.[1];
+    expect(sourcePid).toBeDefined();
+
+    await sourceTerminal.click({ button: "right" });
+    await page
+      .getByTestId("terminal-context-menu")
+      .getByRole("menuitem", { name: "Copy new session address" })
+      .click();
+    const copiedAddressPattern = new RegExp(
+      `^${origin.replaceAll(".", "\\.")}/#new-session-ticket=`,
+    );
+    await expect
+      .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+      .toMatch(copiedAddressPattern);
+    const copiedAddress = await page.evaluate(() =>
+      navigator.clipboard.readText(),
+    );
+    expect(copiedAddress).not.toContain(endpoint.token);
+
+    const newPage = await context.newPage();
+    await newPage.goto(copiedAddress);
+    await expect(newPage.getByTestId("connection-status")).toContainText(
+      /connected/i,
+    );
+    await expect(newPage).not.toHaveURL(/new-session-ticket=/);
+    const newInput = newPage.getByTestId("terminal-input");
+    await newInput.focus();
+    await newPage.keyboard.type("identity");
+    await newPage.keyboard.press("Enter");
+    const newTerminal = newPage.getByTestId("terminal");
+    await expect(newTerminal).toContainText("PTY_ENV:copied-new-session");
+    const newPid = (await newTerminal.innerText()).match(/PTY_PID:(\d+)/)?.[1];
+    expect(newPid).toBeDefined();
+    expect(newPid).not.toBe(sourcePid);
+
+    const replayPage = await context.newPage();
+    await replayPage.goto(copiedAddress);
+    await expect(replayPage.getByTestId("connection-status")).toContainText(
+      /expired|already used/i,
+    );
+    await expect(replayPage).not.toHaveURL(/new-session-ticket=/);
+  } finally {
+    await stop(child);
+  }
+});
+
 test("supervisor preserves the endpoint and PTY after an unexpected gateway exit", async ({
   page,
 }) => {

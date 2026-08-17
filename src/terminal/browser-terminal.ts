@@ -30,6 +30,10 @@ import {
   type ConnectionState,
   type ServerControl,
 } from "../transport/terminal-socket.js";
+import {
+  copyNewSessionAddress,
+  redeemNewSessionTicket,
+} from "../transport/new-session-auth.js";
 
 interface TerminalElements {
   root: HTMLElement;
@@ -177,6 +181,11 @@ export class BrowserTerminal {
 
   public async start(): Promise<void> {
     try {
+      await redeemNewSessionTicket(
+        window.location,
+        window.sessionStorage,
+        window.history,
+      );
       await document.fonts.ready;
       const core = await WasmTerminalCore.load("/wterm.wasm");
       if (this.destroyed) return;
@@ -218,6 +227,12 @@ export class BrowserTerminal {
           sendProtocol: (data) => this.socket.sendInput(data),
           paste: (text, images) => this.pasteClipboard(text, images),
           onPasteError: (message) => this.showPasteStatus(message, true),
+          copyNewSessionAddress: (clipboard) =>
+            copyNewSessionAddress(
+              window.location,
+              window.sessionStorage,
+              clipboard,
+            ).then(() => undefined),
         },
       );
       this.input = input;

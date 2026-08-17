@@ -1162,7 +1162,7 @@ test("copies selected Unicode text from the terminal context menu", async ({
   await wideRow.click({ button: "right" });
   const menu = page.getByTestId("terminal-context-menu");
   await expect(menu).toBeVisible();
-  await menu.getByRole("menuitem", { name: "Copy" }).click();
+  await menu.getByRole("menuitem", { name: "Copy", exact: true }).click();
   await expect(menu).toBeHidden();
   await expect
     .poll(() => page.evaluate(() => navigator.clipboard.readText()))
@@ -1224,7 +1224,9 @@ test("opens and dismisses clipboard actions from the keyboard", async ({
 
   const menu = page.getByTestId("terminal-context-menu");
   await expect(menu).toBeVisible();
-  await expect(menu.getByRole("menuitem", { name: "Copy" })).toBeDisabled();
+  await expect(
+    menu.getByRole("menuitem", { name: "Copy", exact: true }),
+  ).toBeDisabled();
   await expect(menu.getByRole("menuitem", { name: "Paste" })).toBeFocused();
 
   await page.keyboard.press("Escape");

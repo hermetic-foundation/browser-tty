@@ -41,6 +41,9 @@ export function terminalSelectionText(
 export interface TerminalContextMenuOptions {
   readonly clipboard?: TerminalClipboard;
   readonly focusTerminal: () => void;
+  readonly onCopyNewSessionAddress?: (
+    clipboard: TerminalClipboard,
+  ) => Promise<void>;
   readonly onPaste: (text: string, images: readonly Blob[]) => Promise<void> | void;
 }
 
@@ -48,6 +51,7 @@ export class TerminalContextMenu {
   private readonly menu: HTMLElement;
   private readonly copyButton: HTMLButtonElement;
   private readonly pasteButton: HTMLButtonElement;
+  private readonly newSessionButton: HTMLButtonElement;
   private readonly status: HTMLElement;
   private destroyed = false;
 
@@ -65,11 +69,20 @@ export class TerminalContextMenu {
 
     this.copyButton = this.makeItem("Copy", this.copy);
     this.pasteButton = this.makeItem("Paste", this.paste);
+    this.newSessionButton = this.makeItem(
+      "Copy new session address",
+      this.copyNewSessionAddress,
+    );
     this.status = document.createElement("div");
     this.status.className = "terminal-context-menu-status";
     this.status.setAttribute("role", "status");
     this.status.setAttribute("aria-live", "polite");
-    this.menu.append(this.copyButton, this.pasteButton, this.status);
+    this.menu.append(
+      this.copyButton,
+      this.pasteButton,
+      this.newSessionButton,
+      this.status,
+    );
     root.append(this.menu);
 
     document.addEventListener("pointerdown", this.onDocumentPointerDown, true);
@@ -85,6 +98,9 @@ export class TerminalContextMenu {
       this.options.clipboard === undefined ||
       terminalSelectionText(this.root, selection) === undefined;
     this.pasteButton.disabled = this.options.clipboard === undefined;
+    this.newSessionButton.disabled =
+      this.options.clipboard === undefined ||
+      this.options.onCopyNewSessionAddress === undefined;
     this.status.textContent =
       this.options.clipboard === undefined ? "Clipboard access unavailable" : "";
     this.menu.hidden = false;
@@ -188,6 +204,23 @@ export class TerminalContextMenu {
     }
   };
 
+  private readonly copyNewSessionAddress = async (): Promise<void> => {
+    const clipboard = this.options.clipboard;
+    const copyAddress = this.options.onCopyNewSessionAddress;
+    if (clipboard === undefined || copyAddress === undefined) return;
+    try {
+      await copyAddress(clipboard);
+      this.close();
+      this.options.focusTerminal();
+    } catch (error) {
+      this.status.textContent =
+        error instanceof Error
+          ? error.message
+          : "Unable to copy a new-session address";
+      this.newSessionButton.focus({ preventScroll: true });
+    }
+  };
+
   private readonly onDocumentPointerDown = (event: PointerEvent): void => {
     if (!this.menu.hidden && !this.menu.contains(event.target as Node)) {
       this.close();
@@ -204,7 +237,11 @@ export class TerminalContextMenu {
     }
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     event.preventDefault();
-    const items = [this.copyButton, this.pasteButton].filter(
+    const items = [
+      this.copyButton,
+      this.pasteButton,
+      this.newSessionButton,
+    ].filter(
       (item) => !item.disabled,
     );
     if (items.length === 0) return;
