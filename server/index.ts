@@ -6,7 +6,9 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readAccessConfig } from "./access-config.js";
+import type { AccessConfig } from "./access-config.js";
 import { readListenConfig } from "./config.js";
+import { attachNewSessionEndpoint } from "./new-session-endpoint.js";
 import { createRuntimeState } from "./runtime-state.js";
 import { attachTerminalEndpoint } from "./terminal-endpoint.js";
 
@@ -36,6 +38,7 @@ const runtimeState =
       );
 
 const app = express();
+let accessConfig: AccessConfig | undefined;
 
 app.disable("x-powered-by");
 app.use((_request, response, next) => {
@@ -71,6 +74,8 @@ app.get("/healthz", (request, response) => {
   }
   response.type("text/plain").send("ok");
 });
+
+attachNewSessionEndpoint(app, { accessConfig: () => accessConfig });
 
 if (process.env.BROWSER_TTY_E2E_RESTART === "1") {
   app.post("/__browser_tty_e2e/restart", (_request, response) => {
@@ -132,7 +137,7 @@ const sessionRuntimeDirectory =
     `browser-tty-standalone-${process.getuid?.() ?? "user"}-${address.port}`,
   );
 await mkdir(sessionRuntimeDirectory, { recursive: true, mode: 0o700 });
-const accessConfig = readAccessConfig(
+accessConfig = readAccessConfig(
   { host, port: address.port },
   runtimeState === undefined
     ? process.env
