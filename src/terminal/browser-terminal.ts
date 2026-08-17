@@ -1,9 +1,6 @@
 import { rowRegion } from "../animation/index.js";
 import { measureTerminal, type TerminalGeometry } from "./geometry.js";
-import {
-  cloneScrollbackRow,
-  HOT_SCROLLBACK_ROWS,
-} from "./history-row.js";
+import { cloneScrollbackRow, HOT_SCROLLBACK_ROWS } from "./history-row.js";
 import { TerminalInput } from "./input.js";
 import { preparePaste } from "./input.js";
 import type { EncodedTerminalInput } from "./mouse-protocol.js";
@@ -16,10 +13,7 @@ import {
   TerminalRenderer,
   type TerminalSnapshotDescriptor,
 } from "./renderer.js";
-import {
-  clampScrollbackOffset,
-  wheelDeltaInRows,
-} from "./scrollback.js";
+import { clampScrollbackOffset, wheelDeltaInRows } from "./scrollback.js";
 import {
   PagedScrollback,
   type PagedScrollbackStats,
@@ -30,10 +24,7 @@ import { SynchronizedOutputGate } from "./synchronized-output-gate.js";
 import { drainTerminalResponses } from "./terminal-responses.js";
 import { readTerminalThemeColors } from "./theme-colors.js";
 import type { VisualRowShift } from "./visual-rows.js";
-import {
-  WasmTerminalCore,
-  type BrowserTerminalCore,
-} from "./wasm-core.js";
+import { WasmTerminalCore, type BrowserTerminalCore } from "./wasm-core.js";
 import {
   TerminalSocket,
   type ConnectionState,
@@ -129,7 +120,10 @@ export function shellQuotePath(path: string): string {
   return `'${path.replaceAll("'", `'\\''`)}'`;
 }
 
-export function composeClipboardPaste(text: string, paths: readonly string[]): string {
+export function composeClipboardPaste(
+  text: string,
+  paths: readonly string[],
+): string {
   if (paths.length === 0) return text;
   const quotedPaths = paths.map(shellQuotePath).join(" ");
   if (text.length === 0) return quotedPaths;
@@ -142,9 +136,7 @@ export class BrowserTerminal {
   private core: BrowserTerminalCore | undefined;
   private renderer: TerminalRenderer | undefined;
   private output: OrderedTerminalOutput | undefined;
-  private renderGate:
-    | SynchronizedOutputGate<PendingTerminalRender>
-    | undefined;
+  private renderGate: SynchronizedOutputGate<PendingTerminalRender> | undefined;
   private pendingPresentation: PendingTerminalRender | undefined;
   private input: TerminalInput | undefined;
   private resizeObserver: ResizeObserver | undefined;
@@ -157,8 +149,7 @@ export class BrowserTerminal {
   private scrollbackPreparationAbort: AbortController | undefined;
   private scrollbackPreparation: Promise<void> | undefined;
   private pendingScrollbackPreparation:
-    | PendingScrollbackPreparationRender
-    | undefined;
+    PendingScrollbackPreparationRender | undefined;
   private wheelRemainder = 0;
   private pasteStatusTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -179,6 +170,9 @@ export class BrowserTerminal {
     this.elements.root.addEventListener("wheel", this.onWheel, {
       passive: false,
     });
+    window.addEventListener("online", this.onWake);
+    window.addEventListener("pageshow", this.onWake);
+    document.addEventListener("visibilitychange", this.onVisibilityChange);
   }
 
   public async start(): Promise<void> {
@@ -254,9 +248,21 @@ export class BrowserTerminal {
     this.renderer?.destroy();
     this.renderer = undefined;
     this.elements.root.removeEventListener("wheel", this.onWheel);
-    if (this.pasteStatusTimer !== undefined) clearTimeout(this.pasteStatusTimer);
+    window.removeEventListener("online", this.onWake);
+    window.removeEventListener("pageshow", this.onWake);
+    document.removeEventListener("visibilitychange", this.onVisibilityChange);
+    if (this.pasteStatusTimer !== undefined)
+      clearTimeout(this.pasteStatusTimer);
     this.socket.close();
   }
+
+  private readonly onWake = (): void => {
+    this.socket.checkConnection();
+  };
+
+  private readonly onVisibilityChange = (): void => {
+    if (document.visibilityState === "visible") this.socket.checkConnection();
+  };
 
   private observeSize(): void {
     this.resizeObserver = new ResizeObserver(() => {
@@ -422,14 +428,21 @@ export class BrowserTerminal {
     this.socket.sendInput(data);
   }
 
-  private async pasteClipboard(text: string, images: readonly Blob[]): Promise<void> {
+  private async pasteClipboard(
+    text: string,
+    images: readonly Blob[],
+  ): Promise<void> {
     const paths: string[] = [];
-    if (images.length > 0) this.showPasteStatus("Saving clipboard image…", false);
+    if (images.length > 0)
+      this.showPasteStatus("Saving clipboard image…", false);
     try {
-      for (const image of images) paths.push(await this.socket.uploadImage(image));
+      for (const image of images)
+        paths.push(await this.socket.uploadImage(image));
       const pasted = composeClipboardPaste(text, paths);
       if (pasted.length > 0) {
-        this.sendUserInput(preparePaste(pasted, this.core?.bracketedPaste() ?? false));
+        this.sendUserInput(
+          preparePaste(pasted, this.core?.bracketedPaste() ?? false),
+        );
       }
       if (images.length > 0) {
         this.showPasteStatus(
@@ -438,14 +451,18 @@ export class BrowserTerminal {
         );
       }
     } catch (error) {
-      const message = error instanceof Error ? error.message : "Clipboard image paste failed.";
+      const message =
+        error instanceof Error
+          ? error.message
+          : "Clipboard image paste failed.";
       this.showPasteStatus(message, true);
       throw error;
     }
   }
 
   private showPasteStatus(message: string, error: boolean): void {
-    if (this.pasteStatusTimer !== undefined) clearTimeout(this.pasteStatusTimer);
+    if (this.pasteStatusTimer !== undefined)
+      clearTimeout(this.pasteStatusTimer);
     this.elements.pasteStatus.hidden = false;
     this.elements.pasteStatus.dataset.state = error ? "error" : "active";
     this.elements.pasteStatus.textContent = message;
@@ -528,8 +545,7 @@ export class BrowserTerminal {
   ): void {
     const core = this.core;
     if (core === undefined) return;
-    const offsetDelta =
-      this.scheduledScrollbackOffset - this.scrollbackOffset;
+    const offsetDelta = this.scheduledScrollbackOffset - this.scrollbackOffset;
     let shift = requestedShift;
     let forceReset = requestedReset;
     if (shift !== null && offsetDelta !== 0) {
@@ -597,11 +613,7 @@ export class BrowserTerminal {
     renderer.scheduleLatest(
       presentation.descriptor,
       () =>
-        snapshotTerminal(
-          core,
-          presentation.scrollbackOffset,
-          this.scrollback,
-        ),
+        snapshotTerminal(core, presentation.scrollbackOffset, this.scrollback),
       presentation.shift,
       presentation.reset,
     );
@@ -712,8 +724,7 @@ export class BrowserTerminal {
 
   private getScrollbackCount(): number {
     return (
-      (this.core?.getScrollbackCount() ?? 0) +
-      (this.scrollback?.count ?? 0)
+      (this.core?.getScrollbackCount() ?? 0) + (this.scrollback?.count ?? 0)
     );
   }
 
@@ -732,10 +743,7 @@ export class BrowserTerminal {
         count,
         this.core.usingAltScreen(),
       );
-      if (
-        count === previousCount &&
-        clampedOffset === this.scrollbackOffset
-      ) {
+      if (count === previousCount && clampedOffset === this.scrollbackOffset) {
         return;
       }
       const offsetChanged = clampedOffset !== this.scrollbackOffset;
@@ -753,10 +761,7 @@ export class BrowserTerminal {
       return undefined;
     }
     const hotCount = core.getScrollbackCount();
-    const newestGlobalOffset = Math.max(
-      0,
-      scrollbackOffset - core.getRows(),
-    );
+    const newestGlobalOffset = Math.max(0, scrollbackOffset - core.getRows());
     const oldestGlobalOffset = scrollbackOffset - 1;
     if (oldestGlobalOffset < hotCount) return undefined;
     const newestColdOffset = Math.max(hotCount, newestGlobalOffset) - hotCount;
@@ -782,8 +787,7 @@ export class BrowserTerminal {
 
   private installScrollbackDebug(): void {
     const debug = window.__browserTtyDebug as
-      | (typeof window.__browserTtyDebug & ScrollbackDebugApi)
-      | undefined;
+      (typeof window.__browserTtyDebug & ScrollbackDebugApi) | undefined;
     if (debug === undefined) return;
     debug.awaitScrollbackIdle = async () => this.scrollback?.awaitIdle();
     debug.failNextScrollbackStorage = (operation) => {
@@ -802,10 +806,8 @@ export class BrowserTerminal {
       ...stats,
       hotRowLimit: HOT_SCROLLBACK_ROWS,
       hotRows,
-      peakResidentHistoryRows:
-        HOT_SCROLLBACK_ROWS + stats.peakResidentRows,
-      residentHistoryRowLimit:
-        HOT_SCROLLBACK_ROWS + stats.residentRowLimit,
+      peakResidentHistoryRows: HOT_SCROLLBACK_ROWS + stats.peakResidentRows,
+      residentHistoryRowLimit: HOT_SCROLLBACK_ROWS + stats.residentRowLimit,
       residentHistoryRows: hotRows + stats.residentRows,
       totalRows: hotRows + stats.totalRows,
     };

@@ -68,6 +68,8 @@ export const MAX_PENDING_INPUT_BYTES = 64 * 1024;
 export const TERMINAL_TOKEN_STORAGE_KEY = "browser-tty.token";
 export const TERMINAL_SESSION_STORAGE_KEY = "browser-tty.session";
 const MAX_TERMINAL_TOKEN_BYTES = 8 * 1024;
+export const TERMINAL_HEARTBEAT_INTERVAL_MS = 15_000;
+export const TERMINAL_HEARTBEAT_TIMEOUT_MS = 5_000;
 const encoder = new TextEncoder();
 
 export function terminalWebSocketUrl(
@@ -217,7 +219,10 @@ export class TerminalSocket {
   private socket: WebSocket | undefined;
   private pendingResize: TerminalSize | undefined;
   private currentSize: TerminalSize | undefined;
-  private readonly pendingInput: Array<{ sequence: number; data: Uint8Array<ArrayBuffer> }> = [];
+  private readonly pendingInput: Array<{
+    sequence: number;
+    data: Uint8Array<ArrayBuffer>;
+  }> = [];
   private pendingInputBytes = 0;
   private acceptsPendingInput = false;
   private receivedExitControl = false;
@@ -231,6 +236,9 @@ export class TerminalSocket {
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   private reconnectAttempt = 0;
   private explicitlyClosed = false;
+  private heartbeatTimer: ReturnType<typeof setTimeout> | undefined;
+  private heartbeatDeadline: ReturnType<typeof setTimeout> | undefined;
+  private heartbeatNonce = 0;
 
   public constructor(private readonly callbacks: TerminalSocketCallbacks) {}
 
@@ -251,7 +259,9 @@ export class TerminalSocket {
     }
     this.currentSize = initialSize;
     this.pendingResize = this.sessionId === undefined ? undefined : initialSize;
-    this.callbacks.onState(this.reconnectAttempt === 0 ? "connecting" : "reconnecting");
+    this.callbacks.onState(
+      this.reconnectAttempt === 0 ? "connecting" : "reconnecting",
+    );
 
     let token: string | undefined;
     try {
@@ -295,6 +305,7 @@ export class TerminalSocket {
       this.callbacks.onState("connected");
       this.flushResize();
       this.flushInput(socket);
+      this.scheduleHeartbeat(socket);
     });
     socket.addEventListener("message", (event) => {
       if (this.socket !== socket) return;
@@ -310,10 +321,7 @@ export class TerminalSocket {
           this.callbacks.onData(data);
           this.outputSequence += data.byteLength;
         }
-        if (
-          this.socket === socket &&
-          socket.readyState === WebSocket.OPEN
-        ) {
+        if (this.socket === socket && socket.readyState === WebSocket.OPEN) {
           socket.send(
             JSON.stringify({
               type: "output-ack",
@@ -328,21 +336,32 @@ export class TerminalSocket {
     });
     socket.addEventListener("error", () => {
       if (this.socket === socket) {
-        this.rejectUpload(new Error("The terminal connection failed during image paste."));
+        this.rejectUpload(
+          new Error("The terminal connection failed during image paste."),
+        );
         this.callbacks.onState("reconnecting", "Gateway connection lost");
       }
     });
     socket.addEventListener("close", (event) => {
       if (this.socket !== socket) return;
+      this.clearHeartbeat();
       this.socket = undefined;
-      this.rejectUpload(new Error("The terminal connection closed during image paste."));
+      this.rejectUpload(
+        new Error("The terminal connection closed during image paste."),
+      );
       if (!this.receivedExitControl) {
         if (!this.explicitlyClosed && event.code !== 1008) {
-          this.callbacks.onState("reconnecting", event.reason || "Gateway unavailable");
+          this.callbacks.onState(
+            "reconnecting",
+            event.reason || "Gateway unavailable",
+          );
           this.scheduleReconnect();
         } else {
           if (event.code === 1008) this.clearSession();
-          this.callbacks.onState("disconnected", event.reason || `Connection closed (${event.code})`);
+          this.callbacks.onState(
+            "disconnected",
+            event.reason || `Connection closed (${event.code})`,
+          );
         }
       }
     });
@@ -372,6 +391,11 @@ export class TerminalSocket {
     this.flushResize();
   }
 
+  public checkConnection(): void {
+    const socket = this.socket;
+    if (socket?.readyState === WebSocket.OPEN) this.sendHeartbeat(socket);
+  }
+
   public uploadImage(image: Blob): Promise<string> {
     const upload = this.uploadQueue.then(() => this.performImageUpload(image));
     this.uploadQueue = upload.catch(() => undefined);
@@ -382,6 +406,7 @@ export class TerminalSocket {
     this.explicitlyClosed = true;
     this.clearSession();
     if (this.reconnectTimer !== undefined) clearTimeout(this.reconnectTimer);
+    this.clearHeartbeat();
     const socket = this.socket;
     this.socket = undefined;
     this.rejectUpload(new Error("Image paste was cancelled."));
@@ -398,7 +423,8 @@ export class TerminalSocket {
 
   private flushInput(socket: WebSocket): void {
     for (const pending of this.pendingInput) {
-      if (this.socket !== socket || socket.readyState !== WebSocket.OPEN) return;
+      if (this.socket !== socket || socket.readyState !== WebSocket.OPEN)
+        return;
       const duplicate = this.acknowledgedInputSequence - pending.sequence;
       if (duplicate < pending.data.byteLength) {
         socket.send(
@@ -431,7 +457,17 @@ export class TerminalSocket {
     try {
       const control: unknown = JSON.parse(message);
       if (
-        typeof control === "object" && control !== null &&
+        typeof control === "object" &&
+        control !== null &&
+        (control as { type?: unknown }).type === "heartbeat-ack" &&
+        Number.isSafeInteger((control as { nonce?: unknown }).nonce)
+      ) {
+        this.acceptHeartbeat((control as { nonce: number }).nonce);
+        return;
+      }
+      if (
+        typeof control === "object" &&
+        control !== null &&
         (control as { type?: unknown }).type === "input-ack" &&
         Number.isSafeInteger((control as { sequence?: unknown }).sequence)
       ) {
@@ -449,7 +485,10 @@ export class TerminalSocket {
           return;
         }
         if (control.type === "ready") this.acceptReady(control);
-        if (control.type === "error" && control.code === "session-unavailable") {
+        if (
+          control.type === "error" &&
+          control.code === "session-unavailable"
+        ) {
           this.receivedExitControl = true;
           this.clearSession();
         }
@@ -464,24 +503,77 @@ export class TerminalSocket {
     }
   }
 
-  private acceptReady(control: Extract<ServerControl, { type: "ready" }>): void {
+  private scheduleHeartbeat(socket: WebSocket): void {
+    if (this.heartbeatTimer !== undefined) clearTimeout(this.heartbeatTimer);
+    this.heartbeatTimer = setTimeout(() => {
+      this.heartbeatTimer = undefined;
+      this.sendHeartbeat(socket);
+    }, TERMINAL_HEARTBEAT_INTERVAL_MS);
+  }
+
+  private sendHeartbeat(socket: WebSocket): void {
+    if (this.socket !== socket || socket.readyState !== WebSocket.OPEN) return;
+    if (this.heartbeatDeadline !== undefined) return;
+    const nonce = ++this.heartbeatNonce;
+    socket.send(JSON.stringify({ type: "heartbeat", nonce }));
+    this.heartbeatDeadline = setTimeout(() => {
+      this.heartbeatDeadline = undefined;
+      if (this.socket !== socket) return;
+      this.socket = undefined;
+      this.clearHeartbeat();
+      socket.close(1012, "gateway heartbeat timed out");
+      this.callbacks.onState("reconnecting", "Gateway connection became stale");
+      this.scheduleReconnect();
+    }, TERMINAL_HEARTBEAT_TIMEOUT_MS);
+  }
+
+  private acceptHeartbeat(nonce: number): void {
+    if (nonce !== this.heartbeatNonce || this.heartbeatDeadline === undefined)
+      return;
+    clearTimeout(this.heartbeatDeadline);
+    this.heartbeatDeadline = undefined;
+    const socket = this.socket;
+    if (socket !== undefined) this.scheduleHeartbeat(socket);
+  }
+
+  private clearHeartbeat(): void {
+    if (this.heartbeatTimer !== undefined) clearTimeout(this.heartbeatTimer);
+    if (this.heartbeatDeadline !== undefined)
+      clearTimeout(this.heartbeatDeadline);
+    this.heartbeatTimer = undefined;
+    this.heartbeatDeadline = undefined;
+  }
+
+  private acceptReady(
+    control: Extract<ServerControl, { type: "ready" }>,
+  ): void {
     if (
       control.protocol !== SESSION_PROTOCOL_VERSION ||
-      typeof control.sessionId !== "string" || !SESSION_ID_PATTERN.test(control.sessionId) ||
-      typeof control.sessionCapability !== "string" || !SESSION_CAPABILITY_PATTERN.test(control.sessionCapability)
-    ) return;
+      typeof control.sessionId !== "string" ||
+      !SESSION_ID_PATTERN.test(control.sessionId) ||
+      typeof control.sessionCapability !== "string" ||
+      !SESSION_CAPABILITY_PATTERN.test(control.sessionCapability)
+    )
+      return;
     this.sessionId = control.sessionId;
     this.sessionCapability = control.sessionCapability;
     try {
       window.sessionStorage.setItem(
         TERMINAL_SESSION_STORAGE_KEY,
-        JSON.stringify({ sessionId: this.sessionId, sessionCapability: this.sessionCapability }),
+        JSON.stringify({
+          sessionId: this.sessionId,
+          sessionCapability: this.sessionCapability,
+        }),
       );
     } catch {}
   }
 
   private acknowledgeInput(sequence: number): void {
-    if (sequence < this.acknowledgedInputSequence || sequence > this.inputSequence) return;
+    if (
+      sequence < this.acknowledgedInputSequence ||
+      sequence > this.inputSequence
+    )
+      return;
     this.acknowledgedInputSequence = sequence;
     while (this.pendingInput[0]) {
       const first = this.pendingInput[0];
@@ -493,7 +585,12 @@ export class TerminalSocket {
   }
 
   private scheduleReconnect(): void {
-    if (this.explicitlyClosed || this.receivedExitControl || this.reconnectTimer !== undefined) return;
+    if (
+      this.explicitlyClosed ||
+      this.receivedExitControl ||
+      this.reconnectTimer !== undefined
+    )
+      return;
     const delay = Math.min(100 * 2 ** this.reconnectAttempt, 2_000);
     this.reconnectAttempt += 1;
     this.reconnectTimer = setTimeout(() => {
@@ -505,7 +602,9 @@ export class TerminalSocket {
   private clearSession(): void {
     this.sessionId = undefined;
     this.sessionCapability = undefined;
-    try { window.sessionStorage.removeItem(TERMINAL_SESSION_STORAGE_KEY); } catch {}
+    try {
+      window.sessionStorage.removeItem(TERMINAL_SESSION_STORAGE_KEY);
+    } catch {}
   }
 
   private async performImageUpload(image: Blob): Promise<string> {

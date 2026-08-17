@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   MAX_PENDING_INPUT_BYTES,
+  TERMINAL_HEARTBEAT_INTERVAL_MS,
+  TERMINAL_HEARTBEAT_TIMEOUT_MS,
   TERMINAL_TOKEN_STORAGE_KEY,
   TerminalSocket,
   consumeTerminalToken,
@@ -8,7 +10,10 @@ import {
   tokenWebSocketProtocol,
   type TerminalSocketCallbacks,
 } from "./terminal-socket.js";
-import { decodeSequencedBytes, encodeSequencedBytes } from "../../shared/session-protocol.js";
+import {
+  decodeSequencedBytes,
+  encodeSequencedBytes,
+} from "../../shared/session-protocol.js";
 
 function memoryStorage(initial: Record<string, string> = {}) {
   const values = new Map(Object.entries(initial));
@@ -28,9 +33,7 @@ describe("terminal WebSocket URL", () => {
         { cols: 120, rows: 36 },
         { token: "one & two", cols: "999" },
       ),
-    ).toBe(
-      "wss://tty.example/terminal?cols=120&rows=36&token=one+%26+two",
-    );
+    ).toBe("wss://tty.example/terminal?cols=120&rows=36&token=one+%26+two");
   });
 
   it("encodes credentials as a URL-safe WebSocket subprotocol", () => {
@@ -171,6 +174,64 @@ function decodedPayload(data: string | Uint8Array<ArrayBuffer>): string {
 }
 
 describe("terminal input queue", () => {
+  it("keeps an active connection alive with acknowledged heartbeats", () => {
+    vi.useFakeTimers();
+    const { client, callbacks } = socketFixture();
+    client.resize(80, 24);
+    client.connect();
+    const socket = sockets[0]!;
+    socket.open();
+    socket.sent.length = 0;
+
+    vi.advanceTimersByTime(TERMINAL_HEARTBEAT_INTERVAL_MS);
+    expect(socket.sent).toEqual([
+      JSON.stringify({ type: "heartbeat", nonce: 1 }),
+    ]);
+    socket.receive(JSON.stringify({ type: "heartbeat-ack", nonce: 1 }));
+    vi.advanceTimersByTime(TERMINAL_HEARTBEAT_TIMEOUT_MS);
+
+    expect(sockets).toHaveLength(1);
+    expect(callbacks.onState).toHaveBeenLastCalledWith("connected");
+  });
+
+  it("abandons a stale post-suspend socket and resumes the session", () => {
+    vi.useFakeTimers();
+    const { client, callbacks } = socketFixture();
+    client.resize(80, 24);
+    client.connect();
+    const stale = sockets[0]!;
+    stale.open();
+    stale.receive(
+      JSON.stringify({
+        type: "ready",
+        pid: 42,
+        shell: "/bin/sh",
+        cols: 80,
+        rows: 24,
+        protocol: 2,
+        sessionId: "a".repeat(32),
+        sessionCapability: "A".repeat(43),
+      }),
+    );
+
+    client.checkConnection();
+    expect(stale.sent).toContain(
+      JSON.stringify({ type: "heartbeat", nonce: 1 }),
+    );
+    vi.advanceTimersByTime(TERMINAL_HEARTBEAT_TIMEOUT_MS);
+
+    expect(stale.readyState).toBe(FakeWebSocket.CLOSED);
+    expect(callbacks.onState).toHaveBeenLastCalledWith(
+      "reconnecting",
+      "Gateway connection became stale",
+    );
+    vi.advanceTimersByTime(100);
+    expect(sockets).toHaveLength(2);
+    expect(new URL(sockets[1]!.url).searchParams.get("sessionId")).toBe(
+      "a".repeat(32),
+    );
+  });
+
   it("resumes with absolute offsets and retransmits only unacknowledged input", () => {
     vi.useFakeTimers();
     const { client } = socketFixture();
@@ -178,21 +239,25 @@ describe("terminal input queue", () => {
     client.connect();
     const original = sockets[0]!;
     original.open();
-    original.receive(JSON.stringify({
-      type: "ready",
-      pid: 42,
-      shell: "/bin/sh",
-      cols: 80,
-      rows: 24,
-      protocol: 2,
-      sessionId: "a".repeat(32),
-      sessionCapability: "A".repeat(43),
-      outputSequence: 0,
-      inputSequence: 0,
-    }));
+    original.receive(
+      JSON.stringify({
+        type: "ready",
+        pid: 42,
+        shell: "/bin/sh",
+        cols: 80,
+        rows: 24,
+        protocol: 2,
+        sessionId: "a".repeat(32),
+        sessionCapability: "A".repeat(43),
+        outputSequence: 0,
+        inputSequence: 0,
+      }),
+    );
     client.sendInput("abc");
     original.receive(JSON.stringify({ type: "input-ack", sequence: 2 }));
-    original.receive(encodeSequencedBytes(0, new TextEncoder().encode("out")).buffer);
+    original.receive(
+      encodeSequencedBytes(0, new TextEncoder().encode("out")).buffer,
+    );
     original.close(1012, "gateway restarting");
     vi.advanceTimersByTime(100);
 
@@ -220,7 +285,11 @@ describe("terminal input queue", () => {
     const socket = sockets[0];
     socket?.open();
     const output = encodeSequencedBytes(0, Uint8Array.of(1, 2, 3, 4)).buffer;
-    const acknowledgement = JSON.stringify({ type: "output-ack", bytes: 4, sequence: 4 });
+    const acknowledgement = JSON.stringify({
+      type: "output-ack",
+      bytes: 4,
+      sequence: 4,
+    });
     let acknowledgedDuringDelivery = true;
     vi.mocked(callbacks.onData).mockImplementation(() => {
       acknowledgedDuringDelivery =
@@ -295,9 +364,10 @@ describe("terminal input queue", () => {
     expect(socket?.sent[0]).toBe(
       JSON.stringify({ type: "resize", cols: 100, rows: 30 }),
     );
-    expect(
-      socket?.sent.slice(1).map(decodedPayload),
-    ).toEqual(["first", "second"]);
+    expect(socket?.sent.slice(1).map(decodedPayload)).toEqual([
+      "first",
+      "second",
+    ]);
   });
 
   it("preserves queued raw input bytes without UTF-8 transcoding", () => {
@@ -309,9 +379,13 @@ describe("terminal input queue", () => {
     client.sendInput(Uint8Array.of(0x1b, 0x5b, 0x4d, 0x20, 0x80, 0xff));
     socket?.open();
 
-    const decoded = decodeSequencedBytes(socket?.sent[0] as Uint8Array<ArrayBuffer>);
+    const decoded = decodeSequencedBytes(
+      socket?.sent[0] as Uint8Array<ArrayBuffer>,
+    );
     expect(decoded?.sequence).toBe(0);
-    expect(decoded?.payload).toEqual(Uint8Array.of(0x1b, 0x5b, 0x4d, 0x20, 0x80, 0xff));
+    expect(decoded?.payload).toEqual(
+      Uint8Array.of(0x1b, 0x5b, 0x4d, 0x20, 0x80, 0xff),
+    );
   });
 
   it("bounds connecting input at 64 KiB", () => {
@@ -327,8 +401,7 @@ describe("terminal input queue", () => {
     expect(socket?.sent).toHaveLength(1);
     expect(socket?.sent[0]).toBeInstanceOf(Uint8Array);
     expect((socket?.sent[0] as Uint8Array).byteLength).toBe(
-      8 +
-      MAX_PENDING_INPUT_BYTES,
+      8 + MAX_PENDING_INPUT_BYTES,
     );
   });
 
@@ -373,7 +446,10 @@ describe("clipboard image transport", () => {
     await vi.waitFor(() => expect(socket?.sent).toHaveLength(1));
     const start = JSON.parse(String(socket?.sent[0])) as { requestId: string };
     socket?.receive(
-      JSON.stringify({ type: "image-upload-accepted", requestId: start.requestId }),
+      JSON.stringify({
+        type: "image-upload-accepted",
+        requestId: start.requestId,
+      }),
     );
 
     await vi.waitFor(() => expect(socket?.sent).toHaveLength(2));
@@ -382,7 +458,9 @@ describe("clipboard image transport", () => {
       offset: number;
     };
     expect(first.offset).toBe(0);
-    expect(Buffer.from(first.data, "base64")).toEqual(Buffer.from(bytes.slice(0, 48 * 1024)));
+    expect(Buffer.from(first.data, "base64")).toEqual(
+      Buffer.from(bytes.slice(0, 48 * 1024)),
+    );
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(socket?.sent).toHaveLength(2);
     socket?.receive(
@@ -394,9 +472,14 @@ describe("clipboard image transport", () => {
     );
 
     await vi.waitFor(() => expect(socket?.sent).toHaveLength(3));
-    const second = JSON.parse(String(socket?.sent[2])) as { data: string; offset: number };
+    const second = JSON.parse(String(socket?.sent[2])) as {
+      data: string;
+      offset: number;
+    };
     expect(second.offset).toBe(48 * 1024);
-    expect(Buffer.from(second.data, "base64")).toEqual(Buffer.from(bytes.slice(48 * 1024)));
+    expect(Buffer.from(second.data, "base64")).toEqual(
+      Buffer.from(bytes.slice(48 * 1024)),
+    );
     socket?.receive(
       JSON.stringify({
         type: "image-upload-ack",

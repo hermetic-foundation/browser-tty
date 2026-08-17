@@ -28,7 +28,10 @@ function toBuffer(data: RawData): Buffer {
   return Buffer.from(data);
 }
 
-function numberParameter(parameters: URLSearchParams, name: string): number | null {
+function numberParameter(
+  parameters: URLSearchParams,
+  name: string,
+): number | null {
   const raw = parameters.get(name);
   if (raw === null || !/^\d+$/.test(raw)) return null;
   const value = Number(raw);
@@ -41,11 +44,21 @@ async function launchWorker(configPath: string): Promise<void> {
     await new Promise<void>((resolve, reject) => {
       const child = spawn(launcher, [configPath], { stdio: "ignore" });
       child.once("error", reject);
-      child.once("exit", (code) => code === 0 ? resolve() : reject(new Error(`Worker launcher exited ${code ?? "without a status"}.`)));
+      child.once("exit", (code) =>
+        code === 0
+          ? resolve()
+          : reject(
+              new Error(
+                `Worker launcher exited ${code ?? "without a status"}.`,
+              ),
+            ),
+      );
     });
     return;
   }
-  const workerEntry = fileURLToPath(new URL("./worker-main.js", import.meta.url));
+  const workerEntry = fileURLToPath(
+    new URL("./worker-main.js", import.meta.url),
+  );
   const child = fork(workerEntry, [configPath], {
     detached: true,
     stdio: "ignore",
@@ -58,7 +71,12 @@ async function waitForSocket(path: string): Promise<void> {
   while (Date.now() < deadline) {
     try {
       const status = await lstat(path);
-      if (status.isSocket() && !status.isSymbolicLink() && status.uid === process.getuid?.()) return;
+      if (
+        status.isSocket() &&
+        !status.isSymbolicLink() &&
+        status.uid === process.getuid?.()
+      )
+        return;
     } catch {}
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
@@ -82,14 +100,24 @@ export class TerminalProxy {
   #outputBytes = 0;
   #outputTimer: NodeJS.Immediate | undefined;
 
-  private constructor(browser: WebSocket, protocol2: boolean, onFinished: () => void) {
+  private constructor(
+    browser: WebSocket,
+    protocol2: boolean,
+    onFinished: () => void,
+  ) {
     this.#browser = browser;
     this.#protocol2 = protocol2;
     this.#onFinished = onFinished;
-    browser.on("message", (data, binary) => this.#onBrowserMessage(data, binary));
+    browser.on("message", (data, binary) =>
+      this.#onBrowserMessage(data, binary),
+    );
     browser.once("close", (code) => {
       const worker = this.#worker;
-      if (!this.#gatewayClosing && code !== 1012 && worker?.readyState === WebSocket.OPEN) {
+      if (
+        !this.#gatewayClosing &&
+        code !== 1012 &&
+        worker?.readyState === WebSocket.OPEN
+      ) {
         worker.send(JSON.stringify({ type: "worker-terminate" }));
       }
       worker?.close(this.#gatewayClosing ? 1001 : 1000);
@@ -106,7 +134,8 @@ export class TerminalProxy {
     size: TerminalSize,
     onFinished: () => void,
   ): Promise<TerminalProxy> {
-    const protocol2 = parameters.get("protocol") === String(SESSION_PROTOCOL_VERSION);
+    const protocol2 =
+      parameters.get("protocol") === String(SESSION_PROTOCOL_VERSION);
     const proxy = new TerminalProxy(browser, protocol2, onFinished);
     let sessionId = parameters.get("sessionId");
     let capability = parameters.get("sessionCapability");
@@ -122,7 +151,11 @@ export class TerminalProxy {
 
     let socketPath: string;
     if (sessionId === null && capability === null) {
-      const created = await createSessionWorkerConfig(runtimeDirectory, launch, size);
+      const created = await createSessionWorkerConfig(
+        runtimeDirectory,
+        launch,
+        size,
+      );
       sessionId = created.config.sessionId;
       capability = created.config.capability;
       socketPath = created.config.socketPath;
@@ -136,8 +169,10 @@ export class TerminalProxy {
       }
     } else {
       if (
-        sessionId === null || !SESSION_ID_PATTERN.test(sessionId) ||
-        capability === null || !SESSION_CAPABILITY_PATTERN.test(capability)
+        sessionId === null ||
+        !SESSION_ID_PATTERN.test(sessionId) ||
+        capability === null ||
+        !SESSION_CAPABILITY_PATTERN.test(capability)
       ) {
         throw new Error("Session resume credentials are invalid.");
       }
@@ -194,16 +229,21 @@ export class TerminalProxy {
     });
     worker.on("message", (data, binary) => this.#onWorkerMessage(data, binary));
     worker.once("unexpected-response", () => {
-      if (this.#browser.readyState === WebSocket.OPEN) this.#browser.close(1008, "session resume rejected");
+      if (this.#browser.readyState === WebSocket.OPEN)
+        this.#browser.close(1008, "session resume rejected");
       this.#finish();
     });
     worker.once("error", () => {
-      if (this.#browser.readyState === WebSocket.OPEN) this.#browser.close(1011, "session worker unavailable");
+      if (this.#browser.readyState === WebSocket.OPEN)
+        this.#browser.close(1011, "session worker unavailable");
     });
     worker.once("close", (code) => {
       this.#flushWorkerOutput();
       if (this.#browser.readyState === WebSocket.OPEN) {
-        this.#browser.close(code === 1000 ? 1000 : 1011, code === 1000 ? "terminal ended" : "session worker disconnected");
+        this.#browser.close(
+          code === 1000 ? 1000 : 1011,
+          code === 1000 ? "terminal ended" : "session worker disconnected",
+        );
       }
       this.#finish();
     });
@@ -212,6 +252,7 @@ export class TerminalProxy {
   #onBrowserMessage(data: RawData, binary: boolean): void {
     if (this.#finished) return;
     const bytes = toBuffer(data);
+    if (!binary && this.#acknowledgeHeartbeat(bytes)) return;
     if (this.#worker?.readyState === WebSocket.OPEN) {
       this.#sendBrowserMessageToWorker(bytes, binary);
       return;
@@ -224,6 +265,30 @@ export class TerminalProxy {
     this.#pendingBytes += bytes.byteLength;
   }
 
+  #acknowledgeHeartbeat(data: Buffer): boolean {
+    try {
+      const control = JSON.parse(data.toString()) as {
+        type?: unknown;
+        nonce?: unknown;
+      };
+      if (
+        control.type !== "heartbeat" ||
+        !Number.isSafeInteger(control.nonce) ||
+        (control.nonce as number) < 0
+      ) {
+        return false;
+      }
+      if (this.#browser.readyState === WebSocket.OPEN) {
+        this.#browser.send(
+          JSON.stringify({ type: "heartbeat-ack", nonce: control.nonce }),
+        );
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   #sendBrowserMessageToWorker(data: Buffer, binary: boolean): void {
     if (!this.#worker || this.#worker.readyState !== WebSocket.OPEN) return;
     if (binary && !this.#protocol2) {
@@ -233,10 +298,21 @@ export class TerminalProxy {
     }
     if (!binary && !this.#protocol2) {
       try {
-        const control = JSON.parse(data.toString()) as { type?: string; bytes?: number };
-        if (control.type === "output-ack" && typeof control.bytes === "number") {
+        const control = JSON.parse(data.toString()) as {
+          type?: string;
+          bytes?: number;
+        };
+        if (
+          control.type === "output-ack" &&
+          typeof control.bytes === "number"
+        ) {
           this.#legacyOutputSequence += control.bytes;
-          this.#worker.send(JSON.stringify({ ...control, sequence: this.#legacyOutputSequence }));
+          this.#worker.send(
+            JSON.stringify({
+              ...control,
+              sequence: this.#legacyOutputSequence,
+            }),
+          );
           return;
         }
       } catch {}
@@ -256,7 +332,8 @@ export class TerminalProxy {
       if (
         this.#outputStart !== undefined &&
         (decoded.sequence !== this.#outputStart + this.#outputBytes ||
-          this.#outputBytes + decoded.payload.byteLength > MAX_COALESCED_OUTPUT_BYTES)
+          this.#outputBytes + decoded.payload.byteLength >
+            MAX_COALESCED_OUTPUT_BYTES)
       ) {
         this.#flushWorkerOutput();
       }
@@ -295,9 +372,10 @@ export class TerminalProxy {
     this.#outputTimer = undefined;
     const start = this.#outputStart;
     if (start === undefined || this.#outputBytes === 0) return;
-    const payload = this.#outputChunks.length === 1
-      ? this.#outputChunks[0]!
-      : Buffer.concat(this.#outputChunks, this.#outputBytes);
+    const payload =
+      this.#outputChunks.length === 1
+        ? this.#outputChunks[0]!
+        : Buffer.concat(this.#outputChunks, this.#outputBytes);
     this.#outputStart = undefined;
     this.#outputChunks = [];
     this.#outputBytes = 0;
