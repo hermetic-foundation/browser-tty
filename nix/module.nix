@@ -74,7 +74,7 @@ in
         ExecStart = "${cfg.package}/bin/browser-tty-supervisor";
         ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
         WorkingDirectory = cfg.workingDirectory;
-        Restart = "on-failure";
+        Restart = "always";
         RestartSec = "1s";
         UMask = "0077";
       };

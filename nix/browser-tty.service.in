@@ -12,7 +12,7 @@ Environment=BROWSER_TTY_IPC_DIR=%t/browser-tty-ipc
 Environment=BROWSER_TTY_GATEWAY_COMMAND=@browser_tty@/bin/browser-tty
 ExecStart=@browser_tty@/bin/browser-tty-supervisor
 ExecReload=@kill@ -HUP $MAINPID
-Restart=on-failure
+Restart=always
 RestartSec=1s
 
 [Install]

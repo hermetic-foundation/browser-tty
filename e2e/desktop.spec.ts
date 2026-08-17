@@ -28,6 +28,16 @@ function launcherInvocation(): { command: string; args: string[] } {
     : { command: process.execPath, args: ["dist/launcher/index.js"] };
 }
 
+function supervisorInvocation(): { command: string; args: string[] } {
+  const packaged = process.env.BROWSER_TTY_E2E_GATEWAY_COMMAND;
+  return packaged
+    ? { command: join(dirname(packaged), "browser-tty-supervisor"), args: [] }
+    : {
+        command: process.execPath,
+        args: ["dist/launcher/gateway-supervisor.js"],
+      };
+}
+
 async function waitForEndpoint(path: string): Promise<Endpoint> {
   const deadline = Date.now() + 10_000;
   while (Date.now() < deadline) {
@@ -40,13 +50,34 @@ async function waitForEndpoint(path: string): Promise<Endpoint> {
   throw new Error("Timed out waiting for dynamic endpoint discovery");
 }
 
+async function waitForReplacementEndpoint(
+  path: string,
+  previousPid: number,
+): Promise<Endpoint> {
+  const deadline = Date.now() + 10_000;
+  while (Date.now() < deadline) {
+    try {
+      const endpoint = JSON.parse(await readFile(path, "utf8")) as Endpoint;
+      if (endpoint.pid !== previousPid) return endpoint;
+    } catch {}
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(
+    "Timed out waiting for the supervisor to replace the gateway",
+  );
+}
+
 async function stop(child: ChildProcess): Promise<void> {
   if (child.exitCode !== null) return;
   child.kill("SIGTERM");
   await new Promise<void>((resolve) => child.once("exit", () => resolve()));
 }
 
-function websocketStatus(url: string, origin: string, token: string): Promise<number> {
+function websocketStatus(
+  url: string,
+  origin: string,
+  token: string,
+): Promise<number> {
   const encoded = Buffer.from(token, "utf8").toString("base64url");
   return new Promise((resolve, reject) => {
     const socket = new WebSocket(
@@ -63,6 +94,40 @@ function websocketStatus(url: string, origin: string, token: string): Promise<nu
       resolve(response.statusCode ?? 0);
     });
     socket.once("error", reject);
+  });
+}
+
+function heartbeatRoundTrip(
+  url: string,
+  origin: string,
+  token: string,
+): Promise<void> {
+  const encoded = Buffer.from(token, "utf8").toString("base64url");
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(
+      url,
+      ["browser-tty", `browser-tty.auth.${encoded}`],
+      { origin },
+    );
+    const deadline = setTimeout(
+      () => reject(new Error("Gateway heartbeat acknowledgement timed out")),
+      5_000,
+    );
+    socket.once("error", reject);
+    socket.once("open", () => {
+      socket.send(JSON.stringify({ type: "heartbeat", nonce: 7 }));
+    });
+    socket.on("message", (data, binary) => {
+      if (binary) return;
+      const control = JSON.parse(data.toString()) as {
+        type?: string;
+        nonce?: number;
+      };
+      if (control.type !== "heartbeat-ack" || control.nonce !== 7) return;
+      clearTimeout(deadline);
+      socket.close(1000);
+      resolve();
+    });
   });
 }
 
@@ -147,7 +212,9 @@ test("desktop flow discovers, authenticates, launches, and uses an ephemeral ser
     const response = await page.goto(launchedUrl);
     expect(response?.ok()).toBe(true);
     expect(response?.headers()["cache-control"]).toBe("no-store");
-    await expect(page.getByTestId("connection-status")).toContainText(/connected/i);
+    await expect(page.getByTestId("connection-status")).toContainText(
+      /connected/i,
+    );
     const input = page.getByTestId("terminal-input");
     await input.focus();
     await page.keyboard.type("echo DESKTOP_E2E_OK");
@@ -159,4 +226,103 @@ test("desktop flow discovers, authenticates, launches, and uses an ephemeral ser
   }
 
   await expect(stat(endpointPath)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+test("supervisor preserves the endpoint and PTY after an unexpected gateway exit", async ({
+  page,
+}) => {
+  const root = await mkdtemp(join(tmpdir(), "browser-tty-supervisor-e2e-"));
+  const runtimeDirectory = join(root, "runtime", "browser-tty");
+  const endpointPath = join(runtimeDirectory, "endpoint.json");
+  let gatewayCommand = process.env.BROWSER_TTY_E2E_GATEWAY_COMMAND;
+  if (gatewayCommand === undefined) {
+    gatewayCommand = join(root, "gateway-command");
+    await writeFile(
+      gatewayCommand,
+      `#!${process.execPath}\nawait import(${JSON.stringify(new URL("../dist/server/index.js", import.meta.url).href)});\n`,
+    );
+    await chmod(gatewayCommand, 0o700);
+  }
+  const supervisor = supervisorInvocation();
+  const supervisorEnvironment = {
+      ...process.env,
+      HOST: "127.0.0.1",
+      PORT: "0",
+      BROWSER_TTY_RUNTIME_DIR: runtimeDirectory,
+      BROWSER_TTY_GATEWAY_COMMAND: gatewayCommand,
+      BROWSER_TTY_COMMAND: process.execPath,
+      BROWSER_TTY_ARGS: JSON.stringify([
+        new URL("./fixtures/terminal-fixture.mjs", import.meta.url).pathname,
+      ]),
+      BROWSER_TTY_WORKER_LAUNCHER: "",
+      E2E_WORKER_IDENTITY: "supervisor-recovery-environment",
+  };
+  const spawnSupervisor = () => spawn(supervisor.command, supervisor.args, {
+    cwd: process.cwd(),
+    env: supervisorEnvironment,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let child = spawnSupervisor();
+
+  try {
+    const initial = await waitForEndpoint(endpointPath);
+    const origin = `http://${initial.host}:${initial.port}`;
+    await heartbeatRoundTrip(
+      `ws://${initial.host}:${initial.port}/terminal?cols=80&rows=24`,
+      origin,
+      initial.token,
+    );
+    await page.goto(`${origin}/#token=${initial.token}`);
+    await expect(page.getByTestId("connection-status")).toContainText(
+      /connected/i,
+    );
+    const input = page.getByTestId("terminal-input");
+    const terminal = page.getByTestId("terminal");
+    await input.focus();
+    await page.keyboard.type("identity");
+    await page.keyboard.press("Enter");
+    await expect(terminal).toContainText(
+      "PTY_ENV:supervisor-recovery-environment",
+    );
+    const ptyPid = /PTY_PID:\d+/.exec(await terminal.innerText())?.[0];
+    expect(ptyPid).toBeTruthy();
+
+    process.kill(initial.pid, "SIGKILL");
+    const replacement = await waitForReplacementEndpoint(
+      endpointPath,
+      initial.pid,
+    );
+    expect(replacement.port).toBe(initial.port);
+    expect(replacement.token).toBe(initial.token);
+    expect(replacement.nonce).toBe(initial.nonce);
+    await expect(page.getByTestId("connection-status")).toContainText(
+      /connected/i,
+      {
+        timeout: 15_000,
+      },
+    );
+    await page.keyboard.type("identity");
+    await page.keyboard.press("Enter");
+    await expect(terminal).toContainText(ptyPid!);
+
+    child.kill("SIGKILL");
+    await new Promise<void>((resolve) => child.once("exit", () => resolve()));
+    process.kill(replacement.pid, "SIGKILL");
+    child = spawnSupervisor();
+    const restarted = await waitForReplacementEndpoint(
+      endpointPath,
+      replacement.pid,
+    );
+    expect(restarted.port).toBe(initial.port);
+    expect(restarted.token).toBe(initial.token);
+    expect(restarted.nonce).toBe(initial.nonce);
+    await expect(page.getByTestId("connection-status")).toContainText(/connected/i, {
+      timeout: 15_000,
+    });
+    await page.keyboard.type("identity");
+    await page.keyboard.press("Enter");
+    await expect(terminal).toContainText(ptyPid!);
+  } finally {
+    await stop(child);
+  }
 });
