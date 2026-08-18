@@ -41,6 +41,28 @@
             runHook postInstall
           '';
         };
+      mkTerminalFonts = pkgs:
+        pkgs.stdenvNoCC.mkDerivation {
+          pname = "browser-tty-terminal-fonts";
+          version = "3.5.0";
+          dontUnpack = true;
+          nativeBuildInputs = [ pkgs.woff2 ];
+          buildPhase = ''
+            runHook preBuild
+            for style in Regular Bold Italic BoldItalic; do
+              cp ${pkgs.nerd-fonts.jetbrains-mono}/share/fonts/truetype/NerdFonts/JetBrainsMono/JetBrainsMonoNerdFontMono-$style.ttf \
+                JetBrainsMonoNerdFontMono-$style.ttf
+              woff2_compress JetBrainsMonoNerdFontMono-$style.ttf
+            done
+            runHook postBuild
+          '';
+          installPhase = ''
+            runHook preInstall
+            mkdir -p $out
+            install -m444 JetBrainsMonoNerdFontMono-*.woff2 $out/
+            runHook postInstall
+          '';
+        };
     in {
       nixosModules.default = { lib, pkgs, ... }: {
         imports = [ ./nix/module.nix ];
@@ -54,6 +76,7 @@
           nodejs = pkgs.nodejs_24;
           runtimeNodejs = pkgs.nodejs-slim_24;
           wtermWasm = mkWtermWasm pkgs;
+          terminalFonts = mkTerminalFonts pkgs;
           nodeModules = pkgs.importNpmLock.buildNodeModules {
             npmRoot = ./.;
             inherit nodejs;
@@ -79,6 +102,10 @@
             src = ./.;
             nativeBuildInputs = [ nodejs pkgs.makeWrapper pkgs.desktop-file-utils ];
             BROWSER_TTY_WTERM_WASM = "${wtermWasm}/wterm.wasm";
+            BROWSER_TTY_FONT_REGULAR = "${terminalFonts}/JetBrainsMonoNerdFontMono-Regular.woff2";
+            BROWSER_TTY_FONT_BOLD = "${terminalFonts}/JetBrainsMonoNerdFontMono-Bold.woff2";
+            BROWSER_TTY_FONT_ITALIC = "${terminalFonts}/JetBrainsMonoNerdFontMono-Italic.woff2";
+            BROWSER_TTY_FONT_BOLD_ITALIC = "${terminalFonts}/JetBrainsMonoNerdFontMono-BoldItalic.woff2";
             configurePhase = ''
               runHook preConfigure
               ln -s ${nodeModules}/node_modules node_modules
@@ -88,6 +115,10 @@
               runHook preBuild
               npm run build
               cmp "$BROWSER_TTY_WTERM_WASM" dist/client/wterm.wasm
+              cmp "$BROWSER_TTY_FONT_REGULAR" dist/client/JetBrainsMonoNerdFontMono-Regular.woff2
+              cmp "$BROWSER_TTY_FONT_BOLD" dist/client/JetBrainsMonoNerdFontMono-Bold.woff2
+              cmp "$BROWSER_TTY_FONT_ITALIC" dist/client/JetBrainsMonoNerdFontMono-Italic.woff2
+              cmp "$BROWSER_TTY_FONT_BOLD_ITALIC" dist/client/JetBrainsMonoNerdFontMono-BoldItalic.woff2
               runHook postBuild
             '';
             installPhase = ''
@@ -142,6 +173,7 @@
           pkgs = import nixpkgs { inherit system; };
           nodejs = pkgs.nodejs_24;
           wtermWasm = mkWtermWasm pkgs;
+          terminalFonts = mkTerminalFonts pkgs;
           playwrightBrowsers = pkgs.playwright-driver.selectBrowsers {
             withChromium = true;
             withChromiumHeadlessShell = false;
@@ -163,6 +195,10 @@
               src = ./.;
               nativeBuildInputs = [ nodejs ] ++ extraInputs;
               BROWSER_TTY_WTERM_WASM = "${wtermWasm}/wterm.wasm";
+              BROWSER_TTY_FONT_REGULAR = "${terminalFonts}/JetBrainsMonoNerdFontMono-Regular.woff2";
+              BROWSER_TTY_FONT_BOLD = "${terminalFonts}/JetBrainsMonoNerdFontMono-Bold.woff2";
+              BROWSER_TTY_FONT_ITALIC = "${terminalFonts}/JetBrainsMonoNerdFontMono-Italic.woff2";
+              BROWSER_TTY_FONT_BOLD_ITALIC = "${terminalFonts}/JetBrainsMonoNerdFontMono-BoldItalic.woff2";
               configurePhase = ''
                 runHook preConfigure
                 ln -s ${nodeModules}/node_modules node_modules
@@ -373,6 +409,7 @@
         let
           pkgs = import nixpkgs { inherit system; };
           wtermWasm = mkWtermWasm pkgs;
+          terminalFonts = mkTerminalFonts pkgs;
           playwrightBrowsers = pkgs.playwright-driver.selectBrowsers {
             withChromium = true;
             withChromiumHeadlessShell = false;
@@ -394,6 +431,10 @@
             PLAYWRIGHT_BROWSERS_PATH = "${playwrightBrowsers}";
             PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = "1";
             BROWSER_TTY_WTERM_WASM = "${wtermWasm}/wterm.wasm";
+            BROWSER_TTY_FONT_REGULAR = "${terminalFonts}/JetBrainsMonoNerdFontMono-Regular.woff2";
+            BROWSER_TTY_FONT_BOLD = "${terminalFonts}/JetBrainsMonoNerdFontMono-Bold.woff2";
+            BROWSER_TTY_FONT_ITALIC = "${terminalFonts}/JetBrainsMonoNerdFontMono-Italic.woff2";
+            BROWSER_TTY_FONT_BOLD_ITALIC = "${terminalFonts}/JetBrainsMonoNerdFontMono-BoldItalic.woff2";
           };
         });
     };
