@@ -11,6 +11,12 @@ scroll regions are clipped to their terminal margins. Manual wheel scrollback
 uses the same animation. When `prefers-reduced-motion: reduce` is active, rows
 snap directly to their targets instead.
 
+The production client bundles the monospace JetBrains Mono Nerd Font in
+regular, bold, italic, and bold-italic faces. Common and contextual programming
+ligatures are shaped inside compatible terminal style runs while their total
+advance remains fixed to the terminal cell grid. No host font installation is
+required.
+
 ## Run
 
 The flake supports `x86_64-linux` and `aarch64-linux`.

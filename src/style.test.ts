@@ -6,6 +6,14 @@ import { describe, expect, it } from "vitest";
 const stylesheet = readFileSync(new URL("./style.css", import.meta.url), "utf8");
 
 describe("terminal cell and cursor styling", () => {
+  it("bundles JetBrains Mono Nerd Font and enables its terminal ligatures", () => {
+    expect(stylesheet.match(/@font-face\s*\{/g)).toHaveLength(4);
+    expect(stylesheet).toMatch(
+      /\.terminal-screen\s*\{[^}]*font-family:\s*"Browser TTY JetBrainsMono Nerd Font", monospace;[^}]*font-variant-ligatures:\s*contextual common-ligatures;[^}]*font-feature-settings:\s*"liga" 1, "calt" 1;/s,
+    );
+    expect(stylesheet).not.toMatch(/font-feature-settings:\s*"liga" 0/);
+  });
+
   it("paints each run through the full row height", () => {
     expect(stylesheet).toMatch(
       /\.terminal-cell-run\s*\{[^}]*display:\s*inline-block;[^}]*height:\s*100%;[^}]*vertical-align:\s*top;/s,

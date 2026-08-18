@@ -485,6 +485,56 @@ test("connects to the real PTY and renders ANSI styled output", async ({
   expect(color).toBe(READY_RGB);
 });
 
+test("loads the bundled Nerd Font and shapes terminal ligatures", async ({
+  page,
+}) => {
+  const { input, terminal } = await openTerminal(page);
+  await sendCommand(page, input, "echo => -> != === <= >= <=>");
+  const row = terminal.locator(".terminal-row", {
+    hasText: "PTY_ECHO:=> -> != === <= >= <=>",
+  });
+  await expect(row).toHaveCount(1);
+
+  const fontState = await row.evaluate(async (element) => {
+    await document.fonts.ready;
+    const boldItalic = await document.fonts.load(
+      'italic 700 16px "Browser TTY JetBrainsMono Nerd Font"',
+    );
+    const screen = element.closest<HTMLElement>(".terminal-screen");
+    if (screen === null) throw new Error("Terminal screen is missing");
+    const style = getComputedStyle(screen);
+    return {
+      boldItalicLoaded: boldItalic.length > 0,
+      family: style.fontFamily,
+      features: style.fontFeatureSettings,
+      ligatures: style.fontVariantLigatures,
+    };
+  });
+  expect(fontState.family).toContain("Browser TTY JetBrainsMono Nerd Font");
+  expect(fontState.features).toContain('"liga"');
+  expect(fontState.features).toContain('"calt"');
+  expect(fontState.ligatures).toContain("common-ligatures");
+  expect(fontState.boldItalicLoaded).toBe(true);
+
+  const shaped = await row.screenshot();
+  const shapedWidth = await row.evaluate((element) =>
+    element.getBoundingClientRect().width,
+  );
+  await row.evaluate((element) => {
+    const screen = element.closest<HTMLElement>(".terminal-screen");
+    if (screen === null) throw new Error("Terminal screen is missing");
+    screen.style.fontVariantLigatures = "none";
+    screen.style.fontFeatureSettings = '"liga" 0, "calt" 0';
+  });
+  const unshaped = await row.screenshot();
+  const unshapedWidth = await row.evaluate((element) =>
+    element.getBoundingClientRect().width,
+  );
+
+  expect(shaped.equals(unshaped)).toBe(false);
+  expect(unshapedWidth).toBeCloseTo(shapedWidth, 3);
+});
+
 test("retains one PTY across repeated gateway process replacements", async ({
   page,
 }) => {

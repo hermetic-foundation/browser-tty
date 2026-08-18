@@ -1,3 +1,35 @@
+@font-face {
+  font-family: "Browser TTY JetBrainsMono Nerd Font";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("/JetBrainsMonoNerdFontMono-Regular.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Browser TTY JetBrainsMono Nerd Font";
+  font-style: normal;
+  font-weight: 700;
+  font-display: block;
+  src: url("/JetBrainsMonoNerdFontMono-Bold.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Browser TTY JetBrainsMono Nerd Font";
+  font-style: italic;
+  font-weight: 400;
+  font-display: block;
+  src: url("/JetBrainsMonoNerdFontMono-Italic.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Browser TTY JetBrainsMono Nerd Font";
+  font-style: italic;
+  font-weight: 700;
+  font-display: block;
+  src: url("/JetBrainsMonoNerdFontMono-BoldItalic.woff2") format("woff2");
+}
+
 :root {
   color: #d8dee9;
   background: #090b0f;
@@ -79,8 +111,9 @@ textarea {
   padding: clamp(12px, 2vw, 28px);
   font-size: var(--terminal-font-size);
   line-height: var(--terminal-row-height);
-  font-variant-ligatures: none;
-  font-feature-settings: "liga" 0, "calt" 0;
+  font-family: "Browser TTY JetBrainsMono Nerd Font", monospace;
+  font-variant-ligatures: contextual common-ligatures;
+  font-feature-settings: "liga" 1, "calt" 1;
   tab-size: 8;
 }
 
