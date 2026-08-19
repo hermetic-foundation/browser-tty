@@ -43,6 +43,7 @@
   --terminal-cursor: #e6edf3;
   --terminal-muted: #738091;
   --terminal-border: #1d2430;
+  --terminal-font-family: "Browser TTY JetBrainsMono Nerd Font", monospace;
   --terminal-font-size: clamp(12px, 0.45vw + 10px, 15px);
   --terminal-row-height: 1.4em;
   --terminal-color-0: #1b1d23;
@@ -111,7 +112,7 @@ textarea {
   padding: clamp(12px, 2vw, 28px);
   font-size: var(--terminal-font-size);
   line-height: var(--terminal-row-height);
-  font-family: "Browser TTY JetBrainsMono Nerd Font", monospace;
+  font-family: var(--terminal-font-family);
   font-variant-ligatures: contextual common-ligatures;
   font-feature-settings: "liga" 1, "calt" 1;
   tab-size: 8;

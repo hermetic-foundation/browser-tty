@@ -9,7 +9,10 @@ describe("terminal cell and cursor styling", () => {
   it("bundles JetBrains Mono Nerd Font and enables its terminal ligatures", () => {
     expect(stylesheet.match(/@font-face\s*\{/g)).toHaveLength(4);
     expect(stylesheet).toMatch(
-      /\.terminal-screen\s*\{[^}]*font-family:\s*"Browser TTY JetBrainsMono Nerd Font", monospace;[^}]*font-variant-ligatures:\s*contextual common-ligatures;[^}]*font-feature-settings:\s*"liga" 1, "calt" 1;/s,
+      /:root\s*\{[^}]*--terminal-font-family:\s*"Browser TTY JetBrainsMono Nerd Font", monospace;/s,
+    );
+    expect(stylesheet).toMatch(
+      /\.terminal-screen\s*\{[^}]*font-family:\s*var\(--terminal-font-family\);[^}]*font-variant-ligatures:\s*contextual common-ligatures;[^}]*font-feature-settings:\s*"liga" 1, "calt" 1;/s,
     );
     expect(stylesheet).not.toMatch(/font-feature-settings:\s*"liga" 0/);
   });

@@ -15,7 +15,8 @@ The production client bundles the monospace JetBrains Mono Nerd Font in
 regular, bold, italic, and bold-italic faces. Common and contextual programming
 ligatures are shaped inside compatible terminal style runs while their total
 advance remains fixed to the terminal cell grid. No host font installation is
-required.
+required. It is the default, not a renderer requirement: custom styles can set
+`--terminal-font-family` to another monospace family.
 
 ## Run
 
