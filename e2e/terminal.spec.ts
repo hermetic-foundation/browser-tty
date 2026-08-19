@@ -533,6 +533,14 @@ test("loads the bundled Nerd Font and shapes terminal ligatures", async ({
 
   expect(shaped.equals(unshaped)).toBe(false);
   expect(unshapedWidth).toBeCloseTo(shapedWidth, 3);
+
+  const overriddenFamily = await row.evaluate((element) => {
+    const screen = element.closest<HTMLElement>(".terminal-screen");
+    if (screen === null) throw new Error("Terminal screen is missing");
+    screen.style.setProperty("--terminal-font-family", "monospace");
+    return getComputedStyle(screen).fontFamily;
+  });
+  expect(overriddenFamily).toBe("monospace");
 });
 
 test("opens rendered HTTP links safely in a new browser page", async ({
