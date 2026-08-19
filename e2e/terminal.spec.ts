@@ -535,6 +535,28 @@ test("loads the bundled Nerd Font and shapes terminal ligatures", async ({
   expect(unshapedWidth).toBeCloseTo(shapedWidth, 3);
 });
 
+test("opens rendered HTTP links safely in a new browser page", async ({
+  context,
+  page,
+}) => {
+  const { input, terminal } = await openTerminal(page);
+  const destination = `${TERMINAL_ORIGIN}/link-target?from=terminal`;
+  await sendCommand(page, input, `echo ${destination}.`);
+
+  const link = terminal.locator(`a[href="${destination}"]`);
+  await expect(link).toHaveText(destination);
+  await expect(link).toHaveAttribute("target", "_blank");
+  await expect(link).toHaveAttribute("rel", "noopener noreferrer");
+
+  const openedPromise = context.waitForEvent("page");
+  await link.click();
+  const opened = await openedPromise;
+  await opened.waitForLoadState("domcontentloaded");
+  expect(opened.url()).toBe(destination);
+  await opened.close();
+  await expect(terminal).toContainText("PTY_READY");
+});
+
 test("retains one PTY across repeated gateway process replacements", async ({
   page,
 }) => {

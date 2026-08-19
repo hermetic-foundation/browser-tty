@@ -23,10 +23,20 @@ import {
   type VisualRowsState,
 } from "./visual-rows.js";
 
-interface CellRun {
+export interface CellRun {
   text: string;
   appearance: CellAppearance;
   cursor: boolean;
+}
+
+export interface LinkedCellRun extends CellRun {
+  href?: string;
+}
+
+interface LinkRange {
+  readonly end: number;
+  readonly href: string;
+  readonly start: number;
 }
 
 export interface TerminalFrameRowSample {
@@ -77,6 +87,90 @@ declare global {
 
 const DEBUG_FRAME_LIMIT = 360;
 const DEBUG_ROW_SAMPLE_LIMIT = 4_096;
+const HTTP_URL_PATTERN = /https?:\/\/[^\s<>"'\u0000-\u001f\u007f]+/giu;
+const TRAILING_URL_PUNCTUATION = /[.,;:!?]/u;
+
+function trimUrlEnd(candidate: string): number {
+  let end = candidate.length;
+  while (end > 0) {
+    const trailing = candidate[end - 1];
+    if (trailing === undefined) break;
+    if (TRAILING_URL_PUNCTUATION.test(trailing)) {
+      end -= 1;
+      continue;
+    }
+    const opening =
+      trailing === ")"
+        ? "("
+        : trailing === "]"
+          ? "["
+          : trailing === "}"
+            ? "{"
+            : undefined;
+    if (opening === undefined) break;
+    const value = candidate.slice(0, end);
+    const openings = value.split(opening).length - 1;
+    const closings = value.split(trailing).length - 1;
+    if (closings <= openings) break;
+    end -= 1;
+  }
+  return end;
+}
+
+function terminalLinkRanges(text: string): LinkRange[] {
+  const ranges: LinkRange[] = [];
+  for (const match of text.matchAll(HTTP_URL_PATTERN)) {
+    if (match.index === undefined) continue;
+    const endOffset = trimUrlEnd(match[0]);
+    if (endOffset === 0) continue;
+    const href = match[0].slice(0, endOffset);
+    try {
+      const parsed = new URL(href);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") continue;
+    } catch {
+      continue;
+    }
+    ranges.push({ start: match.index, end: match.index + endOffset, href });
+  }
+  return ranges;
+}
+
+/** Split appearance runs at URL boundaries without losing terminal styling. */
+export function linkifyRuns(runs: readonly CellRun[]): LinkedCellRun[] {
+  const ranges = terminalLinkRanges(runs.map((run) => run.text).join(""));
+  if (ranges.length === 0) return [...runs];
+
+  const linked: LinkedCellRun[] = [];
+  let absoluteStart = 0;
+  for (const run of runs) {
+    const absoluteEnd = absoluteStart + run.text.length;
+    const boundaries = new Set([absoluteStart, absoluteEnd]);
+    for (const range of ranges) {
+      if (range.start > absoluteStart && range.start < absoluteEnd) {
+        boundaries.add(range.start);
+      }
+      if (range.end > absoluteStart && range.end < absoluteEnd) {
+        boundaries.add(range.end);
+      }
+    }
+    const ordered = [...boundaries].sort((left, right) => left - right);
+    for (let index = 0; index < ordered.length - 1; index += 1) {
+      const start = ordered[index];
+      const end = ordered[index + 1];
+      if (start === undefined || end === undefined || start === end) continue;
+      const href = ranges.find(
+        (range) => start >= range.start && start < range.end,
+      )?.href;
+      linked.push({
+        ...run,
+        text: run.text.slice(start - absoluteStart, end - absoluteStart),
+        ...(href === undefined ? {} : { href }),
+      });
+    }
+    absoluteStart = absoluteEnd;
+  }
+  return linked;
+}
 
 function styleRun(
   element: HTMLElement,
@@ -517,7 +611,9 @@ export class TerminalRenderer {
 
     if (this.renderKeys.get(row.id) !== renderKey) {
       const content = document.createDocumentFragment();
-      for (const run of makeRuns(row.row.cells, cursorColumn)) {
+      let activeLink: HTMLAnchorElement | undefined;
+      let activeHref: string | undefined;
+      for (const run of linkifyRuns(makeRuns(row.row.cells, cursorColumn))) {
         const span = document.createElement("span");
         span.classList.add("terminal-cell-run");
         if (run.cursor) span.classList.add("terminal-cursor");
@@ -526,7 +622,22 @@ export class TerminalRenderer {
         styleRun(span, glyph, run.appearance);
         glyph.textContent = run.text;
         span.append(glyph);
-        content.append(span);
+        if (run.href === undefined) {
+          activeLink = undefined;
+          activeHref = undefined;
+          content.append(span);
+          continue;
+        }
+        if (activeLink === undefined || activeHref !== run.href) {
+          activeLink = document.createElement("a");
+          activeHref = run.href;
+          activeLink.className = "terminal-link";
+          activeLink.href = run.href;
+          activeLink.target = "_blank";
+          activeLink.rel = "noopener noreferrer";
+          content.append(activeLink);
+        }
+        activeLink.append(span);
       }
       element.replaceChildren(content);
       this.renderKeys.set(row.id, renderKey);

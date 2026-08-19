@@ -18,6 +18,10 @@ advance remains fixed to the terminal cell grid. No host font installation is
 required. It is the default, not a renderer requirement: custom styles can set
 `--terminal-font-family` to another monospace family.
 
+Rendered `http://` and `https://` addresses are native links and open in a new
+browser tab. Link detection spans terminal color and style changes, while
+sentence punctuation outside an address remains ordinary selectable text.
+
 ## Run
 
 The flake supports `x86_64-linux` and `aarch64-linux`.

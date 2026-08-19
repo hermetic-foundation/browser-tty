@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CELL_FLAGS } from "./colors.js";
-import { makeRuns } from "./renderer.js";
+import { linkifyRuns, makeRuns } from "./renderer.js";
 
 describe("terminal renderer runs", () => {
   it("isolates the cursor cell without discarding its underlying appearance", () => {
@@ -56,5 +56,26 @@ describe("terminal renderer runs", () => {
         foregroundOpacity: "0",
       },
     });
+  });
+
+  it("links HTTP URLs across styled runs and trims sentence punctuation", () => {
+    const text = "See https://example.com/a_(b). Not ftp://example.com.";
+    const cells = [...text].map((character, index) => ({
+      char: character.codePointAt(0) ?? 32,
+      fg: index < 19 ? 7 : 4,
+      bg: 0,
+      flags: 0,
+      width: 1,
+    }));
+
+    const linked = linkifyRuns(makeRuns(cells, undefined));
+    expect(
+      linked.map(({ text: value, href }) => ({ text: value, href })),
+    ).toEqual([
+      { text: "See ", href: undefined },
+      { text: "https://example", href: "https://example.com/a_(b)" },
+      { text: ".com/a_(b)", href: "https://example.com/a_(b)" },
+      { text: ". Not ftp://example.com.", href: undefined },
+    ]);
   });
 });

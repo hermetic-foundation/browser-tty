@@ -141,6 +141,19 @@ textarea {
   vertical-align: top;
 }
 
+.terminal-link {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentcolor 65%, transparent);
+  text-underline-offset: 0.12em;
+  cursor: pointer;
+}
+
+.terminal-link:hover,
+.terminal-link:focus-visible {
+  text-decoration-color: currentcolor;
+}
+
 .terminal-cell-run.terminal-cell-background {
   isolation: isolate;
 }
