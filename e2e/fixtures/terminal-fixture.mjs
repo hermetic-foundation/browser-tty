@@ -815,6 +815,12 @@ function respond(line) {
     return;
   }
 
+  if (command === "chdir-home") {
+    process.chdir(process.env.HOME);
+    writeLine(`PTY_CWD:${process.cwd()}`);
+    return;
+  }
+
   const changeDirectory = /^chdir (.+)$/.exec(command);
   if (changeDirectory !== null) {
     try {

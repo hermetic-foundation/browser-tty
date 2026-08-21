@@ -237,6 +237,9 @@ export class SessionWorker {
       type: "ready",
       pid: this.#pty.pid,
       shell: this.config.launch.command,
+      ...(this.config.launch.env.HOME === undefined
+        ? {}
+        : { home: this.config.launch.env.HOME }),
       cols: this.config.size.cols,
       rows: this.config.size.rows,
       protocol: SESSION_PROTOCOL_VERSION,

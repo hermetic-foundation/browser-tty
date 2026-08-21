@@ -25,12 +25,13 @@ async function availableLoopbackPort() {
 const root = await mkdtemp(join(tmpdir(), "browser-tty-e2e-"));
 const config = join(root, "config");
 const cache = join(root, "cache");
+const home = join(root, "home");
 const runtime = join(root, "runtime");
 const temporary = join(root, "tmp");
 const ipc = join("/tmp", `browser-tty-e2e-ipc-${process.pid}`);
 const serverRuntime = join(runtime, "test-server");
 await Promise.all(
-  [config, cache, runtime, temporary, ipc].map((path) =>
+  [config, cache, home, runtime, temporary, ipc].map((path) =>
     mkdir(path, { mode: 0o700 }),
   ),
 );
@@ -43,6 +44,7 @@ const environment = {
   BROWSER_TTY_E2E_PORT: String(port),
   BROWSER_TTY_SESSION_RUNTIME_DIR: serverRuntime,
   BROWSER_TTY_IPC_DIR: ipc,
+  HOME: home,
   TMPDIR: temporary,
   XDG_CACHE_HOME: cache,
   XDG_CONFIG_HOME: config,

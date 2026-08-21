@@ -506,6 +506,8 @@ test("tracks the PTY working directory in the page title", async ({ page }) => {
   await expect(page).toHaveTitle("tmp");
   await sendCommand(page, input, "chdir /");
   await expect(page).toHaveTitle("/");
+  await sendCommand(page, input, "chdir-home");
+  await expect(page).toHaveTitle("~");
 });
 
 test("loads the bundled Nerd Font and shapes terminal ligatures", async ({

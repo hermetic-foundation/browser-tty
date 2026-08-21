@@ -29,5 +29,10 @@ describe("terminal document title", () => {
     expect(terminalDocumentTitle("/home/user/project///")).toBe("project");
     expect(terminalDocumentTitle("/tmp/line\n\u202ename")).toBe("line��name");
     expect(terminalDocumentTitle("/")).toBe("/");
+    expect(terminalDocumentTitle("/home/user", "/home/user")).toBe("~");
+    expect(terminalDocumentTitle("/home/user", "/home/user/")).toBe("~");
+    expect(terminalDocumentTitle("/home/user/project", "/home/user")).toBe(
+      "project",
+    );
   });
 });

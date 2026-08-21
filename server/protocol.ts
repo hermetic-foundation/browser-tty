@@ -72,6 +72,7 @@ export type ServerControl =
       type: "ready";
       pid: number;
       shell: string;
+      home?: string;
       cols: number;
       rows: number;
       protocol?: number;
