@@ -229,16 +229,22 @@ export class BrowserTerminal {
           paste: (text, images) => this.pasteClipboard(text, images),
           onPasteError: (message) => this.showPasteStatus(message, true),
           copyNewSessionAddress: (clipboard) =>
-            copyNewSessionAddress(
-              window.location,
-              window.sessionStorage,
-              clipboard,
-            ).then(() => undefined),
+            this.newSessionSource().then((source) =>
+              copyNewSessionAddress(
+                window.location,
+                window.sessionStorage,
+                clipboard,
+                source,
+              ).then(() => undefined),
+            ),
           openNewSession: () =>
-            openNewSessionTab(
-              window.location,
-              window.sessionStorage,
-            ).then(() => undefined),
+            this.newSessionSource().then((source) =>
+              openNewSessionTab(
+                window.location,
+                window.sessionStorage,
+                source,
+              ).then(() => undefined),
+            ),
         },
       );
       this.input = input;
@@ -251,6 +257,17 @@ export class BrowserTerminal {
       this.finishInput();
       this.setConnectionState("error", message);
     }
+  }
+
+  private async newSessionSource(): Promise<{
+    readonly sessionId: string;
+    readonly sessionCapability: string;
+  }> {
+    const source = this.socket.sessionCredentials();
+    if (source === undefined) {
+      throw new Error("The current terminal session is not ready.");
+    }
+    return source;
   }
 
   public destroy(): void {

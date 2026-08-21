@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { spawn, type ChildProcess } from "node:child_process";
-import { chmod, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import WebSocket from "ws";
@@ -235,6 +235,10 @@ test("one-time actions open distinct terminal sessions", async ({
   const root = await mkdtemp(join(tmpdir(), "browser-tty-new-session-e2e-"));
   const runtimeDirectory = join(root, "runtime", "browser-tty");
   const endpointPath = join(runtimeDirectory, "endpoint.json");
+  const openedWorkingDirectory = join(root, "opened-working-directory");
+  const copiedWorkingDirectory = join(root, "copied-working-directory");
+  await mkdir(openedWorkingDirectory);
+  await mkdir(copiedWorkingDirectory);
   const invocation = serverInvocation();
   const child = spawn(invocation.command, invocation.args, {
     cwd: process.cwd(),
@@ -271,6 +275,9 @@ test("one-time actions open distinct terminal sessions", async ({
     await expect(sourceTerminal).toContainText("PTY_ENV:copied-new-session");
     const sourcePid = (await sourceTerminal.innerText()).match(/PTY_PID:(\d+)/)?.[1];
     expect(sourcePid).toBeDefined();
+    await page.keyboard.type(`chdir ${openedWorkingDirectory}`);
+    await page.keyboard.press("Enter");
+    await expect(sourceTerminal).toContainText(`PTY_CWD:${openedWorkingDirectory}`);
 
     await sourceTerminal.click({ button: "right" });
     const openedPagePromise = context.waitForEvent("page");
@@ -290,10 +297,16 @@ test("one-time actions open distinct terminal sessions", async ({
     await openedPage.keyboard.press("Enter");
     const openedTerminal = openedPage.getByTestId("terminal");
     await expect(openedTerminal).toContainText("PTY_ENV:copied-new-session");
+    await expect(openedTerminal).toContainText(`PTY_CWD:${openedWorkingDirectory}`);
     const openedPid = (await openedTerminal.innerText()).match(/PTY_PID:(\d+)/)?.[1];
     expect(openedPid).toBeDefined();
     expect(openedPid).not.toBe(sourcePid);
     await expect(sourceTerminal).toContainText("PTY_ENV:copied-new-session");
+
+    await sourceInput.focus();
+    await page.keyboard.type(`chdir ${copiedWorkingDirectory}`);
+    await page.keyboard.press("Enter");
+    await expect(sourceTerminal).toContainText(`PTY_CWD:${copiedWorkingDirectory}`);
 
     await sourceTerminal.click({ button: "right" });
     await page
@@ -323,6 +336,7 @@ test("one-time actions open distinct terminal sessions", async ({
     await newPage.keyboard.press("Enter");
     const newTerminal = newPage.getByTestId("terminal");
     await expect(newTerminal).toContainText("PTY_ENV:copied-new-session");
+    await expect(newTerminal).toContainText(`PTY_CWD:${copiedWorkingDirectory}`);
     const newPid = (await newTerminal.innerText()).match(/PTY_PID:(\d+)/)?.[1];
     expect(newPid).toBeDefined();
     expect(newPid).not.toBe(sourcePid);

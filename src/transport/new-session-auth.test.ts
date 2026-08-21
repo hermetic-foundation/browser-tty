@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import { NEW_SESSION_TICKET_FRAGMENT_KEY } from "../../shared/new-session-ticket.js";
-import { TERMINAL_TOKEN_STORAGE_KEY } from "./terminal-socket.js";
+import {
+  TERMINAL_LAUNCH_STORAGE_KEY,
+  TERMINAL_TOKEN_STORAGE_KEY,
+} from "./terminal-socket.js";
 import {
   copyNewSessionAddress,
   openNewSessionTab,
@@ -8,6 +11,11 @@ import {
 } from "./new-session-auth.js";
 
 const ticket = Buffer.alloc(32, 7).toString("base64url");
+const launchToken = Buffer.alloc(32, 8).toString("base64url");
+const source = {
+  sessionId: "a".repeat(32),
+  sessionCapability: "A".repeat(43),
+};
 
 function location(hash = "") {
   return {
@@ -34,7 +42,7 @@ describe("new-session browser authentication", () => {
     let requestInit: RequestInit | undefined;
     const request = async (_input: RequestInfo | URL, init?: RequestInit) => {
       requestInit = init;
-      return new Response(JSON.stringify({ token: "t".repeat(43) }), {
+      return new Response(JSON.stringify({ token: "t".repeat(43), launchToken }), {
         status: 200,
         headers: { "Content-Type": "application/json" },
       });
@@ -49,6 +57,7 @@ describe("new-session browser authentication", () => {
       ),
     ).resolves.toBe(true);
     expect(values.values.get(TERMINAL_TOKEN_STORAGE_KEY)).toBe("t".repeat(43));
+    expect(values.values.get(TERMINAL_LAUNCH_STORAGE_KEY)).toBe(launchToken);
     expect(history.replaceState).toHaveBeenCalledWith(null, "", "/");
     expect(JSON.parse(String(requestInit?.body))).toEqual({ ticket });
   });
@@ -83,6 +92,7 @@ describe("new-session browser authentication", () => {
       location(),
       storage({ [TERMINAL_TOKEN_STORAGE_KEY]: "s".repeat(43) }),
       clipboard,
+      source,
       request,
     );
 
@@ -95,6 +105,7 @@ describe("new-session browser authentication", () => {
       Authorization: `Bearer ${"s".repeat(43)}`,
       "Content-Type": "application/json",
     });
+    expect(JSON.parse(String(requestInit?.body))).toEqual(source);
   });
 
   it("opens a blank tab synchronously before issuing its one-time address", async () => {
@@ -115,6 +126,7 @@ describe("new-session browser authentication", () => {
     const pending = openNewSessionTab(
       location(),
       storage({ [TERMINAL_TOKEN_STORAGE_KEY]: "s".repeat(43) }),
+      source,
       openTab,
       request,
     );
@@ -140,6 +152,7 @@ describe("new-session browser authentication", () => {
       openNewSessionTab(
         location(),
         storage({ [TERMINAL_TOKEN_STORAGE_KEY]: "s".repeat(43) }),
+        source,
         () => null,
         request,
       ),

@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
-import { chmod, open, rm } from "node:fs/promises";
+import { chmod, open, readFile, readlink, rm } from "node:fs/promises";
 import { spawn, type IDisposable, type IPty } from "node-pty";
 import WebSocket, { type RawData, WebSocketServer } from "ws";
 import {
@@ -40,6 +40,24 @@ function equalSecret(candidate: string | null, expected: string): boolean {
   const left = Buffer.from(candidate ?? "");
   const right = Buffer.from(expected);
   return left.length === right.length && timingSafeEqual(left, right);
+}
+
+async function ptyWorkingDirectory(pid: number): Promise<string> {
+  let foregroundPid = pid;
+  try {
+    const stat = await readFile(`/proc/${pid}/stat`, "utf8");
+    const fields = stat.slice(stat.lastIndexOf(") ") + 2).split(" ");
+    const foregroundProcessGroup = Number(fields[5]);
+    if (Number.isSafeInteger(foregroundProcessGroup) && foregroundProcessGroup > 0) {
+      foregroundPid = foregroundProcessGroup;
+    }
+  } catch {}
+  try {
+    return await readlink(`/proc/${foregroundPid}/cwd`);
+  } catch (error) {
+    if (foregroundPid === pid) throw error;
+    return readlink(`/proc/${pid}/cwd`);
+  }
 }
 
 export class SessionWorker {
@@ -99,6 +117,39 @@ export class SessionWorker {
     });
 
     await rm(this.config.socketPath, { force: true });
+    this.#server.on("request", (request, response) => {
+      const authorization = request.headers.authorization;
+      const capability = authorization?.startsWith("Bearer ")
+        ? authorization.slice("Bearer ".length)
+        : null;
+      let url: URL;
+      try {
+        url = new URL(request.url ?? "", "http://worker");
+      } catch {
+        response.writeHead(400).end();
+        return;
+      }
+      if (
+        request.method !== "GET" ||
+        url.pathname !== "/cwd" ||
+        url.searchParams.get("version") !== String(SESSION_PROTOCOL_VERSION) ||
+        !equalSecret(capability, this.config.capability) ||
+        this.#pty === undefined
+      ) {
+        response.writeHead(403).end();
+        return;
+      }
+      void ptyWorkingDirectory(this.#pty.pid).then(
+        (cwd) => {
+          response.writeHead(200, {
+            "Cache-Control": "no-store",
+            "Content-Type": "application/json",
+          });
+          response.end(JSON.stringify({ cwd }));
+        },
+        () => response.writeHead(503).end(),
+      );
+    });
     this.#server.on("upgrade", (request, socket, head) => {
       let url: URL;
       try {

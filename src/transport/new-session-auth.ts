@@ -3,9 +3,11 @@ import {
   NEW_SESSION_TICKET_ISSUE_PATH,
   NEW_SESSION_TICKET_PATTERN,
   NEW_SESSION_TICKET_REDEEM_PATH,
+  NEW_SESSION_LAUNCH_PATTERN,
 } from "../../shared/new-session-ticket.js";
 import {
   TERMINAL_TOKEN_STORAGE_KEY,
+  TERMINAL_LAUNCH_STORAGE_KEY,
   isValidTerminalToken,
 } from "./terminal-socket.js";
 
@@ -18,6 +20,10 @@ type NewSessionTab = Pick<Window, "close" | "opener"> & {
   readonly location: Pick<Location, "replace">;
 };
 type OpenNewSessionTab = () => NewSessionTab | null;
+export interface NewSessionSource {
+  readonly sessionId: string;
+  readonly sessionCapability: string;
+}
 
 function clearFragment(location: AuthLocation, history: AuthHistory): void {
   history.replaceState(
@@ -76,17 +82,27 @@ export async function redeemNewSessionTicket(
   if (!response.ok) {
     throw new Error("The new-session address has expired or was already used.");
   }
-  const body = (await response.json()) as { token?: unknown };
-  if (typeof body.token !== "string" || !isValidTerminalToken(body.token)) {
+  const body = (await response.json()) as {
+    token?: unknown;
+    launchToken?: unknown;
+  };
+  if (
+    typeof body.token !== "string" ||
+    !isValidTerminalToken(body.token) ||
+    typeof body.launchToken !== "string" ||
+    !NEW_SESSION_LAUNCH_PATTERN.test(body.launchToken)
+  ) {
     throw new Error("The gateway returned invalid new-session credentials.");
   }
   storage.setItem(TERMINAL_TOKEN_STORAGE_KEY, body.token);
+  storage.setItem(TERMINAL_LAUNCH_STORAGE_KEY, body.launchToken);
   return true;
 }
 
 export async function createNewSessionAddress(
   location: AuthLocation,
   storage: AuthStorage,
+  source: NewSessionSource,
   request: AuthFetch = fetch,
 ): Promise<string> {
   const token = storage.getItem(TERMINAL_TOKEN_STORAGE_KEY);
@@ -99,7 +115,7 @@ export async function createNewSessionAddress(
       Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",
     },
-    body: "{}",
+    body: JSON.stringify(source),
     cache: "no-store",
     credentials: "omit",
     redirect: "error",
@@ -130,9 +146,10 @@ export async function copyNewSessionAddress(
   location: AuthLocation,
   storage: AuthStorage,
   clipboard: AuthClipboard,
+  source: NewSessionSource,
   request: AuthFetch = fetch,
 ): Promise<string> {
-  const address = await createNewSessionAddress(location, storage, request);
+  const address = await createNewSessionAddress(location, storage, source, request);
   await clipboard.writeText(address);
   return address;
 }
@@ -140,6 +157,7 @@ export async function copyNewSessionAddress(
 export async function openNewSessionTab(
   location: AuthLocation,
   storage: AuthStorage,
+  source: NewSessionSource,
   openTab: OpenNewSessionTab = () => window.open("about:blank", "_blank"),
   request: AuthFetch = fetch,
 ): Promise<string> {
@@ -149,7 +167,7 @@ export async function openNewSessionTab(
   if (tab === null) throw new Error("The browser blocked the new session tab.");
   tab.opener = null;
   try {
-    const address = await createNewSessionAddress(location, storage, request);
+    const address = await createNewSessionAddress(location, storage, source, request);
     tab.location.replace(address);
     return address;
   } catch (error) {

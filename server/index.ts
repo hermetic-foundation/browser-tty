@@ -75,7 +75,9 @@ app.get("/healthz", (request, response) => {
   response.type("text/plain").send("ok");
 });
 
-attachNewSessionEndpoint(app, { accessConfig: () => accessConfig });
+const newSessionTickets = attachNewSessionEndpoint(app, {
+  accessConfig: () => accessConfig,
+});
 
 if (process.env.BROWSER_TTY_E2E_RESTART === "1") {
   app.post("/__browser_tty_e2e/restart", (_request, response) => {
@@ -147,6 +149,7 @@ const terminalEndpoint = attachTerminalEndpoint(
   server,
   accessConfig,
   sessionRuntimeDirectory,
+  newSessionTickets,
 );
 if (runtimeState !== undefined) await runtimeState.publish(address.port);
 process.stdout.write(`browser-tty listening on http://${host}:${address.port}\n`);

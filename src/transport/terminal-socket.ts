@@ -1,4 +1,8 @@
 import {
+  NEW_SESSION_LAUNCH_PATTERN,
+  NEW_SESSION_LAUNCH_QUERY_KEY,
+} from "../../shared/new-session-ticket.js";
+import {
   IMAGE_UPLOAD_CHUNK_BYTES,
   MAX_IMAGE_UPLOAD_BYTES,
   isSupportedImageMimeType,
@@ -67,6 +71,7 @@ type TokenHistory = Pick<History, "state" | "replaceState">;
 export const MAX_PENDING_INPUT_BYTES = 64 * 1024;
 export const TERMINAL_TOKEN_STORAGE_KEY = "browser-tty.token";
 export const TERMINAL_SESSION_STORAGE_KEY = "browser-tty.session";
+export const TERMINAL_LAUNCH_STORAGE_KEY = "browser-tty.new-session-launch";
 const MAX_TERMINAL_TOKEN_BYTES = 8 * 1024;
 export const TERMINAL_HEARTBEAT_INTERVAL_MS = 15_000;
 export const TERMINAL_HEARTBEAT_TIMEOUT_MS = 5_000;
@@ -242,6 +247,17 @@ export class TerminalSocket {
 
   public constructor(private readonly callbacks: TerminalSocketCallbacks) {}
 
+  public sessionCredentials():
+    | { readonly sessionId: string; readonly sessionCapability: string }
+    | undefined {
+    return this.sessionId === undefined || this.sessionCapability === undefined
+      ? undefined
+      : {
+          sessionId: this.sessionId,
+          sessionCapability: this.sessionCapability,
+        };
+  }
+
   public connect(): void {
     if (this.explicitlyClosed) return;
     if (
@@ -275,6 +291,17 @@ export class TerminalSocket {
       token = undefined;
     }
     let socket: WebSocket;
+    let launchToken: string | undefined;
+    if (this.sessionId === undefined) {
+      try {
+        const stored = window.sessionStorage.getItem(TERMINAL_LAUNCH_STORAGE_KEY);
+        if (stored !== null && NEW_SESSION_LAUNCH_PATTERN.test(stored)) {
+          launchToken = stored;
+        } else if (stored !== null) {
+          window.sessionStorage.removeItem(TERMINAL_LAUNCH_STORAGE_KEY);
+        }
+      } catch {}
+    }
     try {
       socket = new WebSocket(
         terminalWebSocketUrl(window.location, initialSize, {
@@ -283,6 +310,7 @@ export class TerminalSocket {
           sessionCapability: this.sessionCapability,
           outputSequence: String(this.outputSequence),
           inputSequence: String(this.acknowledgedInputSequence),
+          [NEW_SESSION_LAUNCH_QUERY_KEY]: launchToken,
         }),
         token === undefined
           ? ["browser-tty"]
@@ -303,6 +331,11 @@ export class TerminalSocket {
       this.acceptsPendingInput = false;
       this.reconnectAttempt = 0;
       this.callbacks.onState("connected");
+      if (launchToken !== undefined) {
+        try {
+          window.sessionStorage.removeItem(TERMINAL_LAUNCH_STORAGE_KEY);
+        } catch {}
+      }
       this.flushResize();
       this.flushInput(socket);
       this.scheduleHeartbeat(socket);

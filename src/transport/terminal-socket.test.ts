@@ -3,6 +3,7 @@ import {
   MAX_PENDING_INPUT_BYTES,
   TERMINAL_HEARTBEAT_INTERVAL_MS,
   TERMINAL_HEARTBEAT_TIMEOUT_MS,
+  TERMINAL_LAUNCH_STORAGE_KEY,
   TERMINAL_TOKEN_STORAGE_KEY,
   TerminalSocket,
   consumeTerminalToken,
@@ -174,6 +175,26 @@ function decodedPayload(data: string | Uint8Array<ArrayBuffer>): string {
 }
 
 describe("terminal input queue", () => {
+  it("uses a redeemed launch token once for the initial session", () => {
+    const { client } = socketFixture();
+    const launchToken = "L".repeat(43);
+    window.sessionStorage.setItem(TERMINAL_LAUNCH_STORAGE_KEY, launchToken);
+    client.resize(80, 24);
+    client.connect();
+
+    const socket = sockets[0]!;
+    expect(new URL(socket.url).searchParams.get("newSessionLaunch")).toBe(
+      launchToken,
+    );
+    expect(window.sessionStorage.getItem(TERMINAL_LAUNCH_STORAGE_KEY)).toBe(
+      launchToken,
+    );
+    socket.open();
+    expect(
+      window.sessionStorage.getItem(TERMINAL_LAUNCH_STORAGE_KEY),
+    ).toBeNull();
+  });
+
   it("keeps an active connection alive with acknowledged heartbeats", () => {
     vi.useFakeTimers();
     const { client, callbacks } = socketFixture();

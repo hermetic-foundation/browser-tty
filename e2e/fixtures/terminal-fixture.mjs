@@ -809,6 +809,17 @@ function respond(line) {
     return;
   }
 
+  const changeDirectory = /^chdir (.+)$/.exec(command);
+  if (changeDirectory !== null) {
+    try {
+      process.chdir(changeDirectory[1]);
+      writeLine(`PTY_CWD:${process.cwd()}`);
+    } catch {
+      writeLine("PTY_CHDIR_FAILED");
+    }
+    return;
+  }
+
   if (command === "unicode") {
     writeLine(`PTY_UNICODE:${WIDE_TEXT}`);
     return;

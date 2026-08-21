@@ -6,7 +6,12 @@ import {
   NEW_SESSION_TICKET_REDEEM_PATH,
 } from "../shared/new-session-ticket.js";
 import type { AccessConfig } from "./access-config.js";
+import {
+  SESSION_CAPABILITY_PATTERN,
+  SESSION_ID_PATTERN,
+} from "../shared/session-protocol.js";
 import { NewSessionTicketStore } from "./new-session-tickets.js";
+import { readSessionWorkingDirectory } from "./session-working-directory.js";
 import { hasSameOrigin } from "./websocket-policy.js";
 
 function secretsMatch(candidate: string | undefined, expected: string): boolean {
@@ -28,6 +33,10 @@ function bearerToken(request: Request): string | undefined {
 export interface NewSessionEndpointOptions {
   readonly accessConfig: () => AccessConfig | undefined;
   readonly tickets?: NewSessionTicketStore;
+  readonly workingDirectory?: (
+    sessionId: string,
+    capability: string,
+  ) => Promise<string>;
 }
 
 export function attachNewSessionEndpoint(
@@ -37,7 +46,7 @@ export function attachNewSessionEndpoint(
   const tickets = options.tickets ?? new NewSessionTicketStore();
   const parseJson = express.json({ limit: "1kb", strict: true });
 
-  app.post(NEW_SESSION_TICKET_ISSUE_PATH, parseJson, (request, response) => {
+  app.post(NEW_SESSION_TICKET_ISSUE_PATH, parseJson, async (request, response) => {
     const config = options.accessConfig();
     if (
       config?.token === undefined ||
@@ -48,16 +57,31 @@ export function attachNewSessionEndpoint(
       response.status(403).type("text/plain").send("forbidden");
       return;
     }
+    const body = request.body as {
+      sessionId?: unknown;
+      sessionCapability?: unknown;
+    } | null;
     if (
-      typeof request.body !== "object" ||
-      request.body === null ||
-      Object.keys(request.body as object).length !== 0
+      typeof body !== "object" ||
+      body === null ||
+      Object.keys(body).length !== 2 ||
+      typeof body.sessionId !== "string" ||
+      !SESSION_ID_PATTERN.test(body.sessionId) ||
+      typeof body.sessionCapability !== "string" ||
+      !SESSION_CAPABILITY_PATTERN.test(body.sessionCapability)
     ) {
       response.status(400).type("text/plain").send("invalid request");
       return;
     }
-
-    response.status(201).json(tickets.issue());
+    try {
+      const cwd = await (options.workingDirectory ?? readSessionWorkingDirectory)(
+        body.sessionId,
+        body.sessionCapability,
+      );
+      response.status(201).json(tickets.issue(cwd));
+    } catch {
+      response.status(403).type("text/plain").send("source session unavailable");
+    }
   });
 
   app.post(NEW_SESSION_TICKET_REDEEM_PATH, parseJson, (request, response) => {
@@ -80,12 +104,13 @@ export function attachNewSessionEndpoint(
       response.status(400).type("text/plain").send("invalid request");
       return;
     }
-    if (!tickets.consume(body.ticket)) {
+    const launch = tickets.redeem(body.ticket);
+    if (launch === undefined) {
       response.status(403).type("text/plain").send("invalid ticket");
       return;
     }
 
-    response.json({ token: config.token });
+    response.json({ token: config.token, ...launch });
   });
 
   return tickets;

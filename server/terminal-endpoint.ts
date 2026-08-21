@@ -5,6 +5,8 @@ import type { AccessConfig } from "./access-config.js";
 import { parseInitialTerminalSize, type TerminalSize } from "./protocol.js";
 import { readPtyLaunchConfig } from "./pty-config.js";
 import { TerminalProxy } from "./terminal-proxy.js";
+import type { NewSessionTicketStore } from "./new-session-tickets.js";
+import { NEW_SESSION_LAUNCH_QUERY_KEY } from "../shared/new-session-ticket.js";
 import {
   evaluateWebSocketAccess,
   hasSameOrigin,
@@ -79,6 +81,7 @@ export function attachTerminalEndpoint(
   server: HttpServer,
   accessConfig: AccessConfig,
   runtimeDirectory: string,
+  newSessionTickets?: NewSessionTicketStore,
 ): TerminalEndpoint {
   const webSocketServer = new WebSocketServer({
     noServer: true,
@@ -129,6 +132,23 @@ export function attachTerminalEndpoint(
     } catch {
       socket.close(1008, "terminal request is invalid");
       return;
+    }
+    const launchTokens = parameters.getAll(NEW_SESSION_LAUNCH_QUERY_KEY);
+    if (launchTokens.length > 0) {
+      if (
+        launchTokens.length !== 1 ||
+        parameters.has("sessionId") ||
+        parameters.has("sessionCapability")
+      ) {
+        socket.close(1008, "new-session launch is invalid");
+        return;
+      }
+      const cwd = newSessionTickets?.consumeLaunch(launchTokens[0]);
+      if (cwd === undefined) {
+        socket.close(1008, "new-session launch is invalid");
+        return;
+      }
+      launchConfig = { ...launchConfig, cwd };
     }
     void TerminalProxy.create(
       socket,

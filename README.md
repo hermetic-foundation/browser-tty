@@ -113,9 +113,10 @@ session worker.
 Right-click the terminal and select **Open new session in new tab** to create
 an independent PTY immediately. **Copy new session address** provides the same
 flow through the clipboard when the destination is elsewhere. Neither action
-attaches to or exposes the originating terminal. Their address expires after
-30 seconds and works once, so copying the ordinary clean address or reusing an
-old new-session address cannot silently acquire terminal access.
+attaches to or exposes the originating terminal, but the independent PTY starts
+in the originating session's current working directory. Their address expires
+after 30 seconds and works once, so copying the ordinary clean address or
+reusing an old new-session address cannot silently acquire terminal access.
 
 ### External binding
 
@@ -244,6 +245,10 @@ expires after 30 seconds, is consumed atomically once, and is accepted only
 from the exact gateway origin. Ticket storage is bounded, and the fragment is
 removed before the new tab opens its WebSocket. The long-lived gateway
 credential is never placed on the clipboard or in a new tab's address.
+The source PTY reports its kernel-observed working directory over its private,
+capability-authenticated worker socket. Redemption exchanges that directory for
+a second short-lived, single-use opaque launch token, so neither a filesystem
+path nor the source session capability is accepted from the browser URL.
 
 The endpoint file is intentionally a capability: any process already running
 as the same Unix user can read that user's files and control that user's shell.
