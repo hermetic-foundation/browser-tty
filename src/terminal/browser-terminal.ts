@@ -32,6 +32,7 @@ import {
 } from "../transport/terminal-socket.js";
 import {
   copyNewSessionAddress,
+  openNewSessionTab,
   redeemNewSessionTicket,
 } from "../transport/new-session-auth.js";
 
@@ -232,6 +233,11 @@ export class BrowserTerminal {
               window.location,
               window.sessionStorage,
               clipboard,
+            ).then(() => undefined),
+          openNewSession: () =>
+            openNewSessionTab(
+              window.location,
+              window.sessionStorage,
             ).then(() => undefined),
         },
       );

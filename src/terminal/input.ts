@@ -239,6 +239,7 @@ export interface TerminalInputOptions {
   readonly copyNewSessionAddress?: (
     clipboard: TerminalClipboard,
   ) => Promise<void>;
+  readonly openNewSession?: () => Promise<void>;
 }
 
 type TerminalInputCore = TerminalCore & {
@@ -302,6 +303,9 @@ export class TerminalInput {
         ...(options.copyNewSessionAddress === undefined
           ? {}
           : { onCopyNewSessionAddress: options.copyNewSessionAddress }),
+        ...(options.openNewSession === undefined
+          ? {}
+          : { onOpenNewSession: options.openNewSession }),
         onPaste: this.paste,
       });
     }

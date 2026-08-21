@@ -228,7 +228,7 @@ test("desktop flow discovers, authenticates, launches, and uses an ephemeral ser
   await expect(stat(endpointPath)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
-test("a copied one-time address opens one distinct terminal session", async ({
+test("one-time actions open distinct terminal sessions", async ({
   context,
   page,
 }) => {
@@ -273,6 +273,29 @@ test("a copied one-time address opens one distinct terminal session", async ({
     expect(sourcePid).toBeDefined();
 
     await sourceTerminal.click({ button: "right" });
+    const openedPagePromise = context.waitForEvent("page");
+    await page
+      .getByTestId("terminal-context-menu")
+      .getByRole("menuitem", { name: "Open new session in new tab" })
+      .click();
+    const openedPage = await openedPagePromise;
+    await expect(openedPage.getByTestId("connection-status")).toContainText(
+      /connected/i,
+    );
+    await expect(openedPage).not.toHaveURL(/new-session-ticket=/);
+    expect(await openedPage.evaluate(() => window.opener)).toBeNull();
+    const openedInput = openedPage.getByTestId("terminal-input");
+    await openedInput.focus();
+    await openedPage.keyboard.type("identity");
+    await openedPage.keyboard.press("Enter");
+    const openedTerminal = openedPage.getByTestId("terminal");
+    await expect(openedTerminal).toContainText("PTY_ENV:copied-new-session");
+    const openedPid = (await openedTerminal.innerText()).match(/PTY_PID:(\d+)/)?.[1];
+    expect(openedPid).toBeDefined();
+    expect(openedPid).not.toBe(sourcePid);
+    await expect(sourceTerminal).toContainText("PTY_ENV:copied-new-session");
+
+    await sourceTerminal.click({ button: "right" });
     await page
       .getByTestId("terminal-context-menu")
       .getByRole("menuitem", { name: "Copy new session address" })
@@ -303,6 +326,7 @@ test("a copied one-time address opens one distinct terminal session", async ({
     const newPid = (await newTerminal.innerText()).match(/PTY_PID:(\d+)/)?.[1];
     expect(newPid).toBeDefined();
     expect(newPid).not.toBe(sourcePid);
+    expect(newPid).not.toBe(openedPid);
 
     const replayPage = await context.newPage();
     await replayPage.goto(copiedAddress);

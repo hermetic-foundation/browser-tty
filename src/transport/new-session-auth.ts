@@ -14,6 +14,10 @@ type AuthStorage = Pick<Storage, "getItem" | "setItem">;
 type AuthHistory = Pick<History, "replaceState" | "state">;
 type AuthClipboard = Pick<Clipboard, "writeText">;
 type AuthFetch = typeof fetch;
+type NewSessionTab = Pick<Window, "close" | "opener"> & {
+  readonly location: Pick<Location, "replace">;
+};
+type OpenNewSessionTab = () => NewSessionTab | null;
 
 function clearFragment(location: AuthLocation, history: AuthHistory): void {
   history.replaceState(
@@ -80,10 +84,9 @@ export async function redeemNewSessionTicket(
   return true;
 }
 
-export async function copyNewSessionAddress(
+export async function createNewSessionAddress(
   location: AuthLocation,
   storage: AuthStorage,
-  clipboard: AuthClipboard,
   request: AuthFetch = fetch,
 ): Promise<string> {
   const token = storage.getItem(TERMINAL_TOKEN_STORAGE_KEY);
@@ -120,6 +123,37 @@ export async function copyNewSessionAddress(
   const address =
     `${location.origin}${location.pathname}${location.search}` +
     `#${fragment.toString()}`;
+  return address;
+}
+
+export async function copyNewSessionAddress(
+  location: AuthLocation,
+  storage: AuthStorage,
+  clipboard: AuthClipboard,
+  request: AuthFetch = fetch,
+): Promise<string> {
+  const address = await createNewSessionAddress(location, storage, request);
   await clipboard.writeText(address);
   return address;
+}
+
+export async function openNewSessionTab(
+  location: AuthLocation,
+  storage: AuthStorage,
+  openTab: OpenNewSessionTab = () => window.open("about:blank", "_blank"),
+  request: AuthFetch = fetch,
+): Promise<string> {
+  // Open synchronously while the menu click still carries transient user
+  // activation. Waiting for the ticket first would trigger popup blockers.
+  const tab = openTab();
+  if (tab === null) throw new Error("The browser blocked the new session tab.");
+  tab.opener = null;
+  try {
+    const address = await createNewSessionAddress(location, storage, request);
+    tab.location.replace(address);
+    return address;
+  } catch (error) {
+    tab.close();
+    throw error;
+  }
 }

@@ -44,6 +44,7 @@ export interface TerminalContextMenuOptions {
   readonly onCopyNewSessionAddress?: (
     clipboard: TerminalClipboard,
   ) => Promise<void>;
+  readonly onOpenNewSession?: () => Promise<void>;
   readonly onPaste: (text: string, images: readonly Blob[]) => Promise<void> | void;
 }
 
@@ -51,6 +52,7 @@ export class TerminalContextMenu {
   private readonly menu: HTMLElement;
   private readonly copyButton: HTMLButtonElement;
   private readonly pasteButton: HTMLButtonElement;
+  private readonly openNewSessionButton: HTMLButtonElement;
   private readonly newSessionButton: HTMLButtonElement;
   private readonly status: HTMLElement;
   private destroyed = false;
@@ -69,6 +71,10 @@ export class TerminalContextMenu {
 
     this.copyButton = this.makeItem("Copy", this.copy);
     this.pasteButton = this.makeItem("Paste", this.paste);
+    this.openNewSessionButton = this.makeItem(
+      "Open new session in new tab",
+      this.openNewSession,
+    );
     this.newSessionButton = this.makeItem(
       "Copy new session address",
       this.copyNewSessionAddress,
@@ -80,6 +86,7 @@ export class TerminalContextMenu {
     this.menu.append(
       this.copyButton,
       this.pasteButton,
+      this.openNewSessionButton,
       this.newSessionButton,
       this.status,
     );
@@ -98,6 +105,8 @@ export class TerminalContextMenu {
       this.options.clipboard === undefined ||
       terminalSelectionText(this.root, selection) === undefined;
     this.pasteButton.disabled = this.options.clipboard === undefined;
+    this.openNewSessionButton.disabled =
+      this.options.onOpenNewSession === undefined;
     this.newSessionButton.disabled =
       this.options.clipboard === undefined ||
       this.options.onCopyNewSessionAddress === undefined;
@@ -120,9 +129,7 @@ export class TerminalContextMenu {
         Math.min(clientY - bounds.top, bounds.height - menuBounds.height),
       )}px`;
     });
-    (this.copyButton.disabled ? this.pasteButton : this.copyButton).focus({
-      preventScroll: true,
-    });
+    this.enabledItems()[0]?.focus({ preventScroll: true });
   }
 
   public close = (): void => {
@@ -221,6 +228,31 @@ export class TerminalContextMenu {
     }
   };
 
+  private readonly openNewSession = async (): Promise<void> => {
+    const openSession = this.options.onOpenNewSession;
+    if (openSession === undefined) return;
+    try {
+      await openSession();
+      this.close();
+      this.options.focusTerminal();
+    } catch (error) {
+      this.status.textContent =
+        error instanceof Error
+          ? error.message
+          : "Unable to open a new terminal session";
+      this.openNewSessionButton.focus({ preventScroll: true });
+    }
+  };
+
+  private enabledItems(): HTMLButtonElement[] {
+    return [
+      this.copyButton,
+      this.pasteButton,
+      this.openNewSessionButton,
+      this.newSessionButton,
+    ].filter((item) => !item.disabled);
+  }
+
   private readonly onDocumentPointerDown = (event: PointerEvent): void => {
     if (!this.menu.hidden && !this.menu.contains(event.target as Node)) {
       this.close();
@@ -237,13 +269,7 @@ export class TerminalContextMenu {
     }
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     event.preventDefault();
-    const items = [
-      this.copyButton,
-      this.pasteButton,
-      this.newSessionButton,
-    ].filter(
-      (item) => !item.disabled,
-    );
+    const items = this.enabledItems();
     if (items.length === 0) return;
     const current = items.indexOf(
       this.root.ownerDocument.activeElement as HTMLButtonElement,

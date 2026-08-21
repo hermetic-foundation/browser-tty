@@ -3,6 +3,7 @@ import { NEW_SESSION_TICKET_FRAGMENT_KEY } from "../../shared/new-session-ticket
 import { TERMINAL_TOKEN_STORAGE_KEY } from "./terminal-socket.js";
 import {
   copyNewSessionAddress,
+  openNewSessionTab,
   redeemNewSessionTicket,
 } from "./new-session-auth.js";
 
@@ -94,5 +95,55 @@ describe("new-session browser authentication", () => {
       Authorization: `Bearer ${"s".repeat(43)}`,
       "Content-Type": "application/json",
     });
+  });
+
+  it("opens a blank tab synchronously before issuing its one-time address", async () => {
+    let releaseResponse: ((response: Response) => void) | undefined;
+    const request = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          releaseResponse = resolve;
+        }),
+    );
+    const tab = {
+      close: vi.fn(),
+      location: { replace: vi.fn() },
+      opener: { source: true } as unknown,
+    };
+    const openTab = vi.fn(() => tab);
+
+    const pending = openNewSessionTab(
+      location(),
+      storage({ [TERMINAL_TOKEN_STORAGE_KEY]: "s".repeat(43) }),
+      openTab,
+      request,
+    );
+    expect(openTab).toHaveBeenCalledOnce();
+    expect(tab.opener).toBeNull();
+    expect(tab.location.replace).not.toHaveBeenCalled();
+
+    releaseResponse?.(
+      new Response(JSON.stringify({ ticket, expiresAt: Date.now() + 30_000 }), {
+        status: 201,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    const address = await pending;
+    expect(tab.location.replace).toHaveBeenCalledWith(address);
+    expect(address).not.toContain("s".repeat(43));
+    expect(tab.close).not.toHaveBeenCalled();
+  });
+
+  it("does not issue a ticket when the browser blocks the new tab", async () => {
+    const request = vi.fn<typeof fetch>();
+    await expect(
+      openNewSessionTab(
+        location(),
+        storage({ [TERMINAL_TOKEN_STORAGE_KEY]: "s".repeat(43) }),
+        () => null,
+        request,
+      ),
+    ).rejects.toThrow("blocked");
+    expect(request).not.toHaveBeenCalled();
   });
 });

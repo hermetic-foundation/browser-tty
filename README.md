@@ -110,11 +110,12 @@ session worker.
 
 ### Opening another terminal
 
-Right-click the terminal and select **Copy new session address**, then paste
-the address into another browser tab. The new page creates an independent PTY;
-it does not attach to or expose the originating terminal. The address expires
-after 30 seconds and works once, so copying the ordinary clean address or
-reusing an old new-session address cannot silently acquire terminal access.
+Right-click the terminal and select **Open new session in new tab** to create
+an independent PTY immediately. **Copy new session address** provides the same
+flow through the clipboard when the destination is elsewhere. Neither action
+attaches to or exposes the originating terminal. Their address expires after
+30 seconds and works once, so copying the ordinary clean address or reusing an
+old new-session address cannot silently acquire terminal access.
 
 ### External binding
 
@@ -237,12 +238,12 @@ upgrades additionally require an exact same-origin `Origin` and matching
 `Host`, preventing DNS-rebinding access. Application HTML and health responses
 use `Cache-Control: no-store`.
 
-The explicit **Copy new session address** action exchanges the current tab's
-credential for a random 256-bit ticket. Only its digest remains in the gateway;
-the ticket expires after 30 seconds, is consumed atomically once, and is
-accepted only from the exact gateway origin. Ticket storage is bounded, and
-the copied fragment is removed before the new tab opens its WebSocket. The
-long-lived gateway credential is never placed on the clipboard.
+The explicit new-session actions exchange the current tab's credential for a
+random 256-bit ticket. Only its digest remains in the gateway; the ticket
+expires after 30 seconds, is consumed atomically once, and is accepted only
+from the exact gateway origin. Ticket storage is bounded, and the fragment is
+removed before the new tab opens its WebSocket. The long-lived gateway
+credential is never placed on the clipboard or in a new tab's address.
 
 The endpoint file is intentionally a capability: any process already running
 as the same Unix user can read that user's files and control that user's shell.
