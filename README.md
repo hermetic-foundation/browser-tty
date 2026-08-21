@@ -118,9 +118,8 @@ in the originating session's current working directory. Their address expires
 after 30 seconds and works once, so copying the ordinary clean address or
 reusing an old new-session address cannot silently acquire terminal access.
 
-The browser tab title leads with the foreground PTY process's current working
-directory, retains application-provided title metadata, and refreshes after
-terminal activity or a gateway reconnection.
+The browser tab title is the foreground PTY process's current directory name
+and refreshes after terminal activity or a gateway reconnection.
 
 ### External binding
 

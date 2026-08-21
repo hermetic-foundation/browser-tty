@@ -142,16 +142,11 @@ function safeTitlePart(value: string): string {
   );
 }
 
-export function terminalDocumentTitle(
-  cwd: string,
-  applicationTitle?: string,
-): string {
-  const safeDirectory = safeTitlePart(cwd);
-  const safeApplicationTitle =
-    applicationTitle === undefined ? "" : safeTitlePart(applicationTitle);
-  return safeApplicationTitle.length === 0
-    ? `${safeDirectory} — browser-tty`
-    : `${safeDirectory} — ${safeApplicationTitle} — browser-tty`;
+export function terminalDocumentTitle(cwd: string): string {
+  const normalized = cwd.length === 1 ? cwd : cwd.replace(/\/+$/u, "");
+  const separator = normalized.lastIndexOf("/");
+  const directoryName = normalized.slice(separator + 1);
+  return safeTitlePart(directoryName.length === 0 ? "/" : directoryName);
 }
 
 export class BrowserTerminal {
@@ -177,7 +172,6 @@ export class BrowserTerminal {
   private wheelRemainder = 0;
   private pasteStatusTimer: ReturnType<typeof setTimeout> | undefined;
   private workingDirectory: string | undefined;
-  private applicationTitle: string | undefined;
 
   public constructor(container: HTMLElement) {
     this.elements = createTerminalElements(container);
@@ -457,19 +451,13 @@ export class BrowserTerminal {
 
     const title = core.getTitle();
     if (title !== null) {
-      this.applicationTitle = title;
-      this.updateDocumentTitle();
+      this.elements.root.dataset.terminalTitle = safeTitlePart(title);
     }
   }
 
   private updateDocumentTitle(): void {
     if (this.workingDirectory !== undefined) {
-      document.title = terminalDocumentTitle(
-        this.workingDirectory,
-        this.applicationTitle,
-      );
-    } else if (this.applicationTitle !== undefined) {
-      document.title = `${this.applicationTitle} — browser-tty`;
+      document.title = terminalDocumentTitle(this.workingDirectory);
     }
   }
 

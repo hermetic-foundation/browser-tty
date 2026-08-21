@@ -77,6 +77,18 @@ interface IndexedScrollbackFootprint {
   sessionExists: boolean;
 }
 
+async function expectTerminalTitle(
+  terminal: Locator,
+  expected: string | RegExp,
+  timeout?: number,
+): Promise<void> {
+  await expect(terminal).toHaveAttribute(
+    "data-terminal-title",
+    expected,
+    timeout === undefined ? {} : { timeout },
+  );
+}
+
 async function openTerminal(
   page: Page,
   path = "/",
@@ -486,15 +498,14 @@ test("connects to the real PTY and renders ANSI styled output", async ({
 });
 
 test("tracks the PTY working directory in the page title", async ({ page }) => {
-  const { input } = await openTerminal(page);
+  const { input, terminal } = await openTerminal(page);
   await sendCommand(page, input, "chdir /tmp");
-  await expect(page).toHaveTitle("/tmp — browser-tty");
+  await expect(page).toHaveTitle("tmp");
   await sendCommand(page, input, "osc-title");
-  await expect(page).toHaveTitle(
-    "/tmp — APPLICATION_TITLE — browser-tty",
-  );
+  await expectTerminalTitle(terminal, "APPLICATION_TITLE");
+  await expect(page).toHaveTitle("tmp");
   await sendCommand(page, input, "chdir /");
-  await expect(page).toHaveTitle("/ — APPLICATION_TITLE — browser-tty");
+  await expect(page).toHaveTitle("/");
 });
 
 test("loads the bundled Nerd Font and shapes terminal ligatures", async ({
@@ -794,13 +805,11 @@ test("interrupts a foreground process during unbounded output", async ({
   const status = page.getByTestId("connection-status");
 
   await sendCommand(page, input, "interrupt-flood");
-  await expect(page).toHaveTitle(/INTERRUPT_FLOOD_READY/);
+  await expectTerminalTitle(terminal, /INTERRUPT_FLOOD_READY/);
   await page.waitForTimeout(250);
   await page.keyboard.press("Control+c");
 
-  await expect(page).toHaveTitle(/INTERRUPT_FLOOD_STOPPED/, {
-    timeout: 5_000,
-  });
+  await expectTerminalTitle(terminal, /INTERRUPT_FLOOD_STOPPED/, 5_000);
   await expect(terminal).toContainText("PTY_INTERRUPT:SIGINT");
   await expect(input).toBeFocused();
   await sendCommand(page, input, "ping");
@@ -1595,7 +1604,7 @@ test("targets the canonical row identity while smooth rows are moving", async ({
   const { input, terminal } = await openTerminal(page, "/?debug=1");
   await sendCommand(page, input, "mouse-animation");
   await expect(terminal).toContainText("MOUSE_ANIMATION_READY");
-  await expect(page).toHaveTitle(/MOUSE_ANIMATION_MOVING/);
+  await expectTerminalTitle(terminal, /MOUSE_ANIMATION_MOVING/);
 
   let clicked:
     | { canonicalRow: number; column: number; geometricRow: number }
@@ -2098,7 +2107,7 @@ test("paints DEC synchronized output as one completed transaction", async ({
   });
 
   await sendCommand(page, input, "synchronized");
-  await expect(page).toHaveTitle(/SYNC_HOLDING/);
+  await expectTerminalTitle(terminal, /SYNC_HOLDING/);
   await waitForLayoutFrames(page);
   await expect(terminal).not.toContainText("SYNC_PARTIAL");
 
@@ -2125,7 +2134,7 @@ test("recovers a stalled synchronized-output transaction", async ({ page }) => {
   const { input, terminal } = await openTerminal(page, "/?debug=1");
 
   await sendCommand(page, input, "synchronized-timeout");
-  await expect(page).toHaveTitle(/SYNC_TIMEOUT_HOLDING/);
+  await expectTerminalTitle(terminal, /SYNC_TIMEOUT_HOLDING/);
   const holdingObservedAt = Date.now();
   await waitForLayoutFrames(page);
   await expect(terminal).not.toContainText("SYNC_TIMEOUT_VISIBLE");
@@ -2185,7 +2194,8 @@ test("pages old styled history while bounding resident rows and preserving ancho
   const rowCount = baseline.hotRowLimit + baseline.pageRows * 7;
 
   await sendDebugInput(page, `paged-history ${token} ${rowCount}\r`);
-  await expect(page).toHaveTitle(
+  await expectTerminalTitle(
+    terminal,
     new RegExp(`PAGED_READY:${token}:${rowCount}`),
   );
   await awaitScrollbackIdle(page);
@@ -2242,7 +2252,7 @@ test("pages old styled history while bounding resident rows and preserving ancho
     await terminal.getAttribute("data-scrollback-offset"),
   );
   await sendDebugInput(page, `paged-release ${token}\r`);
-  await expect(page).toHaveTitle(new RegExp(`PAGED_LIVE_DONE:${token}:3`));
+  await expectTerminalTitle(terminal, new RegExp(`PAGED_LIVE_DONE:${token}:3`));
   await expect
     .poll(async () =>
       Number(await terminal.getAttribute("data-scrollback-offset")),
@@ -2264,7 +2274,8 @@ test("physically clears disk history while keeping the live session", async ({
   const baseline = await scrollbackStats(page);
   const rowCount = baseline.hotRowLimit + baseline.pageRows * 3;
   await sendDebugInput(page, `paged-history ${token} ${rowCount}\r`);
-  await expect(page).toHaveTitle(
+  await expectTerminalTitle(
+    terminalPage.terminal,
     new RegExp(`PAGED_READY:${token}:${rowCount}`),
   );
   await awaitScrollbackIdle(page);
@@ -2281,7 +2292,10 @@ test("physically clears disk history while keeping the live session", async ({
   expect(stored.pageCount).toBeGreaterThan(0);
 
   await sendDebugInput(page, `paged-clear ${token}\r`);
-  await expect(page).toHaveTitle(new RegExp(`PAGED_CLEARED:${token}`));
+  await expectTerminalTitle(
+    terminalPage.terminal,
+    new RegExp(`PAGED_CLEARED:${token}`),
+  );
   await awaitScrollbackIdle(page);
   await expect(terminalPage.terminal).toHaveAttribute(
     "data-scrollback-count",
@@ -2317,7 +2331,8 @@ test("removes populated disk history on clean process exit", async ({
   const baseline = await scrollbackStats(page);
   const rowCount = baseline.hotRowLimit + baseline.pageRows * 3;
   await sendDebugInput(page, `paged-history ${token} ${rowCount}\r`);
-  await expect(page).toHaveTitle(
+  await expectTerminalTitle(
+    terminalPage.terminal,
     new RegExp(`PAGED_READY:${token}:${rowCount}`),
   );
   await awaitScrollbackIdle(page);
@@ -2348,7 +2363,8 @@ test("recovers a failed exit cleanup on the next session", async ({ page }) => {
   const baseline = await scrollbackStats(page);
   const rowCount = baseline.hotRowLimit + baseline.pageRows * 2;
   await sendDebugInput(page, `paged-history ${token} ${rowCount}\r`);
-  await expect(page).toHaveTitle(
+  await expectTerminalTitle(
+    terminalPage.terminal,
     new RegExp(`PAGED_READY:${token}:${rowCount}`),
   );
   await awaitScrollbackIdle(page);
@@ -2390,7 +2406,8 @@ test("degrades to a bounded suffix when browser storage rejects a page", async (
   const rowCount = baseline.hotRowLimit + baseline.pageRows * 3;
 
   await sendDebugInput(page, `paged-history ${token} ${rowCount}\r`);
-  await expect(page).toHaveTitle(
+  await expectTerminalTitle(
+    terminal,
     new RegExp(`PAGED_READY:${token}:${rowCount}`),
   );
   await awaitScrollbackIdle(page);
@@ -2419,7 +2436,8 @@ test("never paints missing rows when a cold-page read fails", async ({
   const baseline = await scrollbackStats(page);
   const rowCount = baseline.hotRowLimit + baseline.pageRows * 3;
   await sendDebugInput(page, `paged-history ${token} ${rowCount}\r`);
-  await expect(page).toHaveTitle(
+  await expectTerminalTitle(
+    terminal,
     new RegExp(`PAGED_READY:${token}:${rowCount}`),
   );
   await awaitScrollbackIdle(page);
@@ -2468,14 +2486,18 @@ test("sweeps an abandoned scrollback store without deleting a live tab", async (
   context,
 }) => {
   const abandoned = await context.newPage();
-  await openTerminal(abandoned, "/?debug=1");
+  const { terminal: abandonedTerminal } = await openTerminal(
+    abandoned,
+    "/?debug=1",
+  );
   const baseline = await scrollbackStats(abandoned);
   const rowCount = baseline.hotRowLimit + baseline.pageRows * 2;
   await sendDebugInput(
     abandoned,
     `paged-history ARCHIVE_ORPHAN ${rowCount}\r`,
   );
-  await expect(abandoned).toHaveTitle(
+  await expectTerminalTitle(
+    abandonedTerminal,
     new RegExp(`PAGED_READY:ARCHIVE_ORPHAN:${rowCount}`),
   );
   await awaitScrollbackIdle(abandoned);
@@ -2538,7 +2560,8 @@ test("evicts the oldest disk pages without exceeding the configured cap", async 
   const rowCount = baseline.hotRowLimit + baseline.pageRows * 5;
 
   await sendDebugInput(page, `paged-history ${token} ${rowCount}\r`);
-  await expect(page).toHaveTitle(
+  await expectTerminalTitle(
+    terminal,
     new RegExp(`PAGED_READY:${token}:${rowCount}`),
   );
   await awaitScrollbackIdle(page);
@@ -2606,7 +2629,8 @@ test("stops disk growth when page deletion and reset both fail", async ({
   const rowCount = baseline.hotRowLimit + baseline.pageRows * 4;
 
   await sendDebugInput(page, `paged-history ${token} ${rowCount}\r`);
-  await expect(page).toHaveTitle(
+  await expectTerminalTitle(
+    terminal,
     new RegExp(`PAGED_READY:${token}:${rowCount}`),
   );
   await awaitScrollbackIdle(page);
@@ -2634,7 +2658,8 @@ test("stops disk growth when page deletion and reset both fail", async ({
     page,
     `paged-history ${retryToken} ${baseline.pageRows * 2}\r`,
   );
-  await expect(page).toHaveTitle(
+  await expectTerminalTitle(
+    terminal,
     new RegExp(`PAGED_READY:${retryToken}:${baseline.pageRows * 2}`),
   );
   await awaitScrollbackIdle(page);
