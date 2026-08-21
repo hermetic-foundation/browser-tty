@@ -37,6 +37,7 @@ export type ServerControl =
       inputSequence?: number;
     }
   | { type: "exit"; exitCode: number; signal?: number }
+  | { type: "working-directory"; cwd: string }
   | { type: "error"; code: string; message: string };
 
 type ImageUploadControl =
@@ -73,6 +74,7 @@ export const TERMINAL_TOKEN_STORAGE_KEY = "browser-tty.token";
 export const TERMINAL_SESSION_STORAGE_KEY = "browser-tty.session";
 export const TERMINAL_LAUNCH_STORAGE_KEY = "browser-tty.new-session-launch";
 const MAX_TERMINAL_TOKEN_BYTES = 8 * 1024;
+const MAX_WORKING_DIRECTORY_BYTES = 16 * 1024;
 export const TERMINAL_HEARTBEAT_INTERVAL_MS = 15_000;
 export const TERMINAL_HEARTBEAT_TIMEOUT_MS = 5_000;
 const encoder = new TextEncoder();
@@ -182,6 +184,15 @@ function isIncomingControl(value: unknown): value is IncomingControl {
   }
   const type = (value as { type?: unknown }).type;
   if (type === "ready" || type === "exit" || type === "error") return true;
+  if (type === "working-directory") {
+    const cwd = (value as { cwd?: unknown }).cwd;
+    return (
+      typeof cwd === "string" &&
+      cwd.startsWith("/") &&
+      !cwd.includes("\0") &&
+      encoder.encode(cwd).byteLength <= MAX_WORKING_DIRECTORY_BYTES
+    );
+  }
   if (
     type !== "image-upload-accepted" &&
     type !== "image-upload-ack" &&

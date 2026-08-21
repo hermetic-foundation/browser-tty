@@ -809,6 +809,12 @@ function respond(line) {
     return;
   }
 
+  if (command === "osc-title") {
+    process.stdout.write("\u001b]0;APPLICATION_TITLE\u0007");
+    writeLine("PTY_OSC_TITLE_SENT");
+    return;
+  }
+
   const changeDirectory = /^chdir (.+)$/.exec(command);
   if (changeDirectory !== null) {
     try {

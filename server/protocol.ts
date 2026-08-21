@@ -81,6 +81,10 @@ export type ServerControl =
       inputSequence?: number;
     }
   | {
+      type: "working-directory";
+      cwd: string;
+    }
+  | {
       type: "exit";
       exitCode: number;
       signal?: number;

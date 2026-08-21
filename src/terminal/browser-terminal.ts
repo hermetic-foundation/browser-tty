@@ -135,6 +135,25 @@ export function composeClipboardPaste(
   return `${text}${/\s$/u.test(text) ? "" : " "}${quotedPaths}`;
 }
 
+function safeTitlePart(value: string): string {
+  return value.replace(
+    /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu,
+    "�",
+  );
+}
+
+export function terminalDocumentTitle(
+  cwd: string,
+  applicationTitle?: string,
+): string {
+  const safeDirectory = safeTitlePart(cwd);
+  const safeApplicationTitle =
+    applicationTitle === undefined ? "" : safeTitlePart(applicationTitle);
+  return safeApplicationTitle.length === 0
+    ? `${safeDirectory} — browser-tty`
+    : `${safeDirectory} — ${safeApplicationTitle} — browser-tty`;
+}
+
 export class BrowserTerminal {
   private readonly elements: TerminalElements;
   private readonly socket: TerminalSocket;
@@ -157,6 +176,8 @@ export class BrowserTerminal {
     PendingScrollbackPreparationRender | undefined;
   private wheelRemainder = 0;
   private pasteStatusTimer: ReturnType<typeof setTimeout> | undefined;
+  private workingDirectory: string | undefined;
+  private applicationTitle: string | undefined;
 
   public constructor(container: HTMLElement) {
     this.elements = createTerminalElements(container);
@@ -435,7 +456,21 @@ export class BrowserTerminal {
     this.render(presentation.shift, presentation.forceReset);
 
     const title = core.getTitle();
-    if (title !== null) document.title = `${title} — browser-tty`;
+    if (title !== null) {
+      this.applicationTitle = title;
+      this.updateDocumentTitle();
+    }
+  }
+
+  private updateDocumentTitle(): void {
+    if (this.workingDirectory !== undefined) {
+      document.title = terminalDocumentTitle(
+        this.workingDirectory,
+        this.applicationTitle,
+      );
+    } else if (this.applicationTitle !== undefined) {
+      document.title = `${this.applicationTitle} — browser-tty`;
+    }
   }
 
   private flushCoreResponse(): void {
@@ -721,6 +756,10 @@ export class BrowserTerminal {
     switch (control.type) {
       case "ready":
         this.setConnectionState("connected", control.shell);
+        break;
+      case "working-directory":
+        this.workingDirectory = control.cwd;
+        this.updateDocumentTitle();
         break;
       case "exit":
         this.finishOutput();

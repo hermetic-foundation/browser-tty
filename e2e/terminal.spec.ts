@@ -485,6 +485,18 @@ test("connects to the real PTY and renders ANSI styled output", async ({
   expect(color).toBe(READY_RGB);
 });
 
+test("tracks the PTY working directory in the page title", async ({ page }) => {
+  const { input } = await openTerminal(page);
+  await sendCommand(page, input, "chdir /tmp");
+  await expect(page).toHaveTitle("/tmp — browser-tty");
+  await sendCommand(page, input, "osc-title");
+  await expect(page).toHaveTitle(
+    "/tmp — APPLICATION_TITLE — browser-tty",
+  );
+  await sendCommand(page, input, "chdir /");
+  await expect(page).toHaveTitle("/ — APPLICATION_TITLE — browser-tty");
+});
+
 test("loads the bundled Nerd Font and shapes terminal ligatures", async ({
   page,
 }) => {

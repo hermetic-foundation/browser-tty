@@ -23,6 +23,7 @@ const RESUME_REPLAY_BYTES = 16 * 1024;
 const FORCE_KILL_DELAY_MS = 750;
 const ABANDONED_SESSION_MS = 30 * 60 * 1000;
 const IMAGE_UPLOAD_IDLE_TIMEOUT_MS = 15_000;
+const WORKING_DIRECTORY_CHECK_INTERVAL_MS = 500;
 
 type PtyOutput = string | Buffer;
 interface ReplayChunk {
@@ -83,6 +84,8 @@ export class SessionWorker {
   #imageQueue = Promise.resolve();
   #imageRequest: string | undefined;
   #imageTimer: NodeJS.Timeout | undefined;
+  #workingDirectory: string | undefined;
+  #workingDirectoryTimer: NodeJS.Timeout | undefined;
 
   public constructor(readonly config: SessionWorkerConfig) {
     this.#closed = new Promise((resolve) => (this.#resolveClosed = resolve));
@@ -242,6 +245,7 @@ export class SessionWorker {
       outputSequence: this.#outputSequence,
       inputSequence: this.#inputSequence,
     });
+    void this.#publishWorkingDirectory(true);
     for (let index = this.#replayHead; index < this.#replay.length; index += 1) {
       const chunk = this.#replay[index];
       if (chunk === undefined) continue;
@@ -266,6 +270,9 @@ export class SessionWorker {
         try {
           this.#pty.write(Buffer.from(fresh));
           this.#inputSequence += fresh.byteLength;
+          if (fresh.includes(0x0a) || fresh.includes(0x0d)) {
+            this.#scheduleWorkingDirectory();
+          }
         } catch {
           this.#stopPty();
           return;
@@ -355,6 +362,7 @@ export class SessionWorker {
     if (this.#gateway?.readyState === WebSocket.OPEN) {
       this.#gateway.send(encodeSequencedBytes(chunk.start, bytes));
     }
+    this.#scheduleWorkingDirectory();
     if (this.#replayBytes >= MAX_REPLAY_BYTES || this.#unacknowledgedBytes() >= PAUSE_REPLAY_BYTES) {
       if (!this.#paused) {
         this.#pty?.pause();
@@ -410,6 +418,28 @@ export class SessionWorker {
     }
   }
 
+  #scheduleWorkingDirectory(): void {
+    if (this.#finished || this.#workingDirectoryTimer !== undefined) return;
+    this.#workingDirectoryTimer = setTimeout(() => {
+      this.#workingDirectoryTimer = undefined;
+      void this.#publishWorkingDirectory(false);
+    }, WORKING_DIRECTORY_CHECK_INTERVAL_MS);
+    this.#workingDirectoryTimer.unref();
+  }
+
+  async #publishWorkingDirectory(force: boolean): Promise<void> {
+    if (this.#finished || this.#pty === undefined) return;
+    try {
+      const cwd = await ptyWorkingDirectory(this.#pty.pid);
+      if (!force && cwd === this.#workingDirectory) return;
+      this.#workingDirectory = cwd;
+      this.#sendControl({ type: "working-directory", cwd });
+    } catch {
+      // A foreground process can exit while /proc is being inspected. The
+      // next PTY event or gateway attachment will retry without disrupting it.
+    }
+  }
+
   #armImageTimer(requestId: string): void {
     this.#clearImageTimer();
     this.#imageRequest = requestId;
@@ -456,6 +486,10 @@ export class SessionWorker {
     this.#finished = true;
     this.#clearAbandonedTimer();
     this.#clearImageTimer();
+    if (this.#workingDirectoryTimer !== undefined) {
+      clearTimeout(this.#workingDirectoryTimer);
+      this.#workingDirectoryTimer = undefined;
+    }
     if (this.#forceKillTimer) clearTimeout(this.#forceKillTimer);
     this.#dataListener?.dispose();
     this.#exitListener?.dispose();

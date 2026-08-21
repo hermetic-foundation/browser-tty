@@ -175,6 +175,34 @@ function decodedPayload(data: string | Uint8Array<ArrayBuffer>): string {
 }
 
 describe("terminal input queue", () => {
+  it("forwards only bounded absolute working-directory reports", () => {
+    const { client, callbacks } = socketFixture();
+    client.resize(80, 24);
+    client.connect();
+    const socket = sockets[0]!;
+    socket.open();
+
+    socket.receive(
+      JSON.stringify({ type: "working-directory", cwd: "/home/user/project" }),
+    );
+    expect(callbacks.onControl).toHaveBeenCalledWith({
+      type: "working-directory",
+      cwd: "/home/user/project",
+    });
+    vi.mocked(callbacks.onControl).mockClear();
+
+    socket.receive(
+      JSON.stringify({ type: "working-directory", cwd: "relative/project" }),
+    );
+    socket.receive(
+      JSON.stringify({
+        type: "working-directory",
+        cwd: `/tmp/${"x".repeat(17 * 1024)}`,
+      }),
+    );
+    expect(callbacks.onControl).not.toHaveBeenCalled();
+  });
+
   it("uses a redeemed launch token once for the initial session", () => {
     const { client } = socketFixture();
     const launchToken = "L".repeat(43);
