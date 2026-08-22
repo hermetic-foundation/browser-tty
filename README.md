@@ -34,13 +34,15 @@ sentence punctuation outside an address remains ordinary selectable text.
 
 ## Keyboard control
 
-Browser shortcuts are in control by default. Key combinations containing Ctrl,
-Alt, or Super/Meta are left untouched by browser-tty, while unmodified keys and
-Shift-only terminal input continue to reach the PTY. This means Ctrl+C performs
-the browser's normal copy action by default instead of sending an interrupt.
-Ctrl/Meta+V remains browser-owned and sends neither clipboard content nor a
-Ctrl+V byte to the PTY. Use the terminal context menu's **Paste** action when
-clipboard content should reach the shell.
+Browser shortcuts are in control by default. Browser-tty neither prevents nor
+forwards keydown combinations containing Ctrl, Alt, or Super/Meta, while
+unmodified keys and Shift-only terminal input continue to reach the PTY.
+Ctrl/Meta+C invokes the browser's copy command and copies selected terminal
+output instead of sending an interrupt. Ctrl/Meta+V invokes the browser's paste
+command and sends its text or images through the terminal paste path instead of
+sending a raw Ctrl+V byte.
+The terminal's right-click **Copy** and **Paste** actions provide the same
+clipboard operations without keyboard shortcuts.
 
 Press **Ctrl+Alt+Shift+P** to enter terminal passthrough. While the indicator is
 visible, modified keys that reach the page are encoded for the PTY, so Ctrl+C
@@ -125,10 +127,10 @@ variables are removed. Its `TERM` is forced to `xterm-256color` and
 
 ### Clipboard images
 
-Paste a PNG, JPEG, GIF, or WebP with the terminal's right-click **Paste**
-action. Browser-tty saves the image in a private mode-`0700` directory owned by
-that terminal session, creates the image with mode `0600`, and pastes its
-shell-quoted path into the PTY. Text precedes image
+Paste a PNG, JPEG, GIF, or WebP with Ctrl/Meta+V or the terminal's right-click
+**Paste** action. Browser-tty saves the image in a private mode-`0700` directory
+owned by that terminal session, creates the image with mode `0600`, and pastes
+its shell-quoted path into the PTY. Text precedes image
 paths when a clipboard contains both, and the combined value is delivered as
 one bracketed paste when the application enables that protocol.
 
