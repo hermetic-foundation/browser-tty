@@ -8,7 +8,11 @@ import { ScrollbackStorageClient } from "./scrollback-storage.js";
 
 export const DEFAULT_HISTORY_PAGE_ROWS = 64;
 export const DEFAULT_HISTORY_CACHE_PAGES = 5;
-export const DEFAULT_HISTORY_PENDING_WRITES = 8;
+// IndexedDB commits are intentionally off-thread, but terminal output can
+// evict several pages during one browser task before any commit can finish.
+// Keep a bounded transient backlog large enough for ordinary PTY bursts so a
+// momentary storage delay does not invalidate otherwise durable history.
+export const DEFAULT_HISTORY_PENDING_WRITES = 32;
 export const DEFAULT_HISTORY_PENDING_READS = 5;
 export const DEFAULT_HISTORY_DISK_BYTES = 64 * 1024 * 1024;
 export const DEFAULT_HISTORY_DISK_PAGES = 8_192;

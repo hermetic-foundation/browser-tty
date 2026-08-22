@@ -95,6 +95,27 @@ describe("PagedScrollback", () => {
     expect(history.getRow(0)).toEqual(row(5));
   });
 
+  it("retains multi-page output bursts within the default write backlog", async () => {
+    const storage = new FakeStorage();
+    storage.holdWrites = true;
+    const history = new PagedScrollback({ pageRows: 2, storage });
+    const rows = Array.from({ length: 24 }, (_, index) => row(index));
+
+    history.append(rows);
+
+    expect(history.count).toBe(rows.length);
+    expect(history.stats()).toMatchObject({
+      droppedRows: 0,
+      pendingWrites: 12,
+      totalRows: rows.length,
+    });
+
+    storage.releaseWrites();
+    await history.awaitIdle();
+    await expect(history.prepare(rows.length - 2, 2)).resolves.toBe(true);
+    expect(history.getRow(rows.length - 1)).toEqual(row(0));
+  });
+
   it("invalidates cached generations synchronously on clear", async () => {
     const storage = new FakeStorage();
     const history = new PagedScrollback({ pageRows: 2, storage });

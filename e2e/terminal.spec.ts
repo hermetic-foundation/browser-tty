@@ -2268,6 +2268,71 @@ test("pages old styled history while bounding resident rows and preserving ancho
   await expect(terminal).toContainText("PTY_RESPONSE:pong");
 });
 
+test("loads cold scrollback across incremental wheel paging in both directions", async ({
+  page,
+}) => {
+  const token = "ARCHIVE_WHEEL";
+  const { terminal } = await openTerminal(page, "/?debug=1");
+  const baseline = await scrollbackStats(page);
+  const coldPages = 12;
+  const rowCount = baseline.hotRowLimit + baseline.pageRows * coldPages;
+
+  await sendDebugInput(page, `paged-history ${token} ${rowCount}\r`);
+  await expectTerminalTitle(
+    terminal,
+    new RegExp(`PAGED_READY:${token}:${rowCount}`),
+  );
+  await awaitScrollbackIdle(page);
+  const persisted = await scrollbackStats(page);
+  expect(persisted).toMatchObject({
+    degraded: false,
+    droppedRows: 0,
+    hotRows: persisted.hotRowLimit,
+    totalRows: baseline.totalRows + rowCount,
+  });
+  const rowHeight = await terminal
+    .locator(".terminal-row")
+    .first()
+    .evaluate((row) => row.getBoundingClientRect().height);
+  const wheelPage = rowHeight * persisted.pageRows;
+
+  await terminal.hover();
+  for (let pageIndex = 1; pageIndex <= coldPages; pageIndex += 1) {
+    const previousOffset = Number(
+      await terminal.getAttribute("data-scrollback-offset"),
+    );
+    await page.mouse.wheel(0, -wheelPage);
+    await expect
+      .poll(async () =>
+        Number(await terminal.getAttribute("data-scrollback-offset")),
+      )
+      .toBeGreaterThan(previousOffset);
+    await awaitScrollbackIdle(page);
+  }
+
+  const pagedRows = await activeRowTexts(page);
+  expect(pagedRows.some((row) => row.includes(`PAGED_${token}_`))).toBe(true);
+  const readsAtOldest = (await scrollbackStats(page)).diskReads;
+  expect(readsAtOldest).toBeGreaterThan(0);
+
+  for (let pageIndex = 1; pageIndex <= coldPages; pageIndex += 1) {
+    const previousOffset = Number(
+      await terminal.getAttribute("data-scrollback-offset"),
+    );
+    await page.mouse.wheel(0, wheelPage);
+    await expect
+      .poll(async () =>
+        Number(await terminal.getAttribute("data-scrollback-offset")),
+      )
+      .toBeLessThan(previousOffset);
+    await awaitScrollbackIdle(page);
+  }
+
+  expect((await scrollbackStats(page)).diskReads).toBeGreaterThan(
+    readsAtOldest,
+  );
+});
+
 test("physically clears disk history while keeping the live session", async ({
   page,
 }) => {
