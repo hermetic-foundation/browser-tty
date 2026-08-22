@@ -1,6 +1,9 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import WebSocket from "ws";
-import { encodeSequencedBytes } from "../shared/session-protocol.js";
+import {
+  encodeSequencedBytes,
+  SEQUENCE_HEADER_BYTES,
+} from "../shared/session-protocol.js";
 
 const READY_RGB = "rgb(135, 215, 135)";
 const TERMINAL_PORT = process.env.BROWSER_TTY_E2E_PORT;
@@ -9,6 +12,7 @@ const TERMINAL_ORIGIN = `http://127.0.0.1:${TERMINAL_PORT}`;
 const TERMINAL_WEBSOCKET_URL =
   `ws://127.0.0.1:${TERMINAL_PORT}/terminal?cols=80&rows=24`;
 const WIDE_OUTPUT = "PTY_UNICODE:A界B🙂C café";
+const PASSTHROUGH_TOGGLE = "Control+Alt+Shift+P";
 
 interface TerminalPage {
   input: Locator;
@@ -75,6 +79,16 @@ interface IndexedScrollbackFootprint {
   pageCount: number;
   pageIds: number[];
   sessionExists: boolean;
+}
+
+interface KeydownObservation {
+  altKey: boolean;
+  code: string;
+  ctrlKey: boolean;
+  defaultPrevented: boolean;
+  key: string;
+  metaKey: boolean;
+  shiftKey: boolean;
 }
 
 async function expectTerminalTitle(
@@ -260,6 +274,57 @@ async function failNextScrollbackStorage(
 
 function asciiHex(value: string): string {
   return Buffer.from(value, "ascii").toString("hex");
+}
+
+function recordPtyInputFrames(page: Page): string[] {
+  const payloads: string[] = [];
+  page.on("websocket", (socket) => {
+    socket.on("framesent", ({ payload }) => {
+      if (typeof payload === "string") return;
+      const framed = Buffer.from(payload);
+      if (framed.length < SEQUENCE_HEADER_BYTES) return;
+      payloads.push(framed.subarray(SEQUENCE_HEADER_BYTES).toString("hex"));
+    });
+  });
+  return payloads;
+}
+
+async function observeKeydowns(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const observations: KeydownObservation[] = [];
+    (
+      window as Window & {
+        __browserTtyKeydowns?: KeydownObservation[];
+      }
+    ).__browserTtyKeydowns = observations;
+    document.addEventListener("keydown", (event) => {
+      queueMicrotask(() => {
+        observations.push({
+          altKey: event.altKey,
+          code: event.code,
+          ctrlKey: event.ctrlKey,
+          defaultPrevented: event.defaultPrevented,
+          key: event.key,
+          metaKey: event.metaKey,
+          shiftKey: event.shiftKey,
+        });
+      });
+    });
+  });
+}
+
+async function keydownObservations(page: Page): Promise<KeydownObservation[]> {
+  return page.evaluate(() =>
+    (
+      window as Window & {
+        __browserTtyKeydowns?: KeydownObservation[];
+      }
+    ).__browserTtyKeydowns ?? [],
+  );
+}
+
+function hasModifiedKey(event: KeydownObservation): boolean {
+  return event.ctrlKey || event.altKey || event.metaKey;
 }
 
 async function terminalCellPoint(
@@ -766,9 +831,556 @@ test("routes keyboard input through the websocket and PTY", async ({ page }) => 
   await expect(terminal).toContainText("PTY_RESPONSE:pong");
 });
 
-test("routes Ctrl-C to the foreground PTY process with text selected", async ({
+test("leaves browser shortcuts unclaimed in browser mode", async ({
+  context,
   page,
 }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], {
+    origin: TERMINAL_ORIGIN,
+  });
+  const inputFrames = recordPtyInputFrames(page);
+  const { input, terminal } = await openTerminal(page);
+  await observeKeydowns(page);
+  await page.evaluate(() => {
+    (
+      window as Window & {
+        __browserTtyPastePrevented?: boolean;
+      }
+    ).__browserTtyPastePrevented = false;
+    document.addEventListener("paste", (event) => {
+      queueMicrotask(() => {
+        (
+          window as Window & {
+            __browserTtyPastePrevented?: boolean;
+          }
+        ).__browserTtyPastePrevented = event.defaultPrevented;
+      });
+    });
+  });
+
+  await expect(terminal).toHaveAttribute("data-keyboard-mode", "browser");
+  await expect(page.getByTestId("passthrough-indicator")).toBeHidden();
+  await expect(input).toHaveAttribute(
+    "aria-keyshortcuts",
+    "Control+Alt+Shift+P",
+  );
+  await expect(input).toHaveAttribute(
+    "aria-describedby",
+    "terminal-keyboard-help",
+  );
+  await expect(page.locator("#terminal-keyboard-help")).toContainText(
+    "Ctrl, Alt, and Super shortcuts stay with the browser",
+  );
+
+  await input.focus();
+  await page.evaluate(() => navigator.clipboard.writeText("browser-owned paste"));
+  const framesBeforePaste = inputFrames.length;
+  await page.keyboard.press("Control+v");
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (
+            window as Window & {
+              __browserTtyPastePrevented?: boolean;
+            }
+          ).__browserTtyPastePrevented,
+      ),
+    )
+    .toBe(false);
+  await expect
+    .poll(async () =>
+      (await keydownObservations(page)).findLast(
+        (event) => event.code === "KeyV" && event.ctrlKey,
+      ),
+    )
+    .toMatchObject({ defaultPrevented: false });
+  await page.waitForTimeout(50);
+  expect(inputFrames.slice(framesBeforePaste)).toEqual([]);
+  await expect(input).toHaveValue("");
+  await expect(terminal).not.toContainText("browser-owned paste");
+
+  const framesBeforeOptionText = inputFrames.length;
+  const optionTextPrevented = await input.evaluate((element) => {
+    const textarea = element as HTMLTextAreaElement;
+    const down = new KeyboardEvent("keydown", {
+      altKey: true,
+      bubbles: true,
+      cancelable: true,
+      code: "KeyO",
+      key: "ø",
+    });
+    textarea.dispatchEvent(down);
+    textarea.value = "ø";
+    textarea.dispatchEvent(
+      new InputEvent("input", {
+        bubbles: true,
+        data: "ø",
+        inputType: "insertText",
+      }),
+    );
+    textarea.dispatchEvent(
+      new KeyboardEvent("keyup", {
+        altKey: true,
+        bubbles: true,
+        cancelable: true,
+        code: "KeyO",
+        key: "ø",
+      }),
+    );
+    return down.defaultPrevented;
+  });
+  expect(optionTextPrevented).toBe(false);
+  await page.waitForTimeout(50);
+  expect(inputFrames.slice(framesBeforeOptionText)).toEqual([]);
+  await expect(input).toHaveValue("");
+
+  const framesBeforeAltGraph = inputFrames.length;
+  const altGraphPrevented = await input.evaluate((element) => {
+    const textarea = element as HTMLTextAreaElement;
+    const event = (
+      type: "keydown" | "keyup",
+      key: string,
+      code: string,
+      altKey: boolean,
+      ctrlKey: boolean,
+      altGraph: boolean,
+    ) => {
+      const keyboard = new KeyboardEvent(type, {
+        altKey,
+        bubbles: true,
+        cancelable: true,
+        code,
+        ctrlKey,
+        key,
+      });
+      if (altGraph) {
+        Object.defineProperty(keyboard, "getModifierState", {
+          value: (modifier: string) => modifier === "AltGraph",
+        });
+      }
+      textarea.dispatchEvent(keyboard);
+      return keyboard.defaultPrevented;
+    };
+    const prevented = [
+      event("keydown", "Control", "ControlLeft", false, true, false),
+      event("keydown", "AltGraph", "AltRight", true, true, true),
+      event("keydown", "@", "KeyQ", true, true, true),
+    ];
+    textarea.value = "@";
+    textarea.dispatchEvent(
+      new InputEvent("input", {
+        bubbles: true,
+        data: "@",
+        inputType: "insertText",
+      }),
+    );
+    event("keyup", "@", "KeyQ", true, true, true);
+    event("keyup", "AltGraph", "AltRight", false, true, true);
+    event("keyup", "Control", "ControlLeft", false, false, false);
+    return prevented;
+  });
+  expect(altGraphPrevented).toEqual([false, false, false]);
+  await expect
+    .poll(() => inputFrames.slice(framesBeforeAltGraph))
+    .toEqual([asciiHex("@")]);
+
+  const framesBeforeShortcut = inputFrames.length;
+  await page.keyboard.press("Control+f");
+
+  await expect
+    .poll(async () =>
+      (await keydownObservations(page)).findLast(
+        (event) => event.code === "KeyF" && event.ctrlKey,
+      ),
+    )
+    .toMatchObject({ defaultPrevented: false });
+  await page.waitForTimeout(100);
+  expect(inputFrames.slice(framesBeforeShortcut)).toEqual([]);
+});
+
+test("routes modified keys only in terminal passthrough", async ({ page }) => {
+  const inputFrames = recordPtyInputFrames(page);
+  const { input, terminal } = await openTerminal(page);
+  await observeKeydowns(page);
+  await sendCommand(page, input, "keyboard-on");
+  await expect(terminal).toContainText("KEYBOARD_ON_READY");
+  await input.focus();
+
+  await page.keyboard.press("Control+Enter");
+  await page.keyboard.press("Alt+Enter");
+  await page.keyboard.press("Meta+Enter");
+  await page.keyboard.press("Control+Digit1");
+  await page.keyboard.press("Control+Semicolon");
+  expect(await inputReports(page, terminal, "browser-mode", input)).toEqual([
+    asciiHex("\u001b[?7u"),
+  ]);
+
+  const framesBeforeEntry = inputFrames.length;
+  await page.keyboard.press(PASSTHROUGH_TOGGLE);
+  await expect(page.getByTestId("passthrough-indicator")).toBeVisible();
+  await expect(page.getByTestId("passthrough-indicator")).toContainText(
+    "Terminal passthrough active",
+  );
+  await expect(terminal).toHaveAttribute(
+    "data-keyboard-mode",
+    "passthrough",
+  );
+  await expect(page.getByTestId("passthrough-announcement")).toHaveText(
+    "Terminal passthrough mode active.",
+  );
+  await expect(page.locator("#terminal-keyboard-help")).toContainText(
+    "Ctrl, Alt, and Super shortcuts are sent to the terminal",
+  );
+  await expect(input).toBeFocused();
+  await page.waitForTimeout(50);
+  expect(inputFrames.slice(framesBeforeEntry)).toEqual([]);
+
+  const framesBeforeModifiedInput = inputFrames.length;
+  await page.keyboard.press("Control+Enter");
+  await page.keyboard.press("Alt+Enter");
+  await page.keyboard.press("Meta+Enter");
+  await page.keyboard.press("Control+Digit1");
+  await page.keyboard.press("Control+Semicolon");
+  await page.keyboard.press("Control+c");
+  await page.keyboard.press("Control+Shift+C");
+  await page.keyboard.press("Alt+x");
+  await page.keyboard.press("Meta+x");
+  await page.keyboard.press("Control+ArrowLeft");
+  await page.keyboard.press("Control+Shift+F10");
+  await page.keyboard.press("Control+ContextMenu");
+  await input.evaluate((element) => {
+    const extendedKeys: KeyboardEventInit[] = [
+      { key: "F13", code: "F13", ctrlKey: true },
+      { key: "Pause", code: "Pause", altKey: true },
+      {
+        key: "MediaPlayPause",
+        code: "MediaPlayPause",
+        ctrlKey: true,
+      },
+      { key: "End", code: "Numpad1", ctrlKey: true },
+    ];
+    for (const init of extendedKeys) {
+      element.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          ...init,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      element.dispatchEvent(
+        new KeyboardEvent("keyup", {
+          ...init,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    }
+  });
+  const expectedPassthroughInput = [
+    "\u001b[13;5u",
+    "\u001b[13;3u",
+    "\u001b[13;9u",
+    "\u001b[49;5u",
+    "\u001b[49;5:3u",
+    "\u001b[59;5u",
+    "\u001b[59;5:3u",
+    "\u001b[99;5u",
+    "\u001b[99;5:3u",
+    "\u001b[99:67;6u",
+    "\u001b[99:67;6:3u",
+    "\u001b[120;3u",
+    "\u001b[120;3:3u",
+    "\u001b[120;9u",
+    "\u001b[120;9:3u",
+    "\u001b[1;5D",
+    "\u001b[1;5:3D",
+    "\u001b[21;6~",
+    "\u001b[21;6:3~",
+    "\u001b[29;5~",
+    "\u001b[29;5:3~",
+    "\u001b[57376;5u",
+    "\u001b[57376;5:3u",
+    "\u001b[57362;3u",
+    "\u001b[57362;3:3u",
+    "\u001b[57430;5u",
+    "\u001b[57430;5:3u",
+    "\u001b[57424;5u",
+    "\u001b[57424;5:3u",
+  ].map(asciiHex);
+  await expect
+    .poll(() => inputFrames.slice(framesBeforeModifiedInput))
+    .toEqual(expectedPassthroughInput);
+  expect(await inputReports(page, terminal, "passthrough-mode", input)).toEqual(
+    expectedPassthroughInput,
+  );
+
+  await sendCommand(page, input, "focus-on");
+  await expect(terminal).toContainText("FOCUS_ON_READY");
+  const framesBeforeKeyboardExit = inputFrames.length;
+  await page.keyboard.press(PASSTHROUGH_TOGGLE);
+  await expect(page.getByTestId("passthrough-indicator")).toBeHidden();
+  await expect(terminal).toHaveAttribute("data-keyboard-mode", "browser");
+  await expect(page.locator("#terminal-keyboard-help")).toContainText(
+    "Ctrl, Alt, and Super shortcuts stay with the browser",
+  );
+  await expect(input).toBeFocused();
+  await page.waitForTimeout(50);
+  expect(inputFrames.slice(framesBeforeKeyboardExit)).toEqual([]);
+
+  const observations = await keydownObservations(page);
+  const enterObservations = observations.filter(
+    (event) => event.key === "Enter" && hasModifiedKey(event),
+  );
+  expect(enterObservations.slice(0, 3)).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ ctrlKey: true, defaultPrevented: false }),
+      expect.objectContaining({ altKey: true, defaultPrevented: false }),
+      expect.objectContaining({ metaKey: true, defaultPrevented: false }),
+    ]),
+  );
+  expect(enterObservations.slice(3)).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ ctrlKey: true, defaultPrevented: true }),
+      expect.objectContaining({ altKey: true, defaultPrevented: true }),
+      expect.objectContaining({ metaKey: true, defaultPrevented: true }),
+    ]),
+  );
+  expect(
+    observations
+      .filter((event) => event.code === "KeyP")
+      .every((event) => event.defaultPrevented),
+  ).toBe(true);
+
+  await page.keyboard.press(PASSTHROUGH_TOGGLE);
+  await expect(page.getByTestId("passthrough-indicator")).toBeVisible();
+  const framesBeforeClickExit = inputFrames.length;
+  await page.getByTestId("passthrough-exit").click();
+  await expect(page.getByTestId("passthrough-indicator")).toBeHidden();
+  await expect(terminal).toHaveAttribute("data-keyboard-mode", "browser");
+  await expect(page.getByTestId("passthrough-announcement")).toHaveText(
+    "Browser shortcut mode active.",
+  );
+  await expect(input).toBeFocused();
+  await page.waitForTimeout(50);
+  expect(inputFrames.slice(framesBeforeClickExit)).toEqual([]);
+});
+
+test("reports all keys and associated text without leaking the toggle", async ({
+  page,
+}) => {
+  const inputFrames = recordPtyInputFrames(page);
+  const { input, terminal } = await openTerminal(page, "/?debug=1");
+  await sendCommand(page, input, "keyboard-all");
+  await expect(terminal).toContainText("KEYBOARD_ALL_READY");
+  expect(await inputReports(page, terminal, "keyboard-all-ready")).toEqual([
+    asciiHex("\u001b[?31u"),
+  ]);
+  await input.focus();
+
+  const framesBeforeBrowserShortcut = inputFrames.length;
+  await page.keyboard.down("Shift");
+  await page.keyboard.down("Control");
+  await page.keyboard.press("c");
+  await page.keyboard.up("Control");
+  await page.keyboard.up("Shift");
+  await page.waitForTimeout(50);
+  expect(inputFrames.slice(framesBeforeBrowserShortcut)).toEqual([]);
+
+  const framesBeforeEntry = inputFrames.length;
+  await page.keyboard.press(PASSTHROUGH_TOGGLE);
+  await expect(page.getByTestId("passthrough-indicator")).toBeVisible();
+  await page.waitForTimeout(50);
+  expect(inputFrames.slice(framesBeforeEntry)).toEqual([]);
+
+  const framesBeforeKeys = inputFrames.length;
+  await page.keyboard.press("a");
+  await page.keyboard.press("Shift+A");
+  const protocolKeysPrevented = await input.evaluate((element) => {
+    const textarea = element as HTMLTextAreaElement;
+    const dispatch = (
+      type: "keydown" | "keyup",
+      init: KeyboardEventInit,
+      activeLock?: "CapsLock",
+    ) => {
+      const event = new KeyboardEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      });
+      if (activeLock !== undefined) {
+        Object.defineProperty(event, "getModifierState", {
+          value: (modifier: string) => modifier === activeLock,
+        });
+      }
+      textarea.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    return [
+      dispatch("keydown", { code: "Numpad1", key: "1", location: 3 }),
+      dispatch("keyup", { code: "Numpad1", key: "1", location: 3 }),
+      dispatch("keydown", { code: "KeyA", key: "a", metaKey: true }),
+      dispatch("keyup", { code: "KeyA", key: "a", metaKey: true }),
+      dispatch("keydown", { code: "ArrowUp", key: "ArrowUp" }, "CapsLock"),
+      dispatch("keyup", { code: "ArrowUp", key: "ArrowUp" }, "CapsLock"),
+      dispatch("keydown", { code: "Numpad5", key: "Clear", location: 3 }),
+      dispatch("keyup", { code: "Numpad5", key: "Clear", location: 3 }),
+    ];
+  });
+  expect(protocolKeysPrevented).toEqual(Array(8).fill(true));
+  const expectedReports = [
+    "\u001b[97;;97u",
+    "\u001b[97;1:3u",
+    "\u001b[57441;2u",
+    "\u001b[97:65;2;65u",
+    "\u001b[97:65;2:3u",
+    "\u001b[57441;1:3u",
+    "\u001b[57400;;49u",
+    "\u001b[57400;1:3u",
+    "\u001b[97;9u",
+    "\u001b[97;9:3u",
+    "\u001b[1;65A",
+    "\u001b[1;65:3A",
+    "\u001b[57427u",
+    "\u001b[57427;1:3u",
+  ].map(asciiHex);
+  await expect
+    .poll(() => inputFrames.slice(framesBeforeKeys))
+    .toEqual(expectedReports);
+  expect(await inputReports(page, terminal, "keyboard-all-input")).toEqual(
+    expectedReports,
+  );
+
+  const framesBeforeBlur = inputFrames.length;
+  await input.focus();
+  await page.keyboard.down("b");
+  await input.evaluate((element: HTMLTextAreaElement) => element.blur());
+  await input.focus();
+  await page.keyboard.up("b");
+  const expectedBlurReports = [
+    "\u001b[98;;98u",
+    "\u001b[98;1:3u",
+  ].map(asciiHex);
+  await expect
+    .poll(() => inputFrames.slice(framesBeforeBlur))
+    .toEqual(expectedBlurReports);
+  expect(await inputReports(page, terminal, "keyboard-all-blur")).toEqual(
+    expectedBlurReports,
+  );
+
+  const framesBeforeExit = inputFrames.length;
+  await page.keyboard.press(PASSTHROUGH_TOGGLE);
+  await expect(page.getByTestId("passthrough-indicator")).toBeHidden();
+  await expect(terminal).toHaveAttribute("data-keyboard-mode", "browser");
+  await page.waitForTimeout(50);
+  expect(inputFrames.slice(framesBeforeExit)).toEqual([]);
+});
+
+test("does not persist passthrough across reload or a new session", async ({
+  context,
+  page,
+}) => {
+  const inputFrames = recordPtyInputFrames(page);
+  let { input, terminal } = await openTerminal(page);
+
+  await page.keyboard.press(PASSTHROUGH_TOGGLE);
+  await expect(page.getByTestId("passthrough-indicator")).toBeVisible();
+  await page.reload();
+
+  input = page.getByTestId("terminal-input");
+  terminal = page.getByTestId("terminal");
+  await expect(page.getByTestId("connection-status")).toContainText(
+    /connected/i,
+  );
+  await expect(terminal).toContainText("PTY_READY");
+  await expect(page.getByTestId("passthrough-indicator")).toBeHidden();
+  await expect(terminal).toHaveAttribute("data-keyboard-mode", "browser");
+  await observeKeydowns(page);
+  await input.focus();
+
+  const framesBeforeShortcut = inputFrames.length;
+  await page.keyboard.press("Control+Enter");
+  await page.waitForTimeout(50);
+  expect(inputFrames.slice(framesBeforeShortcut)).toEqual([]);
+  await expect
+    .poll(async () =>
+      (await keydownObservations(page)).findLast(
+        (event) => event.key === "Enter" && event.ctrlKey,
+      ),
+    )
+    .toMatchObject({ defaultPrevented: false });
+
+  await page.keyboard.press(PASSTHROUGH_TOGGLE);
+  await expect(page.getByTestId("passthrough-indicator")).toBeVisible();
+  await page.evaluate(() => {
+    window.location.hash = "keyboard-navigation";
+  });
+  await expect(page.getByTestId("passthrough-indicator")).toBeHidden();
+  await expect(terminal).toHaveAttribute("data-keyboard-mode", "browser");
+  await page.keyboard.press(PASSTHROUGH_TOGGLE);
+  await expect(page.getByTestId("passthrough-indicator")).toBeVisible();
+  const opened = await context.newPage();
+  try {
+    const { terminal: openedTerminal } = await openTerminal(opened);
+    await expect(opened.getByTestId("passthrough-indicator")).toBeHidden();
+    await expect(openedTerminal).toHaveAttribute(
+      "data-keyboard-mode",
+      "browser",
+    );
+  } finally {
+    await opened.close();
+  }
+});
+
+test("releases a reported held key before reload", async ({ page }) => {
+  const inputFrames = recordPtyInputFrames(page);
+  let { input, terminal } = await openTerminal(page, "/?debug=1");
+  await sendCommand(page, input, "keyboard-all");
+  await expect(terminal).toContainText("KEYBOARD_ALL_READY");
+  expect(await inputReports(page, terminal, "reload-held-ready")).toEqual([
+    asciiHex("\u001b[?31u"),
+  ]);
+  await input.focus();
+
+  const framesBeforeHeldKey = inputFrames.length;
+  const press = asciiHex("\u001b[98;;98u");
+  const release = asciiHex("\u001b[98;1:3u");
+  await page.keyboard.down("b");
+  await expect
+    .poll(() => inputFrames.slice(framesBeforeHeldKey))
+    .toContain(press);
+
+  await page.reload();
+  input = page.getByTestId("terminal-input");
+  terminal = page.getByTestId("terminal");
+  await expect(page.getByTestId("connection-status")).toContainText(
+    /connected/i,
+  );
+  await expect(terminal).toContainText("PTY_READY");
+  await input.focus();
+  await page.keyboard.up("b");
+  await expect
+    .poll(
+      () =>
+        inputFrames
+          .slice(framesBeforeHeldKey)
+          .filter((frame) => frame === release).length,
+    )
+    .toBe(1);
+  const lifecycleFrames = inputFrames.slice(framesBeforeHeldKey);
+  expect(lifecycleFrames.indexOf(press)).toBeGreaterThanOrEqual(0);
+  expect(lifecycleFrames.indexOf(release)).toBeGreaterThan(
+    lifecycleFrames.indexOf(press),
+  );
+});
+
+test("copies with Ctrl-C by default and interrupts in passthrough", async ({
+  context,
+  page,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], {
+    origin: TERMINAL_ORIGIN,
+  });
   const { input, terminal } = await openTerminal(page);
   const status = page.getByTestId("connection-status");
 
@@ -793,6 +1405,17 @@ test("routes Ctrl-C to the foreground PTY process with text selected", async ({
   await expect(input).not.toBeFocused();
   await page.keyboard.press("Control+c");
 
+  await expect
+    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+    .toContain("PTY_INTERRUPT");
+  await page.waitForTimeout(150);
+  await expect(terminal).not.toContainText("PTY_INTERRUPT:SIGINT");
+
+  await page.keyboard.press(PASSTHROUGH_TOGGLE);
+  await expect(page.getByTestId("passthrough-indicator")).toBeVisible();
+  await expect(input).toBeFocused();
+  await page.keyboard.press("Control+c");
+
   await expect(terminal).toContainText("PTY_INTERRUPT:SIGINT");
   await expect(input).toBeFocused();
   await sendCommand(page, input, "ping");
@@ -809,6 +1432,7 @@ test("interrupts a foreground process during unbounded output", async ({
   await sendCommand(page, input, "interrupt-flood");
   await expectTerminalTitle(terminal, /INTERRUPT_FLOOD_READY/);
   await page.waitForTimeout(250);
+  await page.keyboard.press(PASSTHROUGH_TOGGLE);
   await page.keyboard.press("Control+c");
 
   await expectTerminalTitle(terminal, /INTERRUPT_FLOOD_STOPPED/, 5_000);
@@ -1335,6 +1959,57 @@ test("opens and dismisses clipboard actions from the keyboard", async ({
   await page.keyboard.press("Escape");
   await expect(menu).toBeHidden();
   await expect(input).toBeFocused();
+});
+
+test("keeps modified context-menu navigation browser-first until passthrough", async ({
+  page,
+}) => {
+  const inputFrames = recordPtyInputFrames(page);
+  const { input, terminal } = await openTerminal(page);
+  await observeKeydowns(page);
+  await sendCommand(page, input, "keyboard-on");
+  await expect(terminal).toContainText("KEYBOARD_ON_READY");
+  expect(await inputReports(page, terminal, "context-menu-ready", input)).toEqual(
+    [asciiHex("\u001b[?7u")],
+  );
+
+  await page.keyboard.press("Shift+F10");
+  const menu = page.getByTestId("terminal-context-menu");
+  await expect(menu).toBeVisible();
+  const framesBeforeBrowserShortcut = inputFrames.length;
+  await page.keyboard.press("Control+ArrowDown");
+  await expect(menu).toBeVisible();
+  await expect
+    .poll(async () =>
+      (await keydownObservations(page)).findLast(
+        (event) => event.code === "ArrowDown" && event.ctrlKey,
+      ),
+    )
+    .toMatchObject({ defaultPrevented: false });
+  await page.waitForTimeout(50);
+  expect(inputFrames.slice(framesBeforeBrowserShortcut)).toEqual([]);
+
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  await expect(input).toBeFocused();
+  await page.keyboard.press(PASSTHROUGH_TOGGLE);
+  await expect(page.getByTestId("passthrough-indicator")).toBeVisible();
+  await page.keyboard.press("Shift+F10");
+  await expect(menu).toBeVisible();
+
+  const framesBeforeTerminalShortcut = inputFrames.length;
+  await page.keyboard.press("Control+ArrowDown");
+  const expectedReports = [
+    asciiHex("\u001b[1;5B"),
+    asciiHex("\u001b[1;5:3B"),
+  ];
+  await expect
+    .poll(() => inputFrames.slice(framesBeforeTerminalShortcut))
+    .toEqual(expectedReports);
+  await expect(menu).toBeHidden();
+  await expect(input).toBeFocused();
+  expect(await inputReports(page, terminal, "context-menu-passthrough", input))
+    .toEqual(expectedReports);
 });
 
 test("reports SGR press and release without motion in mode 1000", async ({

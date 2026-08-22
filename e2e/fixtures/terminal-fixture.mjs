@@ -15,7 +15,7 @@ const DEFAULT_COLOR_REPORTS = [
   "\u001b]11;rgb:0b0b/0e0e/1414\u001b\\",
 ];
 const INPUT_REPORT_PATTERN =
-  /\u001b\](?:10|11);rgb:[0-9a-f]{4}\/[0-9a-f]{4}\/[0-9a-f]{4}\u001b\\|\u001b\[\d+;\d+R|\u001b\[<\d+;\d+;\d+[Mm]|\u001b\[[IO]|\u001b\[\?\d+u|\u001b\[13;\d+(?::\d+)?u/g;
+  /\u001b\](?:10|11);rgb:[0-9a-f]{4}\/[0-9a-f]{4}\/[0-9a-f]{4}\u001b\\|\u001b\[\d+;\d+R|\u001b\[<\d+;\d+;\d+[Mm]|\u001b\[[IO]|\u001b\[\?\d+u|\u001b\[\d+(?::\d*){0,2}(?:;\d*(?::\d+)?)?(?:;\d+(?::\d+)*)?u|\u001b\[\d+;\d+(?::\d+)?[~A-DHFPQS]/g;
 const WIDE_TEXT = "A界B🙂C café";
 const SCENARIO_INTERVAL_MS = 24;
 const MAX_HISTORY_ROWS = 2_000;
@@ -789,6 +789,12 @@ function respond(line) {
     return;
   }
 
+  if (command === "keyboard-all") {
+    process.stdout.write("\u001b[>31u\u001b[?u");
+    writeLine("KEYBOARD_ALL_READY");
+    return;
+  }
+
   if (command === "keyboard-off") {
     process.stdout.write("\u001b[<u\u001b[?u");
     writeLine("KEYBOARD_OFF_READY");
@@ -1127,10 +1133,7 @@ function inputReportPrefixLength(value) {
   const suffix = value.slice(escapeIndex);
   if (
     suffix === "\u001b" ||
-    suffix === "\u001b[" ||
-    suffix === "\u001b[<" ||
-    /^\u001b\[<\d+(?:;\d*)?(?:;\d*)?$/.test(suffix) ||
-    /^\u001b\[(?:\?|13;)?\d*(?:;\d*)?(?::\d*)?[R]?$/.test(suffix)
+    /^\u001b\[\??[0-9;:<]*$/.test(suffix)
   ) {
     return suffix.length;
   }

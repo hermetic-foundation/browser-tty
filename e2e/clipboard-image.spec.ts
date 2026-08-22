@@ -110,7 +110,7 @@ test("orders clipboard text before image paths in one bracketed paste", async ({
   await context.grantPermissions(["clipboard-read", "clipboard-write"], {
     origin: TERMINAL_ORIGIN,
   });
-  const { input, terminal } = await openTerminal(page);
+  const { terminal } = await openTerminal(page);
   await page.evaluate(async ({ image, text }) => {
     const bytes = Uint8Array.from(atob(image), (value) => value.charCodeAt(0));
     await navigator.clipboard.write([
@@ -121,8 +121,11 @@ test("orders clipboard text before image paths in one bracketed paste", async ({
     ]);
   }, { image: PNG_BASE64, text: "clipboard caption" });
 
-  await input.focus();
-  await page.keyboard.press("Control+V");
+  await terminal.click({ button: "right", position: { x: 40, y: 40 } });
+  await page
+    .getByTestId("terminal-context-menu")
+    .getByRole("menuitem", { name: "Paste" })
+    .click();
   await expect(terminal).toContainText(/PTY_PASTE:"clipboard caption '.*\.png'"/);
 });
 
