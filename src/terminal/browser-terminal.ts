@@ -43,6 +43,10 @@ interface TerminalElements {
   input: HTMLTextAreaElement;
   status: HTMLElement;
   pasteStatus: HTMLElement;
+  keyboardHelp: HTMLElement;
+  passthroughIndicator: HTMLElement;
+  passthroughExit: HTMLButtonElement;
+  passthroughAnnouncement: HTMLElement;
 }
 
 interface PendingTerminalRender {
@@ -78,13 +82,24 @@ function createTerminalElements(container: HTMLElement): TerminalElements {
   container.innerHTML = `
     <section class="terminal-shell" aria-labelledby="terminal-title">
       <h1 class="sr-only" id="terminal-title">browser-tty</h1>
-      <div class="terminal" data-testid="terminal" role="application" aria-label="Terminal">
+      <p class="sr-only" id="terminal-keyboard-help">
+        Ctrl, Alt, and Super shortcuts stay with the browser. Press Ctrl+Alt+Shift+P to toggle terminal passthrough.
+      </p>
+      <div
+        class="terminal"
+        data-testid="terminal"
+        data-keyboard-mode="browser"
+        role="application"
+        aria-label="Terminal"
+      >
         <div class="terminal-screen">
           <div class="terminal-rows" aria-label="Terminal output" aria-live="polite"></div>
           <textarea
             class="terminal-input"
             data-testid="terminal-input"
             aria-label="Terminal input"
+            aria-describedby="terminal-keyboard-help"
+            aria-keyshortcuts="Control+Alt+Shift+P"
             autocapitalize="off"
             autocomplete="off"
             autocorrect="off"
@@ -106,6 +121,26 @@ function createTerminalElements(container: HTMLElement): TerminalElements {
           hidden
         ></div>
       </div>
+      <div
+        class="passthrough-indicator"
+        data-testid="passthrough-indicator"
+        hidden
+      >
+        <span>Terminal passthrough active</span>
+        <button
+          class="passthrough-exit"
+          data-testid="passthrough-exit"
+          type="button"
+          aria-label="Exit terminal passthrough mode"
+          aria-keyshortcuts="Control+Alt+Shift+P"
+        >Exit</button>
+      </div>
+      <div
+        class="sr-only"
+        data-testid="passthrough-announcement"
+        role="status"
+        aria-live="polite"
+      ></div>
     </section>
   `;
 
@@ -115,10 +150,42 @@ function createTerminalElements(container: HTMLElement): TerminalElements {
   const input = container.querySelector<HTMLTextAreaElement>(".terminal-input");
   const status = container.querySelector<HTMLElement>(".connection-status");
   const pasteStatus = container.querySelector<HTMLElement>(".paste-status");
-  if (!root || !screen || !rows || !input || !status || !pasteStatus) {
+  const keyboardHelp = container.querySelector<HTMLElement>(
+    "#terminal-keyboard-help",
+  );
+  const passthroughIndicator =
+    container.querySelector<HTMLElement>(".passthrough-indicator");
+  const passthroughExit =
+    container.querySelector<HTMLButtonElement>(".passthrough-exit");
+  const passthroughAnnouncement = container.querySelector<HTMLElement>(
+    "[data-testid='passthrough-announcement']",
+  );
+  if (
+    !root ||
+    !screen ||
+    !rows ||
+    !input ||
+    !status ||
+    !pasteStatus ||
+    !keyboardHelp ||
+    !passthroughIndicator ||
+    !passthroughExit ||
+    !passthroughAnnouncement
+  ) {
     throw new Error("Unable to create terminal elements");
   }
-  return { root, screen, rows, input, status, pasteStatus };
+  return {
+    root,
+    screen,
+    rows,
+    input,
+    status,
+    pasteStatus,
+    keyboardHelp,
+    passthroughIndicator,
+    passthroughExit,
+    passthroughAnnouncement,
+  };
 }
 
 export function shellQuotePath(path: string): string {
@@ -196,8 +263,19 @@ export class BrowserTerminal {
     this.elements.root.addEventListener("wheel", this.onWheel, {
       passive: false,
     });
+    this.elements.passthroughExit.addEventListener(
+      "click",
+      this.onPassthroughExit,
+    );
+    this.elements.passthroughExit.addEventListener(
+      "mousedown",
+      this.onPassthroughExitMouseDown,
+    );
     window.addEventListener("online", this.onWake);
-    window.addEventListener("pageshow", this.onWake);
+    window.addEventListener("pageshow", this.onPageShow);
+    window.addEventListener("pagehide", this.onNavigation);
+    window.addEventListener("hashchange", this.onNavigation);
+    window.addEventListener("popstate", this.onNavigation);
     document.addEventListener("visibilitychange", this.onVisibilityChange);
   }
 
@@ -249,6 +327,8 @@ export class BrowserTerminal {
           sendProtocol: (data) => this.socket.sendInput(data),
           paste: (text, images) => this.pasteClipboard(text, images),
           onPasteError: (message) => this.showPasteStatus(message, true),
+          onPassthroughModeChange: (active) =>
+            this.setPassthroughMode(active),
           copyNewSessionAddress: (clipboard) =>
             this.newSessionSource().then((source) =>
               copyNewSessionAddress(
@@ -308,8 +388,19 @@ export class BrowserTerminal {
     this.renderer?.destroy();
     this.renderer = undefined;
     this.elements.root.removeEventListener("wheel", this.onWheel);
+    this.elements.passthroughExit.removeEventListener(
+      "click",
+      this.onPassthroughExit,
+    );
+    this.elements.passthroughExit.removeEventListener(
+      "mousedown",
+      this.onPassthroughExitMouseDown,
+    );
     window.removeEventListener("online", this.onWake);
-    window.removeEventListener("pageshow", this.onWake);
+    window.removeEventListener("pageshow", this.onPageShow);
+    window.removeEventListener("pagehide", this.onNavigation);
+    window.removeEventListener("hashchange", this.onNavigation);
+    window.removeEventListener("popstate", this.onNavigation);
     document.removeEventListener("visibilitychange", this.onVisibilityChange);
     if (this.pasteStatusTimer !== undefined)
       clearTimeout(this.pasteStatusTimer);
@@ -320,9 +411,43 @@ export class BrowserTerminal {
     this.socket.checkConnection();
   };
 
+  private readonly onPageShow = (): void => {
+    this.onNavigation();
+    this.socket.checkConnection();
+  };
+
+  private readonly onNavigation = (): void => {
+    this.input?.releasePressedKeys();
+    this.input?.setPassthroughMode(false);
+  };
+
   private readonly onVisibilityChange = (): void => {
     if (document.visibilityState === "visible") this.socket.checkConnection();
   };
+
+  private readonly onPassthroughExit = (): void => {
+    this.input?.setPassthroughMode(false);
+    this.input?.focus();
+  };
+
+  private readonly onPassthroughExitMouseDown = (event: MouseEvent): void => {
+    // Keep DEC focus reporting stable while the pointer activates this local
+    // control. The click still fires and returns focus to terminal input.
+    event.preventDefault();
+  };
+
+  private setPassthroughMode(active: boolean): void {
+    const mode = active ? "passthrough" : "browser";
+    if (this.elements.root.dataset.keyboardMode === mode) return;
+    this.elements.root.dataset.keyboardMode = mode;
+    this.elements.passthroughIndicator.hidden = !active;
+    this.elements.keyboardHelp.textContent = active
+      ? "Terminal passthrough is active. Ctrl, Alt, and Super shortcuts are sent to the terminal. Press Ctrl+Alt+Shift+P or use the Exit button to return to browser shortcut mode."
+      : "Ctrl, Alt, and Super shortcuts stay with the browser. Press Ctrl+Alt+Shift+P to toggle terminal passthrough.";
+    this.elements.passthroughAnnouncement.textContent = active
+      ? "Terminal passthrough mode active."
+      : "Browser shortcut mode active.";
+  }
 
   private observeSize(): void {
     this.resizeObserver = new ResizeObserver(() => {
@@ -789,6 +914,7 @@ export class BrowserTerminal {
   private finishInput(): void {
     this.input?.destroy();
     this.input = undefined;
+    this.setPassthroughMode(false);
   }
 
   private setConnectionState(state: ConnectionState, detail?: string): void {

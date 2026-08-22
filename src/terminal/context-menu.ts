@@ -9,6 +9,20 @@ export interface TerminalClipboardItem {
   getType(type: string): Promise<Blob>;
 }
 
+type ContextMenuKey = Pick<
+  KeyboardEvent,
+  "altKey" | "ctrlKey" | "key" | "metaKey"
+>;
+
+export function isContextMenuNavigationKey(event: ContextMenuKey): boolean {
+  if (event.altKey || event.ctrlKey || event.metaKey) return false;
+  return (
+    event.key === "Escape" ||
+    event.key === "ArrowDown" ||
+    event.key === "ArrowUp"
+  );
+}
+
 export function terminalSelectionText(
   root: Pick<HTMLElement, "contains">,
   selection: Pick<
@@ -261,13 +275,16 @@ export class TerminalContextMenu {
 
   private readonly onDocumentKeyDown = (event: KeyboardEvent): void => {
     if (this.menu.hidden) return;
+    // Shortcut-modified keys belong to the browser in browser mode and to the
+    // terminal input router in passthrough mode. Leave them untouched here so
+    // the mode owner later in the event path can make that decision.
+    if (!isContextMenuNavigationKey(event)) return;
     if (event.key === "Escape") {
       event.preventDefault();
       this.close();
       this.options.focusTerminal();
       return;
     }
-    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
     event.preventDefault();
     const items = this.enabledItems();
     if (items.length === 0) return;

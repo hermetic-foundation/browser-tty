@@ -2,8 +2,9 @@ import type { TerminalCore } from "@wterm/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   TerminalInput,
+  hasShortcutModifier,
   isAltGraph,
-  isPlainInterrupt,
+  isPassthroughToggle,
   keyToSequence,
   prepareNativeSelection,
   preparePaste,
@@ -162,6 +163,7 @@ function pointerInputFixture(
     sgr: boolean;
     focus: boolean;
     keyboardFlags?: number;
+    onPassthroughModeChange?: (active: boolean) => void;
   },
 ) {
   const document = new FakeDocument();
@@ -171,6 +173,7 @@ function pointerInputFixture(
   const protocol: (string | Uint8Array)[] = [];
   const transmissions: (string | Uint8Array)[] = [];
   const core = {
+    bracketedPaste: () => false,
     cursorKeysApp: () => false,
     focusEvents: () => tracking.focus,
     keyboardEnhancementFlags: () => tracking.keyboardFlags ?? 0,
@@ -196,6 +199,11 @@ function pointerInputFixture(
         protocol.push(data);
         transmissions.push(data);
       },
+      ...(tracking.onPassthroughModeChange === undefined
+        ? {}
+        : {
+            onPassthroughModeChange: tracking.onPassthroughModeChange,
+          }),
     },
   );
   return { document, input, protocol, root, sent, textarea, transmissions };
@@ -210,30 +218,92 @@ describe("terminal keyboard input", () => {
     expect(keyToSequence(stroke("Home"), true)).toBe("\u001bOH");
   });
 
-  it("maps control and alt combinations", () => {
+  it("uses legacy Ctrl and Alt mappings while preserving Super", () => {
     expect(keyToSequence(stroke("c", { ctrlKey: true }))).toBe("\u0003");
     expect(keyToSequence(stroke(" ", { ctrlKey: true }))).toBe("\u0000");
+    expect(keyToSequence(stroke("1", { ctrlKey: true }))).toBe("1");
+    expect(keyToSequence(stroke("2", { ctrlKey: true }))).toBe("\u0000");
+    expect(keyToSequence(stroke(";", { ctrlKey: true }))).toBe(";");
     expect(keyToSequence(stroke("x", { altKey: true }))).toBe("\u001bx");
+    expect(keyToSequence(stroke("x", { metaKey: true }))).toBe(
+      "\u001b[120;9u",
+    );
+    expect(
+      keyToSequence(stroke("c", { ctrlKey: true, altKey: true })),
+    ).toBe("\u001b\u0003");
+    expect(
+      keyToSequence(stroke(" ", { ctrlKey: true, shiftKey: true })),
+    ).toBe("\u0000");
+    expect(
+      keyToSequence(
+        stroke(" ", { altKey: true, ctrlKey: true, shiftKey: true }),
+      ),
+    ).toBe("\u001b\u0000");
   });
 
-  it("recognizes only unmodified Ctrl-C as an interrupt fallback", () => {
-    expect(isPlainInterrupt(stroke("c", { ctrlKey: true }))).toBe(true);
+  it("recognizes shortcut modifiers and only the exact passthrough toggle", () => {
+    expect(hasShortcutModifier(stroke("c", { ctrlKey: true }))).toBe(true);
+    expect(hasShortcutModifier(stroke("x", { altKey: true }))).toBe(true);
+    expect(hasShortcutModifier(stroke("x", { metaKey: true }))).toBe(true);
+    expect(hasShortcutModifier(stroke("X", { shiftKey: true }))).toBe(false);
     expect(
-      isPlainInterrupt(stroke("C", { ctrlKey: true, shiftKey: true })),
+      isPassthroughToggle(
+        stroke("P", { altKey: true, ctrlKey: true, shiftKey: true }),
+      ),
+    ).toBe(true);
+    expect(
+      isPassthroughToggle(
+        stroke("P", {
+          altKey: true,
+          ctrlKey: true,
+          metaKey: true,
+          shiftKey: true,
+        }),
+      ),
     ).toBe(false);
     expect(
-      isPlainInterrupt(stroke("c", { ctrlKey: true, altKey: true })),
+      isPassthroughToggle(
+        stroke("P", {
+          altKey: true,
+          ctrlKey: true,
+          shiftKey: true,
+          getModifierState: (modifier) => modifier === "AltGraph",
+        }),
+      ),
     ).toBe(false);
-    expect(isPlainInterrupt(stroke("c", { metaKey: true }))).toBe(false);
   });
 
   it("maps editing and paging keys", () => {
     expect(keyToSequence(stroke("Enter"))).toBe("\r");
     expect(keyToSequence(stroke("Enter", { shiftKey: true }))).toBe("\r");
     expect(keyToSequence(stroke("Backspace"))).toBe("\u007f");
+    expect(keyToSequence(stroke("Backspace", { ctrlKey: true }))).toBe(
+      "\u0008",
+    );
     expect(keyToSequence(stroke("Tab", { shiftKey: true }))).toBe("\u001b[Z");
+    expect(
+      keyToSequence(stroke("Tab", { ctrlKey: true, shiftKey: true })),
+    ).toBe("\u001b[9;6u");
     expect(keyToSequence(stroke("Delete"))).toBe("\u001b[3~");
     expect(keyToSequence(stroke("PageDown"))).toBe("\u001b[6~");
+  });
+
+  it("encodes modified functional keys with canonical CSI parameters", () => {
+    expect(keyToSequence(stroke("ArrowLeft", { ctrlKey: true }))).toBe(
+      "\u001b[1;5D",
+    );
+    expect(
+      keyToSequence(stroke("ArrowLeft", { altKey: true }), true),
+    ).toBe("\u001b[1;3D");
+    expect(keyToSequence(stroke("Home", { metaKey: true }))).toBe(
+      "\u001b[1;9H",
+    );
+    expect(keyToSequence(stroke("F3", { ctrlKey: true }))).toBe(
+      "\u001b[13;5~",
+    );
+    expect(keyToSequence(stroke("F5", { shiftKey: true }))).toBe(
+      "\u001b[15;2~",
+    );
   });
 
   it("repeats an effective Backspace mapped from a non-repeating key", () => {
@@ -290,7 +360,7 @@ describe("terminal keyboard input", () => {
     vi.useRealTimers();
   });
 
-  it("reports modified Enter after progressive keyboard negotiation", () => {
+  it("disambiguates modified ASCII keys after keyboard negotiation", () => {
     expect(
       keyToSequence(stroke("Enter", { shiftKey: true }), false, 7),
     ).toBe("\u001b[13;2u");
@@ -305,6 +375,353 @@ describe("terminal keyboard input", () => {
     expect(
       keyToSequence(stroke("Enter", { altKey: true }), false, 7),
     ).toBe("\u001b[13;3u");
+    expect(keyToSequence(stroke("Escape"), false, 1)).toBe("\u001b[27u");
+    expect(
+      keyToSequence(stroke("Backspace", { ctrlKey: true }), false, 7),
+    ).toBe("\u0008");
+    expect(keyToSequence(stroke("Tab", { altKey: true }), false, 7)).toBe(
+      "\u001b\t",
+    );
+    expect(
+      keyToSequence(
+        stroke("Tab", { ctrlKey: true, shiftKey: true }),
+        false,
+        7,
+      ),
+    ).toBe("\u001b[9;6u");
+    expect(keyToSequence(stroke("c", { ctrlKey: true }), false, 7)).toBe(
+      "\u001b[99;5u",
+    );
+    expect(keyToSequence(stroke("x", { altKey: true }), false, 7)).toBe(
+      "\u001b[120;3u",
+    );
+    expect(
+      keyToSequence(
+        stroke("c", { altKey: true, ctrlKey: true }),
+        false,
+        7,
+      ),
+    ).toBe("\u001b[99;7u");
+    expect(keyToSequence(stroke("1", { ctrlKey: true }), false, 7)).toBe(
+      "\u001b[49;5u",
+    );
+    expect(keyToSequence(stroke(";", { ctrlKey: true }), false, 7)).toBe(
+      "\u001b[59;5u",
+    );
+  });
+
+  it("reports repeat event types for enhanced text and functional keys", () => {
+    expect(
+      keyToSequence(
+        stroke("c", { ctrlKey: true, repeat: true }),
+        false,
+        3,
+      ),
+    ).toBe("\u001b[99;5:2u");
+    expect(
+      keyToSequence(
+        stroke("ArrowLeft", { ctrlKey: true, repeat: true }),
+        false,
+        2,
+      ),
+    ).toBe("\u001b[1;5:2D");
+    expect(
+      keyToSequence(stroke("ArrowUp", { repeat: true }), false, 2),
+    ).toBe("\u001b[1;1:2A");
+    expect(
+      keyToSequence(stroke("Escape", { repeat: true }), false, 2),
+    ).toBe("\u001b[27;1:2u");
+  });
+
+  it("reports releases only for protocol-owned event-capable keys", () => {
+    expect(
+      keyToSequence(stroke("ArrowLeft"), false, 2, "release"),
+    ).toBe("\u001b[1;1:3D");
+    expect(
+      keyToSequence(stroke("Escape"), false, 2, "release"),
+    ).toBe("\u001b[27;1:3u");
+    expect(
+      keyToSequence(stroke("c", { ctrlKey: true }), false, 2, "release"),
+    ).toBe("\u001b[99;5:3u");
+    expect(keyToSequence(stroke("a"), false, 2, "release")).toBeUndefined();
+    expect(
+      keyToSequence(stroke("Enter"), false, 2, "release"),
+    ).toBeUndefined();
+    expect(
+      keyToSequence(stroke("Enter"), false, 10, "release"),
+    ).toBe("\u001b[13;1:3u");
+    expect(
+      keyToSequence(stroke("ArrowLeft"), false, 0, "release"),
+    ).toBeUndefined();
+  });
+
+  it("encodes report-all keys, modifiers, locks, and keypad identity", () => {
+    expect(keyToSequence(stroke("a"), false, 8)).toBe("\u001b[97u");
+    expect(
+      keyToSequence(stroke("A", { code: "KeyA", shiftKey: true }), false, 8),
+    ).toBe("\u001b[97;2u");
+    expect(keyToSequence(stroke("Enter"), false, 8)).toBe("\u001b[13u");
+    expect(keyToSequence(stroke("ArrowUp"), false, 8)).toBe(
+      "\u001b[1;1A",
+    );
+    expect(keyToSequence(stroke("Insert"), false, 8)).toBe(
+      "\u001b[2;1~",
+    );
+    expect(keyToSequence(stroke("F1"), false, 8)).toBe(
+      "\u001b[1;1P",
+    );
+    expect(keyToSequence(stroke("F3"), false, 8)).toBe(
+      "\u001b[13;1~",
+    );
+    expect(
+      keyToSequence(
+        stroke("Control", { code: "ControlLeft", ctrlKey: true }),
+        false,
+        8,
+      ),
+    ).toBe("\u001b[57442;5u");
+    expect(
+      keyToSequence(
+        stroke("Control", { code: "ControlLeft" }),
+        false,
+        10,
+        "release",
+      ),
+    ).toBe("\u001b[57442;1:3u");
+    expect(
+      keyToSequence(
+        stroke("CapsLock", {
+          code: "CapsLock",
+          getModifierState: (modifier) => modifier === "CapsLock",
+        }),
+        false,
+        8,
+      ),
+    ).toBe("\u001b[57358;65u");
+    expect(
+      keyToSequence(stroke("1", { code: "Numpad1" }), false, 1),
+    ).toBe("\u001b[57400u");
+    expect(
+      keyToSequence(stroke("End", { code: "Numpad1" }), false, 1),
+    ).toBe("\u001b[57424u");
+    expect(
+      keyToSequence(stroke("ArrowUp", { code: "Numpad8" }), false, 1),
+    ).toBe("\u001b[57419u");
+    expect(
+      keyToSequence(stroke("Insert", { code: "Numpad0" }), false, 1),
+    ).toBe("\u001b[57425u");
+    expect(
+      keyToSequence(stroke("Delete", { code: "NumpadDecimal" }), false, 1),
+    ).toBe("\u001b[57426u");
+    expect(
+      keyToSequence(stroke("Clear", { code: "Numpad5" }), false, 1),
+    ).toBe("\u001b[57427u");
+    expect(
+      keyToSequence(stroke("ContextMenu", { ctrlKey: true }), false, 8),
+    ).toBe("\u001b[57363;5u");
+    expect(
+      keyToSequence(
+        stroke("ArrowUp", {
+          getModifierState: (modifier) => modifier === "NumLock",
+        }),
+        false,
+        8,
+      ),
+    ).toBe("\u001b[1;129A");
+  });
+
+  it("reports associated text only with report-all and never on release", () => {
+    expect(keyToSequence(stroke("a"), false, 24)).toBe(
+      "\u001b[97;;97u",
+    );
+    expect(
+      keyToSequence(
+        stroke("A", { code: "KeyA", shiftKey: true }),
+        false,
+        24,
+      ),
+    ).toBe("\u001b[97;2;65u");
+    expect(
+      keyToSequence(stroke("a", { repeat: true }), false, 26),
+    ).toBe("\u001b[97;1:2;97u");
+    expect(
+      keyToSequence(stroke("a"), false, 26, "release"),
+    ).toBe("\u001b[97;1:3u");
+    expect(
+      keyToSequence(stroke("c", { ctrlKey: true }), false, 24),
+    ).toBe("\u001b[99;5u");
+    expect(
+      keyToSequence(stroke("a", { code: "KeyA", metaKey: true }), false, 24),
+    ).toBe("\u001b[97;9u");
+    expect(
+      keyToSequence(stroke("x", { altKey: true, code: "KeyX" }), false, 24),
+    ).toBe("\u001b[120;3u");
+    expect(
+      keyToSequence(stroke("1", { code: "Numpad1" }), false, 24),
+    ).toBe("\u001b[57400;;49u");
+    expect(
+      keyToSequence(stroke("End", { code: "Numpad1" }), false, 24),
+    ).toBe("\u001b[57424u");
+    expect(
+      keyToSequence(stroke("Clear", { code: "Numpad5" }), false, 24),
+    ).toBe("\u001b[57427u");
+    expect(
+      keyToSequence(stroke("Clear", { code: "Numpad5" }), false, 0),
+    ).toBe("\u001b[E");
+    expect(
+      keyToSequence(stroke("Clear", { code: "Numpad5" }), true, 0),
+    ).toBe("\u001bOE");
+    expect(
+      keyToSequence(
+        stroke("Clear", { code: "Numpad5", ctrlKey: true }),
+        false,
+        0,
+      ),
+    ).toBe("\u001b[1;5E");
+    expect(keyToSequence(stroke("a"), false, 16)).toBe("a");
+    expect(
+      keyToSequence(stroke("Dead", { code: "KeyE" }), false, 24),
+    ).toBeUndefined();
+  });
+
+  it("encodes browser-delivered extended functional keys", () => {
+    expect(
+      keyToSequence(stroke("F13", { ctrlKey: true })),
+    ).toBe("\u001b[57376;5u");
+    expect(
+      keyToSequence(stroke("Pause", { altKey: true })),
+    ).toBe("\u001b[57362;3u");
+    expect(keyToSequence(stroke("PrintScreen"))).toBe("\u001b[57361u");
+    expect(
+      keyToSequence(stroke("MediaTrackNext", { metaKey: true })),
+    ).toBe("\u001b[57435;9u");
+  });
+
+  it("keeps lock state off text shortcuts unless report-all is active", () => {
+    expect(
+      keyToSequence(
+        stroke("c", {
+          ctrlKey: true,
+          getModifierState: (modifier) => modifier === "CapsLock",
+        }),
+        false,
+        1,
+      ),
+    ).toBe("\u001b[99;5u");
+    expect(
+      keyToSequence(
+        stroke("A", {
+          shiftKey: true,
+          getModifierState: (modifier) => modifier === "CapsLock",
+        }),
+        false,
+        1,
+      ),
+    ).toBe("A");
+    expect(
+      keyToSequence(
+        stroke("F13", {
+          ctrlKey: true,
+          getModifierState: (modifier) => modifier === "CapsLock",
+        }),
+        false,
+        1,
+      ),
+    ).toBe("\u001b[57376;69u");
+    expect(
+      keyToSequence(
+        stroke("ArrowUp", {
+          getModifierState: (modifier) => modifier === "CapsLock",
+        }),
+        false,
+        1,
+      ),
+    ).toBe("\u001b[1;65A");
+    for (const [key, expected] of [
+      ["Enter", "\r"],
+      ["Backspace", "\u007f"],
+      ["Tab", "\t"],
+    ] as const) {
+      expect(
+        keyToSequence(
+          stroke(key, {
+            getModifierState: (modifier) => modifier === "CapsLock",
+          }),
+          false,
+          1,
+        ),
+      ).toBe(expected);
+    }
+    expect(
+      keyToSequence(
+        stroke("ArrowUp", {
+          ctrlKey: true,
+          getModifierState: (modifier) => modifier === "CapsLock",
+        }),
+        false,
+        0,
+      ),
+    ).toBe("\u001b[1;5A");
+    expect(
+      keyToSequence(
+        stroke("ArrowUp", {
+          getModifierState: (modifier) => modifier === "CapsLock",
+        }),
+        false,
+        4,
+      ),
+    ).toBe("\u001b[A");
+    expect(
+      keyToSequence(
+        stroke("ArrowUp", {
+          getModifierState: (modifier) => modifier === "CapsLock",
+        }),
+        false,
+        2,
+      ),
+    ).toBe("\u001b[1;65A");
+    expect(
+      keyToSequence(
+        stroke("ArrowUp", {
+          getModifierState: (modifier) => modifier === "CapsLock",
+        }),
+        false,
+        2,
+        "release",
+      ),
+    ).toBe("\u001b[1;65:3A");
+  });
+
+  it("reports shifted and PC-101 alternate keys when browser data permits", () => {
+    expect(
+      keyToSequence(
+        stroke("C", {
+          code: "KeyC",
+          ctrlKey: true,
+          shiftKey: true,
+        }),
+        false,
+        5,
+      ),
+    ).toBe("\u001b[99:67;6u");
+    expect(
+      keyToSequence(
+        stroke("с", { code: "KeyC", ctrlKey: true }),
+        false,
+        5,
+      ),
+    ).toBe("\u001b[1089::99;5u");
+    expect(
+      keyToSequence(
+        stroke("+", {
+          code: "Equal",
+          ctrlKey: true,
+          shiftKey: true,
+        }),
+        false,
+        5,
+      ),
+    ).toBe("\u001b[61:43;6u");
   });
 
   it("uses the core's active progressive keyboard flags", () => {
@@ -323,6 +740,433 @@ describe("terminal keyboard input", () => {
     fixture.input.destroy();
   });
 
+  it("pairs forwarded key presses with release reports", () => {
+    const fixture = pointerInputFixture({
+      mode: 0,
+      sgr: false,
+      focus: false,
+      keyboardFlags: 10,
+    });
+    const press = keyboardEvent("a", { code: "KeyA" });
+    const release = keyboardEvent("a", { code: "KeyA" }, "keyup");
+
+    fixture.textarea.dispatchEvent(press);
+    fixture.textarea.dispatchEvent(release);
+
+    expect(press.defaultPrevented).toBe(true);
+    expect(release.defaultPrevented).toBe(true);
+    expect(fixture.sent).toEqual(["\u001b[97u", "\u001b[97;1:3u"]);
+    fixture.input.destroy();
+  });
+
+  it("releases passthrough keys after a deterministic mode switch", () => {
+    const fixture = pointerInputFixture({
+      mode: 0,
+      sgr: false,
+      focus: false,
+      keyboardFlags: 3,
+    });
+    fixture.input.setPassthroughMode(true);
+    const press = keyboardEvent("x", { code: "KeyX", ctrlKey: true });
+    fixture.textarea.dispatchEvent(press);
+    fixture.input.setPassthroughMode(false);
+    const release = keyboardEvent(
+      "x",
+      { code: "KeyX", ctrlKey: true },
+      "keyup",
+    );
+    fixture.textarea.dispatchEvent(release);
+
+    expect(fixture.sent).toEqual([
+      "\u001b[120;5u",
+      "\u001b[120;5:3u",
+    ]);
+    expect(release.defaultPrevented).toBe(true);
+    fixture.input.destroy();
+  });
+
+  it("does not resurrect a released modifier after leaving passthrough", () => {
+    const fixture = pointerInputFixture({
+      mode: 0,
+      sgr: false,
+      focus: false,
+      keyboardFlags: 3,
+    });
+    fixture.input.setPassthroughMode(true);
+    fixture.textarea.dispatchEvent(
+      keyboardEvent("Control", { code: "ControlLeft", ctrlKey: true }),
+    );
+    fixture.textarea.dispatchEvent(
+      keyboardEvent("x", { code: "KeyX", ctrlKey: true }),
+    );
+    fixture.textarea.dispatchEvent(
+      keyboardEvent("Control", { code: "ControlLeft" }, "keyup"),
+    );
+    fixture.input.setPassthroughMode(false);
+    fixture.textarea.dispatchEvent(
+      keyboardEvent("x", { code: "KeyX" }, "keyup"),
+    );
+
+    expect(fixture.sent).toEqual([
+      "\u001b[120;5u",
+      "\u001b[120;1:3u",
+    ]);
+    fixture.input.destroy();
+  });
+
+  it("never leaks releases for browser-owned shortcuts or the toggle", () => {
+    const fixture = pointerInputFixture({
+      mode: 0,
+      sgr: false,
+      focus: false,
+      keyboardFlags: 10,
+    });
+    const browserPress = keyboardEvent("c", {
+      code: "KeyC",
+      ctrlKey: true,
+    });
+    const browserRelease = keyboardEvent(
+      "c",
+      { code: "KeyC", ctrlKey: true },
+      "keyup",
+    );
+    fixture.textarea.dispatchEvent(browserPress);
+    fixture.textarea.dispatchEvent(browserRelease);
+
+    const togglePress = keyboardEvent("P", {
+      altKey: true,
+      code: "KeyP",
+      ctrlKey: true,
+      shiftKey: true,
+    });
+    const toggleRelease = keyboardEvent(
+      "P",
+      {
+        altKey: true,
+        code: "KeyP",
+        ctrlKey: true,
+        shiftKey: true,
+      },
+      "keyup",
+    );
+    fixture.textarea.dispatchEvent(togglePress);
+    fixture.textarea.dispatchEvent(toggleRelease);
+
+    expect(browserPress.defaultPrevented).toBe(false);
+    expect(browserRelease.defaultPrevented).toBe(false);
+    expect(togglePress.defaultPrevented).toBe(true);
+    expect(toggleRelease.defaultPrevented).toBe(false);
+    expect(fixture.sent).toEqual([]);
+    fixture.input.destroy();
+  });
+
+  it("drops a buffered Shift when a browser-owned shortcut begins", () => {
+    const fixture = pointerInputFixture({
+      mode: 0,
+      sgr: false,
+      focus: false,
+      keyboardFlags: 10,
+    });
+    const shiftDown = keyboardEvent("Shift", {
+      code: "ShiftLeft",
+      shiftKey: true,
+    });
+    const controlDown = keyboardEvent("Control", {
+      code: "ControlLeft",
+      ctrlKey: true,
+      shiftKey: true,
+    });
+    const copyDown = keyboardEvent("C", {
+      code: "KeyC",
+      ctrlKey: true,
+      shiftKey: true,
+    });
+
+    fixture.textarea.dispatchEvent(shiftDown);
+    fixture.textarea.dispatchEvent(controlDown);
+    fixture.textarea.dispatchEvent(copyDown);
+    fixture.textarea.dispatchEvent(
+      keyboardEvent(
+        "C",
+        { code: "KeyC", ctrlKey: true, shiftKey: true },
+        "keyup",
+      ),
+    );
+    fixture.textarea.dispatchEvent(
+      keyboardEvent(
+        "Control",
+        { code: "ControlLeft", shiftKey: true },
+        "keyup",
+      ),
+    );
+    fixture.textarea.dispatchEvent(
+      keyboardEvent("Shift", { code: "ShiftLeft" }, "keyup"),
+    );
+
+    expect(shiftDown.defaultPrevented).toBe(true);
+    expect(controlDown.defaultPrevented).toBe(false);
+    expect(copyDown.defaultPrevented).toBe(false);
+    expect(fixture.sent).toEqual([]);
+    fixture.input.destroy();
+  });
+
+  it("reports modifier press and release when report-all is active", () => {
+    const fixture = pointerInputFixture({
+      mode: 0,
+      sgr: false,
+      focus: false,
+      keyboardFlags: 10,
+    });
+    fixture.input.setPassthroughMode(true);
+    fixture.textarea.dispatchEvent(
+      keyboardEvent("Control", { code: "ControlLeft", ctrlKey: true }),
+    );
+    fixture.textarea.dispatchEvent(
+      keyboardEvent("Control", { code: "ControlLeft" }, "keyup"),
+    );
+
+    expect(fixture.sent).toEqual([
+      "\u001b[57442;5u",
+      "\u001b[57442;1:3u",
+    ]);
+    fixture.input.destroy();
+  });
+
+  it("flushes buffered modifiers before an ordinary report-all chord", () => {
+    const fixture = pointerInputFixture({
+      mode: 0,
+      sgr: false,
+      focus: false,
+      keyboardFlags: 10,
+    });
+    fixture.input.setPassthroughMode(true);
+    fixture.textarea.dispatchEvent(
+      keyboardEvent("Control", { code: "ControlLeft", ctrlKey: true }),
+    );
+    fixture.textarea.dispatchEvent(
+      keyboardEvent("Control", {
+        code: "ControlLeft",
+        ctrlKey: true,
+        repeat: true,
+      }),
+    );
+    fixture.textarea.dispatchEvent(
+      keyboardEvent("x", { code: "KeyX", ctrlKey: true }),
+    );
+    fixture.textarea.dispatchEvent(
+      keyboardEvent(
+        "x",
+        { code: "KeyX", ctrlKey: true },
+        "keyup",
+      ),
+    );
+    fixture.textarea.dispatchEvent(
+      keyboardEvent("Control", { code: "ControlLeft" }, "keyup"),
+    );
+
+    expect(fixture.sent).toEqual([
+      "\u001b[57442;5u",
+      "\u001b[57442;5:2u",
+      "\u001b[120;5u",
+      "\u001b[120;5:3u",
+      "\u001b[57442;1:3u",
+    ]);
+    fixture.input.destroy();
+  });
+
+  it("preserves multi-modifier press order before the first release", () => {
+    const fixture = pointerInputFixture({
+      mode: 0,
+      sgr: false,
+      focus: false,
+      keyboardFlags: 10,
+    });
+    fixture.input.setPassthroughMode(true);
+    fixture.textarea.dispatchEvent(
+      keyboardEvent("Control", { code: "ControlLeft", ctrlKey: true }),
+    );
+    fixture.textarea.dispatchEvent(
+      keyboardEvent("Alt", {
+        altKey: true,
+        code: "AltLeft",
+        ctrlKey: true,
+      }),
+    );
+    fixture.textarea.dispatchEvent(
+      keyboardEvent(
+        "Alt",
+        { code: "AltLeft", ctrlKey: true },
+        "keyup",
+      ),
+    );
+    fixture.textarea.dispatchEvent(
+      keyboardEvent("Control", { code: "ControlLeft" }, "keyup"),
+    );
+
+    expect(fixture.sent).toEqual([
+      "\u001b[57442;5u",
+      "\u001b[57443;7u",
+      "\u001b[57443;5:3u",
+      "\u001b[57442;1:3u",
+    ]);
+    fixture.input.destroy();
+  });
+
+  it("suppresses the entire passthrough toggle chord in report-all mode", () => {
+    const fixture = pointerInputFixture({
+      mode: 0,
+      sgr: false,
+      focus: false,
+      keyboardFlags: 10,
+    });
+    fixture.input.setPassthroughMode(true);
+    fixture.textarea.dispatchEvent(
+      keyboardEvent("Control", { code: "ControlLeft", ctrlKey: true }),
+    );
+    fixture.textarea.dispatchEvent(
+      keyboardEvent("Alt", {
+        altKey: true,
+        code: "AltLeft",
+        ctrlKey: true,
+      }),
+    );
+    fixture.textarea.dispatchEvent(
+      keyboardEvent("Shift", {
+        altKey: true,
+        code: "ShiftLeft",
+        ctrlKey: true,
+        shiftKey: true,
+      }),
+    );
+    const toggle = keyboardEvent("P", {
+      altKey: true,
+      code: "KeyP",
+      ctrlKey: true,
+      shiftKey: true,
+    });
+    fixture.textarea.dispatchEvent(toggle);
+    const shiftRelease = keyboardEvent(
+      "Shift",
+      { altKey: true, code: "ShiftLeft", ctrlKey: true },
+      "keyup",
+    );
+    const altRelease = keyboardEvent(
+      "Alt",
+      { code: "AltLeft", ctrlKey: true },
+      "keyup",
+    );
+    fixture.textarea.dispatchEvent(shiftRelease);
+    fixture.textarea.dispatchEvent(altRelease);
+    fixture.textarea.dispatchEvent(
+      keyboardEvent("Control", { code: "ControlLeft" }, "keyup"),
+    );
+
+    expect(toggle.defaultPrevented).toBe(true);
+    expect(shiftRelease.defaultPrevented).toBe(true);
+    expect(altRelease.defaultPrevented).toBe(true);
+    expect(fixture.input.isPassthroughMode()).toBe(false);
+    expect(fixture.sent).toEqual([]);
+    fixture.input.destroy();
+  });
+
+  it("drops unreported modifier presses when terminal focus is lost", () => {
+    const fixture = pointerInputFixture({
+      mode: 0,
+      sgr: false,
+      focus: false,
+      keyboardFlags: 10,
+    });
+    fixture.input.setPassthroughMode(true);
+    fixture.textarea.dispatchEvent(
+      keyboardEvent("Control", { code: "ControlLeft", ctrlKey: true }),
+    );
+    fixture.textarea.dispatchEvent(new Event("blur"));
+    fixture.textarea.dispatchEvent(
+      keyboardEvent("Control", { code: "ControlLeft" }, "keyup"),
+    );
+
+    expect(fixture.sent).toEqual([]);
+    fixture.input.destroy();
+  });
+
+  it("releases forwarded keys in reverse order when terminal focus is lost", () => {
+    const fixture = pointerInputFixture({
+      mode: 0,
+      sgr: false,
+      focus: false,
+      keyboardFlags: 10,
+    });
+    fixture.input.setPassthroughMode(true);
+    fixture.textarea.dispatchEvent(
+      keyboardEvent("Control", { code: "ControlLeft", ctrlKey: true }),
+    );
+    fixture.textarea.dispatchEvent(
+      keyboardEvent("x", { code: "KeyX", ctrlKey: true }),
+    );
+    fixture.textarea.dispatchEvent(new Event("blur"));
+    const lateRelease = keyboardEvent(
+      "x",
+      { code: "KeyX", ctrlKey: true },
+      "keyup",
+    );
+    fixture.textarea.dispatchEvent(lateRelease);
+
+    expect(fixture.sent).toEqual([
+      "\u001b[57442;5u",
+      "\u001b[120;5u",
+      "\u001b[120;5:3u",
+      "\u001b[57442;1:3u",
+    ]);
+    expect(lateRelease.defaultPrevented).toBe(false);
+    fixture.input.destroy();
+  });
+
+  it("keeps browser-owned modifiers out of an earlier terminal key release", () => {
+    const fixture = pointerInputFixture({
+      mode: 0,
+      sgr: false,
+      focus: false,
+      keyboardFlags: 10,
+    });
+    fixture.textarea.dispatchEvent(keyboardEvent("a", { code: "KeyA" }));
+    fixture.textarea.dispatchEvent(
+      keyboardEvent(
+        "a",
+        { code: "KeyA", ctrlKey: true },
+        "keyup",
+      ),
+    );
+
+    expect(fixture.sent).toEqual(["\u001b[97u", "\u001b[97;1:3u"]);
+    fixture.input.destroy();
+  });
+
+  it("marks synthetic remapped Backspace events as repeats", () => {
+    vi.useFakeTimers();
+    const fixture = pointerInputFixture({
+      mode: 0,
+      sgr: false,
+      focus: false,
+      keyboardFlags: 10,
+    });
+
+    fixture.textarea.dispatchEvent(
+      keyboardEvent("Backspace", { code: "CapsLock" }),
+    );
+    vi.advanceTimersByTime(500);
+    fixture.textarea.dispatchEvent(
+      keyboardEvent("Backspace", { code: "CapsLock" }, "keyup"),
+    );
+
+    expect(fixture.sent).toEqual([
+      "\u001b[127u",
+      "\u001b[127;1:2u",
+      "\u001b[127;1:3u",
+    ]);
+    fixture.input.destroy();
+    vi.useRealTimers();
+  });
+
   it("leaves AltGraph text to the browser input event", () => {
     const altGraph = stroke("@", {
       altKey: true,
@@ -334,7 +1178,161 @@ describe("terminal keyboard input", () => {
     expect(keyToSequence(altGraph)).toBeUndefined();
   });
 
-  it("sends Ctrl-C even while terminal text remains selected", () => {
+  it("leaves Ctrl, Alt, and Meta shortcuts browser-owned by default", () => {
+    const fixture = pointerInputFixture({ mode: 0, sgr: false, focus: false });
+    const shortcuts = [
+      keyboardEvent("c", { code: "KeyC", ctrlKey: true }),
+      keyboardEvent("x", { altKey: true, code: "KeyX" }),
+      keyboardEvent("x", { code: "KeyX", metaKey: true }),
+    ];
+
+    for (const shortcut of shortcuts) {
+      fixture.textarea.dispatchEvent(shortcut);
+      expect(shortcut.defaultPrevented).toBe(false);
+    }
+
+    expect(fixture.sent).toEqual([]);
+    fixture.input.destroy();
+  });
+
+  it("keeps unmodified and Shift-only input terminal-owned", () => {
+    const fixture = pointerInputFixture({ mode: 0, sgr: false, focus: false });
+    const ordinary = keyboardEvent("a", { code: "KeyA" });
+    const shiftedEnter = keyboardEvent("Enter", { shiftKey: true });
+
+    fixture.textarea.dispatchEvent(ordinary);
+    fixture.textarea.dispatchEvent(shiftedEnter);
+
+    expect(ordinary.defaultPrevented).toBe(true);
+    expect(shiftedEnter.defaultPrevented).toBe(true);
+    expect(fixture.sent).toEqual(["a", "\r"]);
+    fixture.input.destroy();
+  });
+
+  it("toggles passthrough symmetrically without leaking repeated chords", () => {
+    const changes: boolean[] = [];
+    const fixture = pointerInputFixture({
+      mode: 0,
+      sgr: false,
+      focus: false,
+      keyboardFlags: 7,
+      onPassthroughModeChange: (active) => changes.push(active),
+    });
+    const activate = keyboardEvent("P", {
+      altKey: true,
+      code: "KeyP",
+      ctrlKey: true,
+      shiftKey: true,
+    });
+    const repeated = keyboardEvent("P", {
+      altKey: true,
+      code: "KeyP",
+      ctrlKey: true,
+      repeat: true,
+      shiftKey: true,
+    });
+
+    fixture.textarea.dispatchEvent(activate);
+    fixture.textarea.dispatchEvent(repeated);
+
+    expect(activate.defaultPrevented).toBe(true);
+    expect(repeated.defaultPrevented).toBe(true);
+    expect(fixture.input.isPassthroughMode()).toBe(true);
+    expect(changes).toEqual([true]);
+    expect(fixture.sent).toEqual([]);
+
+    const deactivate = keyboardEvent("P", {
+      altKey: true,
+      code: "KeyP",
+      ctrlKey: true,
+      shiftKey: true,
+    });
+    fixture.textarea.dispatchEvent(deactivate);
+    expect(deactivate.defaultPrevented).toBe(true);
+    expect(fixture.input.isPassthroughMode()).toBe(false);
+    expect(changes).toEqual([true, false]);
+    expect(fixture.sent).toEqual([]);
+    fixture.input.destroy();
+  });
+
+  it("routes modified keys through the negotiated protocol in passthrough", () => {
+    const fixture = pointerInputFixture({
+      mode: 0,
+      sgr: false,
+      focus: false,
+      keyboardFlags: 7,
+    });
+    fixture.input.setPassthroughMode(true);
+    const shortcuts = [
+      keyboardEvent("c", { ctrlKey: true }),
+      keyboardEvent("v", { ctrlKey: true }),
+      keyboardEvent("x", { altKey: true }),
+      keyboardEvent("x", { metaKey: true }),
+      keyboardEvent("Enter", { ctrlKey: true }),
+      keyboardEvent("Enter", { altKey: true }),
+      keyboardEvent("Enter", { metaKey: true }),
+      keyboardEvent("1", { code: "Digit1", ctrlKey: true }),
+      keyboardEvent(";", { code: "Semicolon", ctrlKey: true }),
+      keyboardEvent("F10", { ctrlKey: true, shiftKey: true }),
+      keyboardEvent("ContextMenu", { ctrlKey: true }),
+    ];
+
+    for (const shortcut of shortcuts) {
+      fixture.textarea.dispatchEvent(shortcut);
+      expect(shortcut.defaultPrevented).toBe(true);
+    }
+
+    expect(fixture.sent).toEqual([
+      "\u001b[99;5u",
+      "\u001b[118;5u",
+      "\u001b[120;3u",
+      "\u001b[120;9u",
+      "\u001b[13;5u",
+      "\u001b[13;3u",
+      "\u001b[13;9u",
+      "\u001b[49;5u",
+      "\u001b[59;5u",
+      "\u001b[21;6~",
+      "\u001b[29;5~",
+    ]);
+    fixture.input.destroy();
+  });
+
+  it("claims unencodable modified keys throughout passthrough", () => {
+    const fixture = pointerInputFixture({ mode: 0, sgr: false, focus: false });
+    fixture.input.setPassthroughMode(true);
+    const unsupported = keyboardEvent("Unidentified", {
+      code: "Unknown",
+      ctrlKey: true,
+    });
+    const potentialAltGraphPrelude = keyboardEvent("Control", {
+      code: "ControlLeft",
+      ctrlKey: true,
+    });
+    const terminalAlt = keyboardEvent("Alt", {
+      altKey: true,
+      code: "AltLeft",
+    });
+    const terminalAltUp = keyboardEvent(
+      "Alt",
+      { code: "AltLeft" },
+      "keyup",
+    );
+
+    fixture.textarea.dispatchEvent(unsupported);
+    fixture.textarea.dispatchEvent(potentialAltGraphPrelude);
+    fixture.textarea.dispatchEvent(terminalAlt);
+    fixture.textarea.dispatchEvent(terminalAltUp);
+
+    expect(unsupported.defaultPrevented).toBe(true);
+    expect(potentialAltGraphPrelude.defaultPrevented).toBe(false);
+    expect(terminalAlt.defaultPrevented).toBe(true);
+    expect(terminalAltUp.defaultPrevented).toBe(true);
+    expect(fixture.sent).toEqual([]);
+    fixture.input.destroy();
+  });
+
+  it("keeps selected-output Ctrl-C browser-owned by default", () => {
     const fixture = pointerInputFixture({ mode: 0, sgr: false, focus: false });
     const selectedNode = {} as Node;
     fixture.root.containedNodes.add(selectedNode);
@@ -349,20 +1347,9 @@ describe("terminal keyboard input", () => {
     fixture.textarea.dispatchEvent(interrupt);
     fixture.document.dispatchEvent(interrupt);
 
-    expect(interrupt.defaultPrevented).toBe(true);
-    expect(fixture.sent).toEqual(["\u0003"]);
-    expect(fixture.document.activeElement).toBe(fixture.textarea);
-    fixture.input.destroy();
-  });
-
-  it("keeps Ctrl-Shift-C distinct from a terminal interrupt", () => {
-    const fixture = pointerInputFixture({ mode: 0, sgr: false, focus: false });
-    const copy = keyboardEvent("c", { ctrlKey: true, shiftKey: true });
-
-    fixture.textarea.dispatchEvent(copy);
-
-    expect(copy.defaultPrevented).toBe(false);
+    expect(interrupt.defaultPrevented).toBe(false);
     expect(fixture.sent).toEqual([]);
+    expect(fixture.document.activeElement).toBe(fixture.textarea);
     fixture.input.destroy();
   });
 
@@ -386,7 +1373,7 @@ describe("terminal keyboard input", () => {
     fixture.input.destroy();
   });
 
-  it("captures Ctrl-C after terminal selection moves focus to the page", () => {
+  it("captures Ctrl-C after terminal selection in passthrough mode", () => {
     const fixture = pointerInputFixture({ mode: 0, sgr: false, focus: true });
     const anchorNode = {} as Node;
     const focusNode = {} as Node;
@@ -398,6 +1385,7 @@ describe("terminal keyboard input", () => {
       isCollapsed: false,
     } as Selection;
     fixture.document.activeElement = fixture.document.body;
+    fixture.input.setPassthroughMode(true);
     const interrupt = keyboardEvent("c", { ctrlKey: true });
 
     fixture.document.dispatchEvent(interrupt);
@@ -405,6 +1393,31 @@ describe("terminal keyboard input", () => {
     expect(interrupt.defaultPrevented).toBe(true);
     expect(fixture.sent).toEqual(["\u0003"]);
     expect(fixture.transmissions).toEqual(["\u001b[I", "\u0003"]);
+    expect(fixture.document.activeElement).toBe(fixture.textarea);
+    fixture.input.destroy();
+  });
+
+  it("routes passthrough shortcuts from a terminal-owned focused control", () => {
+    const fixture = pointerInputFixture({
+      mode: 0,
+      sgr: false,
+      focus: false,
+      keyboardFlags: 7,
+    });
+    const terminalControl = new EventTarget() as EventTarget & Node;
+    fixture.root.containedNodes.add(terminalControl);
+    fixture.document.activeElement = terminalControl;
+    fixture.document.selection = null;
+    fixture.input.setPassthroughMode(true);
+    const shortcut = keyboardEvent("ArrowDown", {
+      code: "ArrowDown",
+      ctrlKey: true,
+    });
+
+    fixture.document.dispatchEvent(shortcut);
+
+    expect(shortcut.defaultPrevented).toBe(true);
+    expect(fixture.sent).toEqual(["\u001b[1;5B"]);
     expect(fixture.document.activeElement).toBe(fixture.textarea);
     fixture.input.destroy();
   });
@@ -421,6 +1434,7 @@ describe("terminal keyboard input", () => {
       isCollapsed: false,
     } as Selection;
     fixture.document.activeElement = new EventTarget();
+    fixture.input.setPassthroughMode(true);
     const copy = keyboardEvent("c", { ctrlKey: true });
 
     fixture.document.dispatchEvent(copy);
@@ -447,6 +1461,35 @@ describe("terminal keyboard input", () => {
 
     expect(copy.defaultPrevented).toBe(false);
     expect(fixture.sent).toEqual([]);
+  });
+
+  it("toggles from page focus and resets the mode on destruction", () => {
+    const changes: boolean[] = [];
+    const document = new FakeDocument();
+    const root = new FakePointerElement(document);
+    const textarea = new FakePointerElement(document);
+    const input = new TerminalInput(
+      root as unknown as HTMLElement,
+      textarea as unknown as HTMLTextAreaElement,
+      {} as TerminalCore,
+      vi.fn(),
+      { onPassthroughModeChange: (active) => changes.push(active) },
+    );
+    document.activeElement = document.body;
+    const toggle = keyboardEvent("P", {
+      altKey: true,
+      code: "KeyP",
+      ctrlKey: true,
+      shiftKey: true,
+    });
+
+    document.dispatchEvent(toggle);
+
+    expect(toggle.defaultPrevented).toBe(true);
+    expect(input.isPassthroughMode()).toBe(true);
+    expect(document.activeElement).toBe(textarea);
+    input.destroy();
+    expect(changes).toEqual([true, false]);
   });
 
   it("requires both selection endpoints to belong to the terminal", () => {
@@ -697,6 +1740,197 @@ describe("terminal application focus input", () => {
 });
 
 describe("terminal composed input", () => {
+  it("encodes pure composed text when report-all requests associated text", () => {
+    const fixture = pointerInputFixture({
+      mode: 0,
+      sgr: false,
+      focus: false,
+      keyboardFlags: 24,
+    });
+    fixture.textarea.dispatchEvent(new Event("compositionstart"));
+    fixture.textarea.dispatchEvent(new Event("compositionend"));
+    fixture.textarea.value = "éλ";
+    fixture.textarea.dispatchEvent(new Event("input"));
+
+    expect(fixture.sent).toEqual(["\u001b[0;;233:955u"]);
+    fixture.input.destroy();
+  });
+
+  it("suppresses pure composed text content in report-all event-only mode", () => {
+    const fixture = pointerInputFixture({
+      mode: 0,
+      sgr: false,
+      focus: false,
+      keyboardFlags: 8,
+    });
+    fixture.textarea.value = "é";
+    fixture.textarea.dispatchEvent(new Event("input"));
+
+    expect(fixture.sent).toEqual(["\u001b[0u"]);
+    fixture.input.destroy();
+  });
+
+  it("keeps AltGraph layout text native in both keyboard modes", () => {
+    for (const passthrough of [false, true]) {
+      const fixture = pointerInputFixture({
+        mode: 0,
+        sgr: false,
+        focus: false,
+      });
+      fixture.input.setPassthroughMode(passthrough);
+      const altGraph = keyboardEvent("@", {
+        altKey: true,
+        code: "KeyQ",
+        ctrlKey: true,
+      });
+      Object.defineProperty(altGraph, "getModifierState", {
+        value: (modifier: string) => modifier === "AltGraph",
+      });
+
+      fixture.textarea.dispatchEvent(altGraph);
+      fixture.textarea.value = "@";
+      fixture.textarea.dispatchEvent(new Event("input"));
+
+      expect(altGraph.defaultPrevented).toBe(false);
+      expect(fixture.sent).toEqual(["@"]);
+      fixture.input.destroy();
+    }
+  });
+
+  it("discards the Windows AltGraph ControlLeft prelude", () => {
+    for (const passthrough of [false, true]) {
+      const fixture = pointerInputFixture({
+        mode: 0,
+        sgr: false,
+        focus: false,
+        keyboardFlags: 31,
+      });
+      fixture.input.setPassthroughMode(passthrough);
+      const control = keyboardEvent("Control", {
+        code: "ControlLeft",
+        ctrlKey: true,
+      });
+      const altGraph = keyboardEvent("AltGraph", {
+        altKey: true,
+        code: "AltRight",
+        ctrlKey: true,
+      });
+      const text = keyboardEvent("@", {
+        altKey: true,
+        code: "KeyQ",
+        ctrlKey: true,
+      });
+      for (const event of [altGraph, text]) {
+        Object.defineProperty(event, "getModifierState", {
+          value: (modifier: string) => modifier === "AltGraph",
+        });
+      }
+
+      if (passthrough) {
+        fixture.textarea.dispatchEvent(
+          keyboardEvent("x", { code: "KeyX" }),
+        );
+      }
+      fixture.textarea.dispatchEvent(control);
+      fixture.textarea.dispatchEvent(altGraph);
+      fixture.textarea.dispatchEvent(text);
+      fixture.textarea.value = "@";
+      fixture.textarea.dispatchEvent(new Event("input"));
+      const textRelease = keyboardEvent(
+        "@",
+        { altKey: true, code: "KeyQ", ctrlKey: true },
+        "keyup",
+      );
+      const altGraphRelease = keyboardEvent(
+        "AltGraph",
+        { code: "AltRight", ctrlKey: true },
+        "keyup",
+      );
+      for (const event of [textRelease, altGraphRelease]) {
+        Object.defineProperty(event, "getModifierState", {
+          value: (modifier: string) => modifier === "AltGraph",
+        });
+        fixture.textarea.dispatchEvent(event);
+      }
+      fixture.textarea.dispatchEvent(
+        keyboardEvent("Control", { code: "ControlLeft" }, "keyup"),
+      );
+      if (passthrough) {
+        fixture.textarea.dispatchEvent(
+          keyboardEvent("x", { code: "KeyX" }, "keyup"),
+        );
+      }
+
+      expect(control.defaultPrevented).toBe(false);
+      expect(altGraph.defaultPrevented).toBe(false);
+      expect(text.defaultPrevented).toBe(false);
+      expect(fixture.sent).toEqual(
+        passthrough
+          ? [
+              "\u001b[120;;120u",
+              "\u001b[0;;64u",
+              "\u001b[120;1:3u",
+            ]
+          : ["\u001b[0;;64u"],
+      );
+      fixture.input.destroy();
+    }
+  });
+
+  it("consumes the explicit toggle without committing active composition", () => {
+    const fixture = pointerInputFixture({ mode: 0, sgr: false, focus: false });
+    fixture.textarea.dispatchEvent(new Event("compositionstart"));
+    const toggle = keyboardEvent("P", {
+      altKey: true,
+      code: "KeyP",
+      ctrlKey: true,
+      shiftKey: true,
+    });
+
+    fixture.textarea.dispatchEvent(toggle);
+
+    expect(toggle.defaultPrevented).toBe(true);
+    expect(fixture.input.isPassthroughMode()).toBe(true);
+    expect(fixture.sent).toEqual([]);
+    fixture.textarea.dispatchEvent(new Event("compositionend"));
+    fixture.input.destroy();
+  });
+
+  it("keeps browser-produced Option text out of terminal input", () => {
+    const fixture = pointerInputFixture({ mode: 0, sgr: false, focus: false });
+    const optionText = keyboardEvent("ø", { altKey: true, code: "KeyO" });
+    fixture.textarea.dispatchEvent(optionText);
+    fixture.textarea.value = "ø";
+    fixture.textarea.dispatchEvent(new Event("input"));
+    fixture.textarea.dispatchEvent(
+      keyboardEvent("ø", { altKey: true, code: "KeyO" }, "keyup"),
+    );
+
+    const optionDeadKey = keyboardEvent("Dead", {
+      altKey: true,
+      code: "KeyE",
+    });
+    fixture.textarea.dispatchEvent(optionDeadKey);
+    fixture.textarea.dispatchEvent(new Event("compositionstart"));
+    fixture.textarea.value = "é";
+    const interim = new Event("input");
+    Object.defineProperty(interim, "isComposing", { value: true });
+    fixture.textarea.dispatchEvent(interim);
+    fixture.textarea.dispatchEvent(new Event("compositionend"));
+    const committed = new Event("input");
+    Object.defineProperty(committed, "isComposing", { value: false });
+    fixture.textarea.dispatchEvent(committed);
+    fixture.textarea.dispatchEvent(
+      keyboardEvent("Dead", { altKey: true, code: "KeyE" }, "keyup"),
+    );
+
+    expect(optionText.defaultPrevented).toBe(false);
+    expect(optionDeadKey.defaultPrevented).toBe(false);
+    expect(fixture.sent).toEqual([]);
+    expect(fixture.textarea.value).toBe("");
+    fixture.input.destroy();
+  });
+
   it("commits composition once through the final input event", () => {
     const document = new FakeDocument();
     const root = new FakePointerElement(document);
@@ -738,5 +1972,25 @@ describe("terminal paste input", () => {
 
   it("leaves ordinary paste unchanged", () => {
     expect(preparePaste("first\nsecond", false)).toBe("first\nsecond");
+  });
+
+  it("leaves browser-mode Ctrl-V paste entirely browser-owned", () => {
+    const fixture = pointerInputFixture({ mode: 0, sgr: false, focus: false });
+    const shortcut = keyboardEvent("v", { code: "KeyV", ctrlKey: true });
+    const paste = new Event("paste", { cancelable: true });
+    Object.defineProperty(paste, "clipboardData", {
+      value: {
+        getData: () => "browser clipboard",
+        items: [],
+      },
+    });
+
+    fixture.textarea.dispatchEvent(shortcut);
+    fixture.textarea.dispatchEvent(paste);
+
+    expect(shortcut.defaultPrevented).toBe(false);
+    expect(paste.defaultPrevented).toBe(false);
+    expect(fixture.sent).toEqual([]);
+    fixture.input.destroy();
   });
 });
