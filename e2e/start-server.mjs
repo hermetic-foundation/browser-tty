@@ -4,15 +4,27 @@ import { fileURLToPath } from "node:url";
 const port = process.env.BROWSER_TTY_E2E_PORT;
 if (port === undefined) throw new Error("BROWSER_TTY_E2E_PORT is required");
 
+const configuredPtyCommand =
+  process.env.BROWSER_TTY_E2E_PTY_COMMAND?.trim() || undefined;
+const configuredPtyArguments =
+  process.env.BROWSER_TTY_E2E_PTY_ARGS?.trim();
+const configuredPtyCwd = process.env.BROWSER_TTY_E2E_PTY_CWD?.trim();
+
 const environment = {
   ...process.env,
   HOST: "127.0.0.1",
   PORT: port,
-  BROWSER_TTY_COMMAND: process.execPath,
-  BROWSER_TTY_ARGS: JSON.stringify([
-    fileURLToPath(new URL("./fixtures/terminal-fixture.mjs", import.meta.url)),
-  ]),
-  BROWSER_TTY_CWD: fileURLToPath(new URL("..", import.meta.url)),
+  BROWSER_TTY_COMMAND: configuredPtyCommand || process.execPath,
+  BROWSER_TTY_ARGS:
+    configuredPtyCommand === undefined
+      ? JSON.stringify([
+          fileURLToPath(
+            new URL("./fixtures/terminal-fixture.mjs", import.meta.url),
+          ),
+        ])
+      : configuredPtyArguments || "[]",
+  BROWSER_TTY_CWD:
+    configuredPtyCwd || fileURLToPath(new URL("..", import.meta.url)),
   BROWSER_TTY_E2E_RESTART: "1",
   // The packaged gateway defaults to systemd transient workers. E2E owns its
   // isolated process tree and deliberately uses the gateway's direct worker.
