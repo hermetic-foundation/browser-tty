@@ -1,6 +1,7 @@
 import type { TerminalCore } from "@wterm/core";
 import {
   TerminalContextMenu,
+  terminalSelectionText,
   type TerminalClipboard,
 } from "./context-menu.js";
 import {
@@ -904,13 +905,14 @@ export class TerminalInput {
     }
     textarea.addEventListener("keydown", this.onKeyDown);
     textarea.addEventListener("keyup", this.onKeyUp);
-    textarea.addEventListener("paste", this.onPaste);
     textarea.addEventListener("compositionstart", this.onCompositionStart);
     textarea.addEventListener("compositionend", this.onCompositionEnd);
     textarea.addEventListener("input", this.onInput);
     textarea.addEventListener("focus", this.onFocus);
     textarea.addEventListener("blur", this.onBlur);
     root.ownerDocument.addEventListener("keydown", this.onUnfocusedKeyDown);
+    root.ownerDocument.addEventListener("copy", this.onCopy);
+    root.ownerDocument.addEventListener("paste", this.onPaste);
     root.addEventListener("pointerdown", this.onPointerDown);
     root.addEventListener("pointermove", this.onPointerMove);
     root.addEventListener("pointerup", this.onPointerRelease);
@@ -959,7 +961,6 @@ export class TerminalInput {
     this.setPassthroughMode(false);
     this.textarea.removeEventListener("keydown", this.onKeyDown);
     this.textarea.removeEventListener("keyup", this.onKeyUp);
-    this.textarea.removeEventListener("paste", this.onPaste);
     this.textarea.removeEventListener(
       "compositionstart",
       this.onCompositionStart,
@@ -972,6 +973,8 @@ export class TerminalInput {
       "keydown",
       this.onUnfocusedKeyDown,
     );
+    this.root.ownerDocument.removeEventListener("copy", this.onCopy);
+    this.root.ownerDocument.removeEventListener("paste", this.onPaste);
     this.root.removeEventListener("pointerdown", this.onPointerDown);
     this.root.removeEventListener("pointermove", this.onPointerMove);
     this.root.removeEventListener("pointerup", this.onPointerRelease);
@@ -1076,18 +1079,32 @@ export class TerminalInput {
     this.textarea.value = "";
   };
 
-  private readonly onPaste = (event: ClipboardEvent): void => {
-    // A keyboard paste in browser mode belongs entirely to the browser. Let
-    // its native default action run, then discard the hidden textarea's input
-    // in `onInput` instead of turning it into terminal input. Context-menu
-    // paste calls `this.paste` directly and remains an explicit terminal act.
-    if (this.browserOwnedShortcutKeys.size > 0) return;
+  private readonly onCopy = (event: ClipboardEvent): void => {
+    if (event.defaultPrevented || !this.clipboardEventBelongsToTerminal(event)) {
+      return;
+    }
+    const clipboard = event.clipboardData;
+    const text = terminalSelectionText(
+      this.root,
+      this.root.ownerDocument.getSelection(),
+    );
+    if (clipboard === null || text === undefined) return;
+    clipboard.setData("text/plain", text);
     event.preventDefault();
-    const text = event.clipboardData?.getData("text/plain") ?? "";
-    const images = Array.from(event.clipboardData?.items ?? [])
+  };
+
+  private readonly onPaste = (event: ClipboardEvent): void => {
+    if (event.defaultPrevented || !this.clipboardEventBelongsToTerminal(event)) {
+      return;
+    }
+    const clipboard = event.clipboardData;
+    if (clipboard === null) return;
+    const text = clipboard.getData("text/plain");
+    const images = Array.from(clipboard.items)
       .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
       .map((item) => item.getAsFile())
       .filter((file): file is File => file !== null);
+    event.preventDefault();
     if (text.length === 0 && images.length === 0) return;
     void this.paste(text, images).catch((error: unknown) => {
       this.onPasteError?.(
@@ -1095,6 +1112,43 @@ export class TerminalInput {
       );
     });
   };
+
+  private clipboardEventBelongsToTerminal(event: ClipboardEvent): boolean {
+    const document = this.root.ownerDocument;
+    const target = event.composedPath()[0] ?? event.target;
+    if (target === this.textarea || target === this.root) return true;
+    if (target !== null && target !== document) {
+      try {
+        if (this.root.contains(target as Node)) return true;
+      } catch {
+        // Non-Node event targets cannot belong to the terminal subtree.
+      }
+    }
+    if (
+      target !== document &&
+      target !== document.body &&
+      target !== document.documentElement
+    ) {
+      return false;
+    }
+    const active = document.activeElement;
+    if (active === this.textarea || active === this.root) return true;
+    if (active !== null) {
+      try {
+        if (this.root.contains(active)) return true;
+      } catch {
+        // A non-Node active target cannot belong to the terminal subtree.
+      }
+    }
+    if (
+      active !== null &&
+      active !== document.body &&
+      active !== document.documentElement
+    ) {
+      return false;
+    }
+    return selectionBelongsToTerminal(this.root, document.getSelection());
+  }
 
   private readonly onKeyDown = (event: KeyboardEvent): void => {
     if (isPassthroughToggle(event)) {

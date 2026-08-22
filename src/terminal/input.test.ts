@@ -157,6 +157,25 @@ function keyboardEvent(
   return event as KeyboardEvent;
 }
 
+function clipboardEvent(
+  type: "copy" | "paste",
+  clipboardData: {
+    readonly getData?: (format: string) => string;
+    readonly items?: readonly Partial<DataTransferItem>[];
+    readonly setData?: (format: string, data: string) => void;
+  },
+  target?: EventTarget,
+): ClipboardEvent {
+  const event = new Event(type, { bubbles: true, cancelable: true });
+  Object.defineProperties(event, {
+    clipboardData: { value: clipboardData },
+    ...(target === undefined
+      ? {}
+      : { composedPath: { value: () => [target] } }),
+  });
+  return event as ClipboardEvent;
+}
+
 function pointerInputFixture(
   tracking: {
     mode: 0 | 1000 | 1002;
@@ -164,6 +183,7 @@ function pointerInputFixture(
     focus: boolean;
     keyboardFlags?: number;
     onPassthroughModeChange?: (active: boolean) => void;
+    paste?: (text: string, images: readonly Blob[]) => Promise<void> | void;
   },
 ) {
   const document = new FakeDocument();
@@ -204,6 +224,7 @@ function pointerInputFixture(
         : {
             onPassthroughModeChange: tracking.onPassthroughModeChange,
           }),
+      ...(tracking.paste === undefined ? {} : { paste: tracking.paste }),
     },
   );
   return { document, input, protocol, root, sent, textarea, transmissions };
@@ -1974,23 +1995,241 @@ describe("terminal paste input", () => {
     expect(preparePaste("first\nsecond", false)).toBe("first\nsecond");
   });
 
-  it("leaves browser-mode Ctrl-V paste entirely browser-owned", () => {
+  it("routes a browser-owned Ctrl-V clipboard event to the terminal once", () => {
     const fixture = pointerInputFixture({ mode: 0, sgr: false, focus: false });
     const shortcut = keyboardEvent("v", { code: "KeyV", ctrlKey: true });
-    const paste = new Event("paste", { cancelable: true });
-    Object.defineProperty(paste, "clipboardData", {
-      value: {
-        getData: () => "browser clipboard",
-        items: [],
-      },
-    });
+    const paste = clipboardEvent(
+      "paste",
+      { getData: () => "browser clipboard", items: [] },
+      fixture.textarea,
+    );
 
     fixture.textarea.dispatchEvent(shortcut);
-    fixture.textarea.dispatchEvent(paste);
+    fixture.document.dispatchEvent(paste);
+    fixture.document.dispatchEvent(paste);
 
     expect(shortcut.defaultPrevented).toBe(false);
+    expect(paste.defaultPrevented).toBe(true);
+    expect(fixture.sent).toEqual(["browser clipboard"]);
+    fixture.input.destroy();
+  });
+
+  it("extracts browser clipboard images synchronously", () => {
+    const image = new Blob(["image"], { type: "image/png" });
+    const paste = vi.fn();
+    const fixture = pointerInputFixture({
+      mode: 0,
+      sgr: false,
+      focus: false,
+      paste,
+    });
+    const event = clipboardEvent(
+      "paste",
+      {
+        getData: () => "caption",
+        items: [
+          {
+            getAsFile: () => image as File,
+            kind: "file",
+            type: "image/png",
+          },
+          { getAsFile: () => null, kind: "string", type: "text/plain" },
+        ],
+      },
+      fixture.root,
+    );
+
+    fixture.document.dispatchEvent(event);
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(paste).toHaveBeenCalledOnce();
+    expect(paste).toHaveBeenCalledWith("caption", [image]);
+    fixture.input.destroy();
+  });
+
+  it("accepts a body-targeted paste when terminal output is selected", () => {
+    const fixture = pointerInputFixture({ mode: 0, sgr: false, focus: false });
+    const selectedNode = {} as Node;
+    fixture.root.containedNodes.add(selectedNode);
+    fixture.document.selection = {
+      anchorNode: selectedNode,
+      focusNode: selectedNode,
+      isCollapsed: false,
+    } as Selection;
+    const event = clipboardEvent(
+      "paste",
+      { getData: () => "selection paste", items: [] },
+      fixture.document.body,
+    );
+
+    fixture.document.dispatchEvent(event);
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(fixture.sent).toEqual(["selection paste"]);
+    fixture.input.destroy();
+  });
+
+  it("does not steal paste from external controls or prior handlers", () => {
+    const fixture = pointerInputFixture({ mode: 0, sgr: false, focus: false });
+    const external = new EventTarget();
+    const externalPaste = clipboardEvent(
+      "paste",
+      { getData: () => "external", items: [] },
+      external,
+    );
+    const preventedPaste = clipboardEvent(
+      "paste",
+      { getData: () => "prevented", items: [] },
+      fixture.textarea,
+    );
+    preventedPaste.preventDefault();
+
+    fixture.document.dispatchEvent(externalPaste);
+    fixture.document.dispatchEvent(preventedPaste);
+
+    expect(externalPaste.defaultPrevented).toBe(false);
+    expect(preventedPaste.defaultPrevented).toBe(true);
+    expect(fixture.sent).toEqual([]);
+    fixture.input.destroy();
+  });
+
+  it("does not steal a body-targeted paste from an active external control", () => {
+    const fixture = pointerInputFixture({ mode: 0, sgr: false, focus: false });
+    const selectedNode = {} as Node;
+    fixture.root.containedNodes.add(selectedNode);
+    fixture.document.selection = {
+      anchorNode: selectedNode,
+      focusNode: selectedNode,
+      isCollapsed: false,
+    } as Selection;
+    fixture.document.activeElement = new EventTarget();
+    const paste = clipboardEvent(
+      "paste",
+      { getData: () => "external", items: [] },
+      fixture.document.body,
+    );
+
+    fixture.document.dispatchEvent(paste);
+
     expect(paste.defaultPrevented).toBe(false);
     expect(fixture.sent).toEqual([]);
     fixture.input.destroy();
+  });
+
+  it("stops handling clipboard events after destruction", () => {
+    const fixture = pointerInputFixture({ mode: 0, sgr: false, focus: false });
+    fixture.input.destroy();
+    const paste = clipboardEvent(
+      "paste",
+      { getData: () => "late paste", items: [] },
+      fixture.textarea,
+    );
+
+    fixture.document.dispatchEvent(paste);
+
+    expect(paste.defaultPrevented).toBe(false);
+    expect(fixture.sent).toEqual([]);
+  });
+});
+
+describe("terminal copy input", () => {
+  it("copies normalized terminal-owned selection through the browser event", () => {
+    const fixture = pointerInputFixture({ mode: 0, sgr: false, focus: false });
+    const selectedNode = {} as Node;
+    fixture.root.containedNodes.add(selectedNode);
+    fixture.document.selection = {
+      anchorNode: selectedNode,
+      focusNode: selectedNode,
+      isCollapsed: false,
+      toString: () => "first   \r\nsecond  ",
+    } as Selection;
+    const setData = vi.fn();
+    const shortcut = keyboardEvent("c", { code: "KeyC", ctrlKey: true });
+    const copy = clipboardEvent("copy", { setData }, fixture.document.body);
+
+    fixture.textarea.dispatchEvent(shortcut);
+    fixture.document.dispatchEvent(copy);
+
+    expect(shortcut.defaultPrevented).toBe(false);
+    expect(copy.defaultPrevented).toBe(true);
+    expect(setData).toHaveBeenCalledOnce();
+    expect(setData).toHaveBeenCalledWith("text/plain", "first\nsecond");
+    expect(fixture.sent).toEqual([]);
+    fixture.input.destroy();
+  });
+
+  it("does not steal copy from an external target or selection", () => {
+    const fixture = pointerInputFixture({ mode: 0, sgr: false, focus: false });
+    const selectedNode = {} as Node;
+    fixture.root.containedNodes.add(selectedNode);
+    fixture.document.selection = {
+      anchorNode: selectedNode,
+      focusNode: selectedNode,
+      isCollapsed: false,
+      toString: () => "terminal",
+    } as Selection;
+    const setData = vi.fn();
+    const copy = clipboardEvent("copy", { setData }, new EventTarget());
+
+    fixture.document.dispatchEvent(copy);
+
+    expect(copy.defaultPrevented).toBe(false);
+    expect(setData).not.toHaveBeenCalled();
+    fixture.input.destroy();
+  });
+
+  it("does not steal a body-targeted copy from an active external control", () => {
+    const fixture = pointerInputFixture({ mode: 0, sgr: false, focus: false });
+    const selectedNode = {} as Node;
+    fixture.root.containedNodes.add(selectedNode);
+    fixture.document.selection = {
+      anchorNode: selectedNode,
+      focusNode: selectedNode,
+      isCollapsed: false,
+      toString: () => "terminal",
+    } as Selection;
+    fixture.document.activeElement = new EventTarget();
+    const setData = vi.fn();
+    const copy = clipboardEvent(
+      "copy",
+      { setData },
+      fixture.document.body,
+    );
+
+    fixture.document.dispatchEvent(copy);
+
+    expect(copy.defaultPrevented).toBe(false);
+    expect(setData).not.toHaveBeenCalled();
+    fixture.input.destroy();
+  });
+
+  it("does not override an already-handled copy or survive destruction", () => {
+    const fixture = pointerInputFixture({ mode: 0, sgr: false, focus: false });
+    const selectedNode = {} as Node;
+    fixture.root.containedNodes.add(selectedNode);
+    fixture.document.selection = {
+      anchorNode: selectedNode,
+      focusNode: selectedNode,
+      isCollapsed: false,
+      toString: () => "terminal",
+    } as Selection;
+    const setData = vi.fn();
+    const preventedCopy = clipboardEvent(
+      "copy",
+      { setData },
+      fixture.document,
+    );
+    preventedCopy.preventDefault();
+    fixture.document.dispatchEvent(preventedCopy);
+    fixture.input.destroy();
+    const lateCopy = clipboardEvent(
+      "copy",
+      { setData },
+      fixture.document,
+    );
+    fixture.document.dispatchEvent(lateCopy);
+
+    expect(setData).not.toHaveBeenCalled();
+    expect(lateCopy.defaultPrevented).toBe(false);
   });
 });

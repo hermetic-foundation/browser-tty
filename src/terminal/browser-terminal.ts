@@ -83,7 +83,7 @@ function createTerminalElements(container: HTMLElement): TerminalElements {
     <section class="terminal-shell" aria-labelledby="terminal-title">
       <h1 class="sr-only" id="terminal-title">browser-tty</h1>
       <p class="sr-only" id="terminal-keyboard-help">
-        Ctrl, Alt, and Super shortcuts stay with the browser. Press Ctrl+Alt+Shift+P to toggle terminal passthrough.
+        Ctrl, Alt, and Super shortcuts stay with the browser. Ctrl+C copies selected terminal text, and Ctrl or Meta plus V pastes clipboard content. Press Ctrl+Alt+Shift+P to toggle terminal passthrough.
       </p>
       <div
         class="terminal"
@@ -443,7 +443,7 @@ export class BrowserTerminal {
     this.elements.passthroughIndicator.hidden = !active;
     this.elements.keyboardHelp.textContent = active
       ? "Terminal passthrough is active. Ctrl, Alt, and Super shortcuts are sent to the terminal. Press Ctrl+Alt+Shift+P or use the Exit button to return to browser shortcut mode."
-      : "Ctrl, Alt, and Super shortcuts stay with the browser. Press Ctrl+Alt+Shift+P to toggle terminal passthrough.";
+      : "Ctrl, Alt, and Super shortcuts stay with the browser. Ctrl+C copies selected terminal text, and Ctrl or Meta plus V pastes clipboard content. Press Ctrl+Alt+Shift+P to toggle terminal passthrough.";
     this.elements.passthroughAnnouncement.textContent = active
       ? "Terminal passthrough mode active."
       : "Browser shortcut mode active.";
