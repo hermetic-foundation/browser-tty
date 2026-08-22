@@ -11,6 +11,16 @@ scroll regions are clipped to their terminal margins. Manual wheel scrollback
 uses the same animation. When `prefers-reduced-motion: reduce` is active, rows
 snap directly to their targets instead.
 
+Full-screen applications receive an independent scrollback history. Rows that
+genuinely scroll off the full alternate screen—including history replayed when
+an application such as Codex resumes—are retained by the same bounded,
+disk-backed pager without entering the shell's primary history. Use
+**Shift+wheel** to browse this terminal-owned history while ordinary wheel
+events remain available to applications that enable mouse reporting. Clearing
+history affects the active screen, and leaving the application restores the
+untouched primary screen and its scrollback. Cursor-addressed redraws are not
+recorded as history frames.
+
 The production client bundles the monospace JetBrains Mono Nerd Font in
 regular, bold, italic, and bold-italic faces. Common and contextual programming
 ligatures are shaped inside compatible terminal style runs while their total
