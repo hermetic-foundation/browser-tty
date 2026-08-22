@@ -19,8 +19,7 @@ export function wheelDeltaInRows(
 export function clampScrollbackOffset(
   requested: number,
   available: number,
-  usingAltScreen: boolean,
 ): number {
-  if (usingAltScreen || !Number.isFinite(requested)) return 0;
+  if (!Number.isFinite(requested)) return 0;
   return Math.max(0, Math.min(available, Math.trunc(requested)));
 }

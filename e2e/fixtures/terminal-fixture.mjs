@@ -20,6 +20,7 @@ const WIDE_TEXT = "A界B🙂C café";
 const SCENARIO_INTERVAL_MS = 24;
 const MAX_HISTORY_ROWS = 2_000;
 const SATURATED_HISTORY_ROWS = 1_100;
+const ALTERNATE_HISTORY_ROWS = 1_100;
 const MAX_PAGED_HISTORY_ROWS = 10_000;
 const PAGED_TOKEN_PATTERN = /^[A-Z0-9_-]{1,32}$/;
 
@@ -31,6 +32,7 @@ let pastedInput;
 let pagedReleaseToken;
 let scenarioGeneration = 0;
 let saturatedReleaseGeneration;
+let alternateHistoryReleaseGeneration;
 let synchronizedReleaseGeneration;
 let usingAlternateScreen = false;
 let usingScrollMargins = false;
@@ -95,6 +97,7 @@ function clearScenarioTimers() {
   scenarioGeneration += 1;
   pagedReleaseToken = undefined;
   saturatedReleaseGeneration = undefined;
+  alternateHistoryReleaseGeneration = undefined;
   synchronizedReleaseGeneration = undefined;
   interruptFlooding = false;
   waitingForDefaultColors = false;
@@ -329,6 +332,47 @@ function startAlternateScenario() {
     ],
     generation,
   );
+}
+
+function alternateHistoryLabel(index) {
+  return `ALT_HISTORY_${String(index).padStart(6, "0")}`;
+}
+
+function startAlternateHistoryScenario() {
+  const generation = beginScenario();
+  resetScrollMargins();
+  if (!usingAlternateScreen) {
+    process.stdout.write("\u001b[?1049h");
+    usingAlternateScreen = true;
+  }
+  setMouseReporting(1000);
+  const lines = Array.from(
+    { length: ALTERNATE_HISTORY_ROWS },
+    (_, index) => alternateHistoryLabel(index + 1),
+  );
+  lines.push("ALT_HISTORY_READY");
+  process.stdout.write(`\u001b[2J\u001b[H${lines.join("\r\n")}`);
+  alternateHistoryReleaseGeneration = generation;
+}
+
+function releaseAlternateHistoryScenario() {
+  if (
+    alternateHistoryReleaseGeneration === undefined ||
+    alternateHistoryReleaseGeneration !== scenarioGeneration
+  ) {
+    return;
+  }
+  alternateHistoryReleaseGeneration = undefined;
+  process.stdout.write(
+    "\r\nALT_HISTORY_LIVE_001" +
+      "\r\nALT_HISTORY_LIVE_002" +
+      "\r\nALT_HISTORY_LIVE_003",
+  );
+}
+
+function clearAlternateHistoryScenario() {
+  alternateHistoryReleaseGeneration = undefined;
+  process.stdout.write("\u001b[3J\u001b[H\u001b[2KALT_HISTORY_CLEARED");
 }
 
 function startRepeatedPartialScenario() {
@@ -916,6 +960,21 @@ function respond(line) {
 
   if (command === "alt-smooth") {
     startAlternateScenario();
+    return;
+  }
+
+  if (command === "alt-history") {
+    startAlternateHistoryScenario();
+    return;
+  }
+
+  if (command === "alt-history-release") {
+    releaseAlternateHistoryScenario();
+    return;
+  }
+
+  if (command === "alt-history-clear") {
+    clearAlternateHistoryScenario();
     return;
   }
 

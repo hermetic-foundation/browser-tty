@@ -164,6 +164,7 @@ export class BrowserTerminal {
   private resizeObserver: ResizeObserver | undefined;
   private geometry: TerminalGeometry | undefined;
   private scrollback: PagedScrollback | undefined;
+  private alternateScrollback: PagedScrollback | undefined;
   private destroyed = false;
   private scrollbackOffset = 0;
   private scheduledScrollbackOffset = 0;
@@ -186,6 +187,7 @@ export class BrowserTerminal {
         if (state === "disconnected") {
           this.finishOutput();
           void this.scrollback?.destroy();
+          void this.alternateScrollback?.destroy();
         }
         if (state === "disconnected") this.finishInput();
         this.setConnectionState(state, detail);
@@ -302,6 +304,7 @@ export class BrowserTerminal {
     this.scrollbackPreparationAbort = undefined;
     this.pendingScrollbackPreparation = undefined;
     void this.scrollback?.destroy();
+    void this.alternateScrollback?.destroy();
     this.renderer?.destroy();
     this.renderer = undefined;
     this.elements.root.removeEventListener("wheel", this.onWheel);
@@ -372,7 +375,6 @@ export class BrowserTerminal {
       this.scrollbackOffset = clampScrollbackOffset(
         this.scrollbackOffset,
         this.getScrollbackCount(),
-        core.usingAltScreen(),
       );
       this.wheelRemainder = 0;
       this.socket.resize(next.cols, next.rows);
@@ -389,8 +391,12 @@ export class BrowserTerminal {
     const wasUsingAltScreen = core.usingAltScreen();
     const batch = output.push(data, {
       afterCoreChunk: () => this.flushCoreResponse(),
-      onHistoryCleared: () => this.scrollback?.clear(),
+      onHistoryCleared: () => this.clearActiveHistory(),
       onHistoryEvicted: (rows) => this.scrollback?.append(rows),
+      onAlternateHistoryAppended: (rows) =>
+        this.alternateScrollback?.append(rows),
+      onScreenChanged: (usingAltScreen) =>
+        this.changeAlternateScreen(usingAltScreen),
     });
     this.flushCoreResponse();
     this.applyOutputBatch(batch, wasUsingAltScreen);
@@ -404,8 +410,12 @@ export class BrowserTerminal {
     const wasUsingAltScreen = core.usingAltScreen();
     const batch = output.finish({
       afterCoreChunk: () => this.flushCoreResponse(),
-      onHistoryCleared: () => this.scrollback?.clear(),
+      onHistoryCleared: () => this.clearActiveHistory(),
       onHistoryEvicted: (rows) => this.scrollback?.append(rows),
+      onAlternateHistoryAppended: (rows) =>
+        this.alternateScrollback?.append(rows),
+      onScreenChanged: (usingAltScreen) =>
+        this.changeAlternateScreen(usingAltScreen),
     });
     this.flushCoreResponse();
     this.applyOutputBatch(batch, wasUsingAltScreen);
@@ -439,15 +449,11 @@ export class BrowserTerminal {
       this.scrollbackOffset = 0;
       this.wheelRemainder = 0;
       presentation = { forceReset: true, shift: null };
-    } else if (usingAltScreen) {
-      this.scrollbackOffset = 0;
-      this.wheelRemainder = 0;
     } else if (this.scrollbackOffset > 0) {
       // Keep the same historical content anchored as new rows arrive below it.
       this.scrollbackOffset = clampScrollbackOffset(
         this.scrollbackOffset + batch.historyRowsAppended,
         scrollbackCount,
-        false,
       );
       presentation = { forceReset: presentation.forceReset, shift: null };
     }
@@ -550,14 +556,13 @@ export class BrowserTerminal {
     this.scrollbackOffset = clampScrollbackOffset(
       this.scrollbackOffset,
       this.getScrollbackCount(),
-      core.usingAltScreen(),
     );
     this.elements.root.dataset.scrollbackOffset = String(this.scrollbackOffset);
     this.elements.root.dataset.scrollbackCount = String(
       this.getScrollbackCount(),
     );
     const range = this.coldRangeForViewport(this.scrollbackOffset);
-    const scrollback = this.scrollback;
+    const scrollback = this.activeColdScrollback();
     if (
       range !== undefined &&
       scrollback !== undefined &&
@@ -644,6 +649,7 @@ export class BrowserTerminal {
               core,
               this.scrollbackOffset,
               this.scrollback,
+              this.alternateScrollback,
             ),
           }),
     };
@@ -681,7 +687,12 @@ export class BrowserTerminal {
     renderer.scheduleLatest(
       presentation.descriptor,
       () =>
-        snapshotTerminal(core, presentation.scrollbackOffset, this.scrollback),
+        snapshotTerminal(
+          core,
+          presentation.scrollbackOffset,
+          this.scrollback,
+          this.alternateScrollback,
+        ),
       presentation.shift,
       presentation.reset,
     );
@@ -699,7 +710,7 @@ export class BrowserTerminal {
     if (
       core === undefined ||
       renderer === undefined ||
-      core.usingAltScreen() ||
+      (core.usingAltScreen() && !event.shiftKey) ||
       this.getScrollbackCount() === 0
     ) {
       return;
@@ -725,7 +736,6 @@ export class BrowserTerminal {
     const nextOffset = clampScrollbackOffset(
       this.scrollbackOffset - wholeRows,
       this.getScrollbackCount(),
-      false,
     );
     if (nextOffset === this.scrollbackOffset) {
       this.wheelRemainder = 0;
@@ -762,6 +772,7 @@ export class BrowserTerminal {
         this.finishOutput();
         this.finishInput();
         void this.scrollback?.destroy();
+        void this.alternateScrollback?.destroy();
         this.setConnectionState(
           "exited",
           control.signal === undefined || control.signal === 0
@@ -796,10 +807,42 @@ export class BrowserTerminal {
     this.elements.status.title = detail ?? label[state];
   }
 
+  private changeAlternateScreen(usingAltScreen: boolean): void {
+    this.scrollbackPreparationAbort?.abort();
+    this.scrollbackPreparationAbort = undefined;
+    this.scrollbackPreparation = undefined;
+    this.pendingScrollbackPreparation = undefined;
+    this.scrollbackOffset = 0;
+    this.scheduledScrollbackOffset = 0;
+    this.wheelRemainder = 0;
+
+    const previous = this.alternateScrollback;
+    this.alternateScrollback = undefined;
+    if (previous !== undefined) void previous.destroy();
+    if (usingAltScreen) {
+      this.alternateScrollback = new PagedScrollback({
+        ...debugScrollbackOptions(),
+        onChange: () => this.scheduleScrollbackChange(),
+      });
+    }
+  }
+
+  private activeColdScrollback(): PagedScrollback | undefined {
+    return this.core?.usingAltScreen()
+      ? this.alternateScrollback
+      : this.scrollback;
+  }
+
+  private clearActiveHistory(): void {
+    if (this.core?.usingAltScreen() === false) this.core.clearScrollback();
+    this.activeColdScrollback()?.clear();
+  }
+
   private getScrollbackCount(): number {
-    return (
-      (this.core?.getScrollbackCount() ?? 0) + (this.scrollback?.count ?? 0)
-    );
+    return this.core?.usingAltScreen()
+      ? (this.alternateScrollback?.count ?? 0)
+      : (this.core?.getScrollbackCount() ?? 0) +
+          (this.scrollback?.count ?? 0);
   }
 
   private scheduleScrollbackChange(): void {
@@ -815,7 +858,6 @@ export class BrowserTerminal {
       const clampedOffset = clampScrollbackOffset(
         this.scrollbackOffset,
         count,
-        this.core.usingAltScreen(),
       );
       if (count === previousCount && clampedOffset === this.scrollbackOffset) {
         return;
@@ -830,11 +872,11 @@ export class BrowserTerminal {
     scrollbackOffset: number,
   ): { count: number; offset: number } | undefined {
     const core = this.core;
-    const cold = this.scrollback;
+    const cold = this.activeColdScrollback();
     if (core === undefined || cold === undefined || cold.count === 0) {
       return undefined;
     }
-    const hotCount = core.getScrollbackCount();
+    const hotCount = core.usingAltScreen() ? 0 : core.getScrollbackCount();
     const newestGlobalOffset = Math.max(0, scrollbackOffset - core.getRows());
     const oldestGlobalOffset = scrollbackOffset - 1;
     if (oldestGlobalOffset < hotCount) return undefined;
@@ -851,7 +893,7 @@ export class BrowserTerminal {
   }
 
   private coldRangeIsResident(offset: number, count: number): boolean {
-    const cold = this.scrollback;
+    const cold = this.activeColdScrollback();
     if (cold === undefined) return true;
     for (let index = 0; index < count; index += 1) {
       if (cold.getRow(offset + index) === undefined) return false;
@@ -863,9 +905,14 @@ export class BrowserTerminal {
     const debug = window.__browserTtyDebug as
       (typeof window.__browserTtyDebug & ScrollbackDebugApi) | undefined;
     if (debug === undefined) return;
-    debug.awaitScrollbackIdle = async () => this.scrollback?.awaitIdle();
+    debug.awaitScrollbackIdle = async () => {
+      await Promise.all([
+        this.scrollback?.awaitIdle(),
+        this.alternateScrollback?.awaitIdle(),
+      ]);
+    };
     debug.failNextScrollbackStorage = (operation) => {
-      this.scrollback?.failNext(operation);
+      this.activeColdScrollback()?.failNext(operation);
     };
     debug.scrollbackStats = () => this.getScrollbackStats();
     debug.scrollbackStoreIds = async () =>
@@ -873,15 +920,18 @@ export class BrowserTerminal {
   }
 
   private getScrollbackStats(): BrowserScrollbackStats {
-    const cold = this.scrollback;
-    const hotRows = this.core?.getScrollbackCount() ?? 0;
+    const cold = this.activeColdScrollback();
+    const usingAltScreen = this.core?.usingAltScreen() ?? false;
+    const hotRows = usingAltScreen ? 0 : (this.core?.getScrollbackCount() ?? 0);
     const stats = cold?.stats() ?? emptyPagedScrollbackStats();
     return {
       ...stats,
-      hotRowLimit: HOT_SCROLLBACK_ROWS,
+      hotRowLimit: usingAltScreen ? 0 : HOT_SCROLLBACK_ROWS,
       hotRows,
-      peakResidentHistoryRows: HOT_SCROLLBACK_ROWS + stats.peakResidentRows,
-      residentHistoryRowLimit: HOT_SCROLLBACK_ROWS + stats.residentRowLimit,
+      peakResidentHistoryRows:
+        (usingAltScreen ? 0 : HOT_SCROLLBACK_ROWS) + stats.peakResidentRows,
+      residentHistoryRowLimit:
+        (usingAltScreen ? 0 : HOT_SCROLLBACK_ROWS) + stats.residentRowLimit,
       residentHistoryRows: hotRows + stats.residentRows,
       totalRows: hotRows + stats.totalRows,
     };

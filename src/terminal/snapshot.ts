@@ -64,15 +64,21 @@ export function snapshotTerminal(
   core: TerminalCore,
   requestedScrollbackOffset = 0,
   coldHistory?: TerminalColdHistoryReader,
+  alternateHistory?: TerminalColdHistoryReader,
 ): TerminalSnapshot {
   const rows = core.getRows();
   const cols = core.getCols();
   const usingAltScreen = core.usingAltScreen();
-  const nativeScrollbackCount = core.getScrollbackCount();
-  const scrollbackCount = nativeScrollbackCount + (coldHistory?.count ?? 0);
-  const scrollbackOffset = usingAltScreen
+  const nativeScrollbackCount = usingAltScreen
     ? 0
-    : clampScrollbackOffset(requestedScrollbackOffset, scrollbackCount);
+    : core.getScrollbackCount();
+  const activeColdHistory = usingAltScreen ? alternateHistory : coldHistory;
+  const scrollbackCount =
+    nativeScrollbackCount + (activeColdHistory?.count ?? 0);
+  const scrollbackOffset = clampScrollbackOffset(
+    requestedScrollbackOffset,
+    scrollbackCount,
+  );
   const viewport: TerminalRowSnapshot[] = [];
 
   for (let displayRow = 0; displayRow < rows; displayRow += 1) {
@@ -83,7 +89,7 @@ export function snapshotTerminal(
         : undefined;
     const coldRow =
       historyOffset !== undefined && historyOffset >= nativeScrollbackCount
-        ? coldHistory?.getRow(historyOffset - nativeScrollbackCount)
+        ? activeColdHistory?.getRow(historyOffset - nativeScrollbackCount)
         : undefined;
     const historyLineLength =
       historyOffset === undefined

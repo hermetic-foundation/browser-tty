@@ -20,6 +20,7 @@
           src = wterm;
           patches = [
             ./nix/wterm-hot-scrollback.patch
+            ./nix/wterm-alternate-scrollback.patch
             ./nix/wterm-keyboard-protocol.patch
             ./nix/wterm-truecolor.patch
             ./nix/wterm-default-colors.patch
@@ -247,7 +248,7 @@
               .update(wasmBytes)
               .digest("hex");
             const expectedSha256 =
-              "f9bb70e647adc1dc0c17f788f27c0863c7c36f4be85add5e0af4b542219a0f95";
+              "8479055afea603806efc2e265303b4899e535d0cad5217d03ebd31e31b183285";
             if (wasmSha256 !== expectedSha256) {
               throw new Error(
                 "Wterm WASM sha256 was " + wasmSha256 +

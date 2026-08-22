@@ -8,6 +8,7 @@ import {
   type TerminalOutputUnit,
 } from "./output-segmenter.js";
 import {
+  cloneScreenRow,
   cloneScrollbackRow,
   type TerminalHistoryRow,
 } from "./history-row.js";
@@ -57,6 +58,12 @@ export interface OrderedTerminalOutputHooks {
   readonly onHistoryCleared?: () => void;
   /** Receives overwritten native rows in chronological, oldest-first order. */
   readonly onHistoryEvicted?: (rows: readonly TerminalHistoryRow[]) => void;
+  /** Receives rows displaced from a full alternate screen, oldest first. */
+  readonly onAlternateHistoryAppended?: (
+    rows: readonly TerminalHistoryRow[],
+  ) => void;
+  /** Runs in stream order when the active primary/alternate screen changes. */
+  readonly onScreenChanged?: (usingAltScreen: boolean) => void;
   /** Synchronous diagnostic hook; results are not retained by the writer. */
   readonly observeUnit?: (result: ProcessedTerminalOutputUnit) => void;
 }
@@ -136,12 +143,13 @@ export function deriveTerminalScrollEvent(
     0,
     after.scrollbackCount - before.scrollbackCount,
   );
-  const canAppendToFullScreenHistory =
-    candidate.canAppendHistory &&
-    !after.usingAltScreen &&
+  const fullScreenUpwardScroll =
     region.start === 0 &&
     region.end === after.rows &&
     deltaRows > 0;
+  const canAppendToFullScreenHistory =
+    fullScreenUpwardScroll &&
+    (after.usingAltScreen || candidate.canAppendHistory);
   const semanticHistoryRows = canAppendToFullScreenHistory
     ? Math.min(deltaRows, regionSize)
     : 0;
@@ -328,13 +336,18 @@ export class OrderedTerminalOutput {
       return false;
     }
 
-    const canAppendHistory =
-      !before.usingAltScreen &&
-      cached.region.start === 0 &&
-      cached.region.end === before.rows;
-    const evictionCandidates = canAppendHistory
-      ? captureHistoryEvictionCandidates(this.core, before, unit.hint, hooks)
-      : [];
+    const primaryEvictionCandidates = captureHistoryEvictionCandidates(
+      this.core,
+      before,
+      unit.hint,
+      hooks,
+    );
+    const alternateCandidates = captureAlternateHistoryCandidates(
+      this.core,
+      before,
+      unit.hint,
+      hooks,
+    );
     this.core.clearDirty();
     this.core.writeRaw(unit.bytes, hooks.afterCoreChunk);
     const after = captureTerminalCoreProbe(this.core, false);
@@ -350,7 +363,19 @@ export class OrderedTerminalOutput {
         scroll: deriveTerminalScrollEvent(unit.hint, before, probedAfter),
         unit,
       };
-      emitHistoryEvictions(hooks, evictionCandidates, result.scroll);
+      emitHistoryEvictions(
+        hooks,
+        primaryEvictionCandidates,
+        result.scroll,
+        before.usingAltScreen,
+      );
+      emitAlternateHistory(
+        hooks,
+        alternateCandidates,
+        result.before,
+        result.after,
+        result.scroll,
+      );
       aggregate.add(result);
       this.updateScrollCache(result);
       if (result.scroll === null) aggregate.invalidatePresentation();
@@ -362,9 +387,7 @@ export class OrderedTerminalOutput {
       after.scrollbackCount - before.scrollbackCount,
     );
     const didAppendHistory =
-      !after.usingAltScreen &&
-      cached.region.start === 0 &&
-      cached.region.end === after.rows;
+      cached.region.start === 0 && cached.region.end === after.rows;
     const historyRowsAppended = didAppendHistory
       ? Math.max(historyCounterDelta, 1)
       : 0;
@@ -382,7 +405,13 @@ export class OrderedTerminalOutput {
       region: cached.region,
       source,
     };
-    emitHistoryEvictions(hooks, evictionCandidates, event);
+    emitHistoryEvictions(
+      hooks,
+      primaryEvictionCandidates,
+      event,
+      before.usingAltScreen,
+    );
+    emitAlternateHistory(hooks, alternateCandidates, before, after, event);
     aggregate.addScroll(event);
     return true;
   }
@@ -429,6 +458,12 @@ export class OrderedTerminalOutput {
       unit.hint,
       hooks,
     );
+    const alternateCandidates = captureAlternateHistoryCandidates(
+      this.core,
+      before,
+      unit.hint,
+      hooks,
+    );
     this.core.writeRaw(unit.bytes, hooks.afterCoreChunk);
     const after = captureTerminalCoreProbe(this.core);
     const result: ProcessedTerminalOutputUnit = {
@@ -437,7 +472,22 @@ export class OrderedTerminalOutput {
       scroll: deriveTerminalScrollEvent(unit.hint, before, after),
       unit,
     };
-    emitHistoryEvictions(hooks, evictionCandidates, result.scroll);
+    emitHistoryEvictions(
+      hooks,
+      evictionCandidates,
+      result.scroll,
+      before.usingAltScreen,
+    );
+    emitAlternateHistory(
+      hooks,
+      alternateCandidates,
+      result.before,
+      result.after,
+      result.scroll,
+    );
+    if (before.usingAltScreen !== after.usingAltScreen) {
+      hooks.onScreenChanged?.(after.usingAltScreen);
+    }
     if (unit.hint.kind === "clear-scrollback") {
       hooks.onHistoryCleared?.();
       aggregate.markHistoryCleared();
@@ -684,6 +734,28 @@ function captureHistoryEvictionCandidates(
   );
 }
 
+function captureAlternateHistoryCandidates(
+  core: TerminalCore,
+  before: TerminalCoreProbe,
+  hint: TerminalOutputHint,
+  hooks: OrderedTerminalOutputHooks,
+): readonly TerminalHistoryRow[] {
+  if (
+    hooks.onAlternateHistoryAppended === undefined ||
+    !before.usingAltScreen
+  ) {
+    return [];
+  }
+
+  const candidateCount = Math.min(
+    maximumRowsDisplacedUp(hint, before.rows),
+    before.rows,
+  );
+  return Array.from({ length: candidateCount }, (_, row) =>
+    cloneScreenRow(core, row),
+  );
+}
+
 function maximumHistoryRowsAppended(
   hint: TerminalOutputHint,
   terminalRows: number,
@@ -702,13 +774,56 @@ function maximumHistoryRowsAppended(
   }
 }
 
+function maximumRowsDisplacedUp(
+  hint: TerminalOutputHint,
+  terminalRows: number,
+): number {
+  switch (hint.kind) {
+    case "forward-line":
+    case "print":
+      return 1;
+    case "counted-scroll":
+      return hint.command === "SU" || hint.command === "DL"
+        ? Math.min(hint.count, terminalRows)
+        : 0;
+    case "autowrap-mode":
+    case "clear-scrollback":
+    case "other":
+    case "reverse-index":
+      return 0;
+  }
+}
+
+function emitAlternateHistory(
+  hooks: OrderedTerminalOutputHooks,
+  candidates: readonly TerminalHistoryRow[],
+  before: TerminalCoreProbe,
+  after: TerminalCoreProbe,
+  event: TerminalScrollEvent | null,
+): void {
+  if (
+    !before.usingAltScreen ||
+    !after.usingAltScreen ||
+    event === null ||
+    event.deltaRows <= 0 ||
+    event.region.start !== 0 ||
+    event.region.end !== after.rows
+  ) {
+    return;
+  }
+  hooks.onAlternateHistoryAppended?.(
+    candidates.slice(0, event.deltaRows),
+  );
+}
+
 function emitHistoryEvictions(
   hooks: OrderedTerminalOutputHooks,
   candidates: readonly TerminalHistoryRow[],
   event: TerminalScrollEvent | null,
+  usingAltScreen: boolean,
 ): void {
   const callback = hooks.onHistoryEvicted;
-  if (callback === undefined || event === null) return;
+  if (callback === undefined || event === null || usingAltScreen) return;
 
   const count = Math.max(
     0,

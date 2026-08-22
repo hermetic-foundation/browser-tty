@@ -1919,6 +1919,95 @@ test("smoothly scrolls the alternate screen without leaking primary history", as
     .toBe(false);
 });
 
+test("pages a large alternate-screen startup replay without leaking it into primary history", async ({
+  page,
+}) => {
+  const { input, terminal } = await openTerminal(page, "/?debug=1");
+  await sendCommand(page, input, "history 100");
+  await expect(terminal).toContainText("HISTORY_DONE");
+  const primaryCount = Number(
+    await terminal.getAttribute("data-scrollback-count"),
+  );
+  expect(primaryCount).toBeGreaterThan(50);
+
+  await sendCommand(page, input, "alt-history");
+  await expect(terminal).toContainText("ALT_HISTORY_READY");
+  await awaitScrollbackIdle(page);
+
+  const populated = await scrollbackStats(page);
+  expect(populated).toMatchObject({
+    degraded: false,
+    droppedRows: 0,
+    hotRowLimit: 0,
+    hotRows: 0,
+    pendingReads: 0,
+    pendingWrites: 0,
+    writeFailures: 0,
+  });
+  expect(populated.totalRows).toBeGreaterThan(1_000);
+  expect(populated.persistedPages).toBeGreaterThan(2);
+  expect(populated.totalRows).toBeGreaterThan(populated.residentHistoryRows);
+
+  const cell = await terminalCellPoint(terminal, 6, 8);
+  await page.mouse.move(cell.x, cell.y);
+  await page.mouse.wheel(0, -120);
+  await expect(terminal).toHaveAttribute("data-scrollback-offset", "0");
+  expect(await inputReports(page, terminal, "alt-wheel")).toEqual([
+    asciiHex("\u001b[<64;6;8M"),
+  ]);
+
+  await page.keyboard.down("Shift");
+  await page.mouse.wheel(0, -1_000_000);
+  await page.keyboard.up("Shift");
+  await expect
+    .poll(async () =>
+      Number(await terminal.getAttribute("data-scrollback-offset")),
+    )
+    .toBeGreaterThan(1_000);
+  await awaitScrollbackIdle(page);
+  await expect(terminal).toContainText("ALT_HISTORY_000001");
+
+  const anchoredRows = await activeRowTexts(page);
+  const anchoredOffset = Number(
+    await terminal.getAttribute("data-scrollback-offset"),
+  );
+  await sendDebugInput(page, "alt-history-release\r");
+  await expect
+    .poll(async () =>
+      Number(await terminal.getAttribute("data-scrollback-offset")),
+    )
+    .toBe(anchoredOffset + 3);
+  await expect.poll(() => activeRowTexts(page)).toEqual(anchoredRows);
+
+  await page.setViewportSize({ width: 900, height: 540 });
+  await page.keyboard.down("Shift");
+  await page.mouse.wheel(0, -1_000_000);
+  await page.keyboard.up("Shift");
+  await awaitScrollbackIdle(page);
+  await expect(terminal).toContainText("ALT_HISTORY_000001");
+
+  await page.keyboard.down("Shift");
+  await page.mouse.wheel(0, 1_000_000);
+  await page.keyboard.up("Shift");
+  await expect(terminal).toHaveAttribute("data-scrollback-offset", "0");
+  await expect(terminal).toContainText("ALT_HISTORY_LIVE_003");
+
+  await sendDebugInput(page, "alt-history-clear\r");
+  await expect(terminal).toContainText("ALT_HISTORY_CLEARED");
+  await expect(terminal).toHaveAttribute("data-scrollback-count", "0");
+
+  await sendCommand(page, input, "alt-exit");
+  await expect(terminal).toContainText("ALT_EXITED");
+  const restoredPrimaryCount = Number(
+    await terminal.getAttribute("data-scrollback-count"),
+  );
+  expect(restoredPrimaryCount).toBeGreaterThanOrEqual(primaryCount);
+  expect(restoredPrimaryCount).toBeLessThan(primaryCount + 10);
+  await page.mouse.wheel(0, -1_000_000);
+  await expect(terminal).toContainText("HISTORY_001");
+  await expect(terminal).not.toContainText("ALT_HISTORY_000001");
+});
+
 test("animates semantic alternate-screen scrolls through repeated rows", async ({
   page,
 }) => {

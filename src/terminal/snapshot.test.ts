@@ -142,14 +142,20 @@ describe("terminal snapshots", () => {
     );
   });
 
-  it("never exposes primary history in the alternate screen", () => {
+  it("composes separate alternate history without exposing primary history", () => {
     const snapshot = snapshotTerminal(
       fakeCore(["alternate 0", "alternate 1"], ["primary"], true),
       1,
+      fakeColdHistory(["primary cold"]),
+      fakeColdHistory(["alt old"]),
     );
 
-    expect(snapshot.scrollbackOffset).toBe(0);
-    expect(snapshot.viewport[0]?.text.trimEnd()).toBe("alternate 0");
+    expect(snapshot.scrollbackOffset).toBe(1);
+    expect(snapshot.scrollbackCount).toBe(1);
+    expect(snapshot.viewport.map((row) => row.text.trimEnd())).toEqual([
+      "alt old",
+      "alternate 0",
+    ]);
   });
 
   it("fingerprints cell appearance as well as text", () => {

@@ -64,6 +64,55 @@ describe("ordered terminal scroll events", () => {
     expect(batch.screenTransitioned).toBe(true);
   });
 
+  it("captures a large alternate-screen startup replay in stream order", async () => {
+    const core = await preparedCore();
+    const screens: boolean[] = [];
+    const history: TerminalHistoryRow[] = [];
+    const replay = Array.from(
+      { length: 40 },
+      (_, index) => `A${index.toString().padStart(2, "0")}`,
+    ).join("\r\n");
+
+    const batch = new OrderedTerminalOutput(core).push(
+      `\u001b[?1049h\u001b[2J\u001b[H${replay}`,
+      {
+        onAlternateHistoryAppended: (rows) => history.push(...rows),
+        onScreenChanged: (usingAltScreen) => screens.push(usingAltScreen),
+      },
+    );
+
+    expect(core.usingAltScreen()).toBe(true);
+    expect(screens).toEqual([true]);
+    expect(batch.historyRowsAppended).toBe(36);
+    expect(history).toHaveLength(36);
+    expect(history.map(historyRowText).slice(-4)).toEqual([
+      "A32",
+      "A33",
+      "A34",
+      "A35",
+    ]);
+    expect(screenText(core).map((row) => row.trimEnd())).toEqual([
+      "A36",
+      "A37",
+      "A38",
+      "A39",
+    ]);
+  });
+
+  it("does not archive alternate partial-region scrolling", async () => {
+    const core = await preparedCore();
+    const output = new OrderedTerminalOutput(core);
+    const history: TerminalHistoryRow[] = [];
+    output.push("\u001b[?1049h", {
+      onScreenChanged: () => undefined,
+    });
+    output.push("\u001b[2;3r\u001b[3;1H\n", {
+      onAlternateHistoryAppended: (rows) => history.push(...rows),
+    });
+
+    expect(history).toEqual([]);
+  });
+
   it("matches Wterm UTF-8 handling for standalone C1 bytes", async () => {
     const input = Uint8Array.from([
       0x90,
@@ -359,7 +408,7 @@ describe("ordered terminal scroll events", () => {
     expect(callbacks).toEqual([expected]);
   });
 
-  it("reports a scrollback clear even while the alternate screen is active", async () => {
+  it("reports a history clear while the alternate screen is active", async () => {
     const core = await preparedCore();
     saturateLabeledHistory(core);
     const output = new OrderedTerminalOutput(core);
@@ -373,6 +422,8 @@ describe("ordered terminal scroll events", () => {
     });
 
     expect(core.usingAltScreen()).toBe(true);
+    // The package's Nix-built Wterm patch preserves primary history here. The
+    // npm inline test core remains upstream and clears its ring.
     expect(core.getScrollbackCount()).toBe(0);
     expect(batch.historyCleared).toBe(true);
     expect(clearCalls).toBe(1);
@@ -565,6 +616,14 @@ function screenText(core: TerminalCore): string[] {
       return character === 0 ? " " : String.fromCodePoint(character);
     }).join(""),
   );
+}
+
+function historyRowText(row: TerminalHistoryRow): string {
+  return row.cells
+    .slice(0, row.lineLength)
+    .map((cell) => (cell.char === 0 ? " " : String.fromCodePoint(cell.char)))
+    .join("")
+    .trimEnd();
 }
 
 function probe(overrides: Partial<TerminalCoreProbe> = {}): TerminalCoreProbe {

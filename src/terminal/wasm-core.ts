@@ -13,6 +13,7 @@ const FG_RGB_PRESENT = 0x01;
 const BG_RGB_PRESENT = 0x02;
 
 export interface BrowserTerminalCore extends TerminalCore {
+  clearScrollback(): void;
   keyboardEnhancementFlags(): number;
   setDefaultColors(foreground: number, background: number): void;
 }
@@ -50,6 +51,7 @@ interface BrowserTerminalWasmExports extends WebAssembly.Exports {
   getResponsePtr(): number;
   getResponseLen(): number;
   getScrollbackCount(): number;
+  clearScrollback(): void;
   getScrollbackLine(offset: number): number;
   getScrollbackLineLen(offset: number): number;
   getDebugLogCount(): number;
@@ -90,6 +92,7 @@ const REQUIRED_FUNCTION_EXPORTS = [
   "getResponsePtr",
   "getResponseLen",
   "getScrollbackCount",
+  "clearScrollback",
   "getScrollbackLine",
   "getScrollbackLineLen",
   "getDebugLogCount",
@@ -331,6 +334,10 @@ export class WasmTerminalCore implements BrowserTerminalCore {
 
   public getScrollbackCount(): number {
     return this.exports.getScrollbackCount();
+  }
+
+  public clearScrollback(): void {
+    this.exports.clearScrollback();
   }
 
   public getScrollbackLineLen(offset: number): number {

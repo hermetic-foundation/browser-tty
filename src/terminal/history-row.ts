@@ -22,6 +22,21 @@ export function cloneScrollbackRow(
   };
 }
 
+/** Copy one live screen row before a semantic scroll displaces it. */
+export function cloneScreenRow(
+  core: TerminalCore,
+  row: number,
+): TerminalHistoryRow {
+  const cells = Array.from({ length: core.getCols() }, (_, column) =>
+    cloneHistoryCell(core.getCell(row, column)),
+  );
+  let lineLength = cells.length;
+  while (lineLength > 0 && isDefaultBlank(cells[lineLength - 1])) {
+    lineLength -= 1;
+  }
+  return { cells: cells.slice(0, lineLength), lineLength };
+}
+
 export function cloneHistoryCell(cell: CellData): CellData {
   return {
     bg: cell.bg,
@@ -32,4 +47,17 @@ export function cloneHistoryCell(cell: CellData): CellData {
     ...(cell.fgRgb === undefined ? {} : { fgRgb: cell.fgRgb }),
     ...(cell.bgRgb === undefined ? {} : { bgRgb: cell.bgRgb }),
   };
+}
+
+function isDefaultBlank(cell: CellData | undefined): boolean {
+  return (
+    cell !== undefined &&
+    cell.char === 0 &&
+    cell.fg === 256 &&
+    cell.bg === 256 &&
+    cell.flags === 0 &&
+    (cell.width ?? 1) === 1 &&
+    cell.fgRgb === undefined &&
+    cell.bgRgb === undefined
+  );
 }

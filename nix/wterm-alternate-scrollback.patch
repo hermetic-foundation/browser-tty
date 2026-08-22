@@ -1,0 +1,110 @@
+diff --git a/src/terminal.zig b/src/terminal.zig
+index e263652..8e55b8c 100644
+--- a/src/terminal.zig
++++ b/src/terminal.zig
+@@ -313,6 +313,10 @@ pub const Terminal = struct {
+         self.response_count -= 1;
+     }
+ 
++    pub fn clearScrollback(self: *Terminal) void {
++        if (self.scrollback) |sb| sb.reset();
++    }
++
+     pub fn resize(self: *Terminal, new_cols: u16, new_rows: u16) void {
+         const cols = if (new_cols > grid_mod.MAX_COLS) grid_mod.MAX_COLS else if (new_cols == 0) 1 else new_cols;
+         const rows = if (new_rows > grid_mod.MAX_ROWS) grid_mod.MAX_ROWS else if (new_rows == 0) 1 else new_rows;
+@@ -731,6 +735,8 @@ pub const Terminal = struct {
+     fn switchScreen(self: *Terminal, alt: bool, save_cursor: bool) void {
+         if (alt == self.using_alt_screen) return;
+         const ag = self.alt_grid orelse return;
++        const target_cols = self.cols;
++        const target_rows = self.rows;
+ 
+         if (alt) {
+             if (save_cursor) self.saveCursorToAlt();
+@@ -738,9 +744,15 @@ pub const Terminal = struct {
+             self.grid.reset(self.cols, self.rows);
+             self.using_alt_screen = true;
+         } else {
+             self.grid = ag.*;
++            // The alternate screen may have been resized while the saved
++            // primary grid was inactive. Resize the restored primary to the
++            // current viewport before accepting any following shell output.
++            self.cols = self.grid.cols;
++            self.rows = self.grid.rows;
+             self.using_alt_screen = false;
+             if (save_cursor) self.restoreCursorFromAlt();
++            self.resize(target_cols, target_rows);
+             var r: u16 = 0;
+             while (r < self.rows) : (r += 1) {
+                 self.grid.dirty[r] = 1;
+@@ -879,7 +891,4 @@ pub const Terminal = struct {
+                     self.grid.clearRowAs(r, blank);
+                 }
+-                if (mode == 3) {
+-                    if (self.scrollback) |sb| sb.reset();
+-                }
+             },
+             else => {},
+@@ -1363,6 +1372,46 @@ test "alternate screen buffer" {
+     try testing.expectEqual(@as(u32, 'm'), t.grid.getCell(0, 0).char);
+ }
+ 
++test "alternate screen resize applies to restored primary" {
++    const testing = @import("std").testing;
++    var t = Terminal.init(8, 3);
++    var alternate = Grid.init(8, 3);
++    var history: Scrollback = .{};
++    t.alt_grid = &alternate;
++    t.scrollback = &history;
++
++    t.write("one\r\ntwo\r\nthree");
++    t.write("\x1b[?1049h");
++    t.resize(8, 2);
++    t.write("\x1b[?1049l");
++
++    try testing.expectEqual(@as(u16, 2), t.rows);
++    try testing.expectEqual(@as(u16, 2), t.grid.rows);
++    try testing.expectEqual(@as(u32, 1), history.count);
++    t.write("\r\nvisible");
++    try testing.expectEqual(@as(u32, 'v'), t.grid.getCell(1, 0).char);
++}
++
++test "alternate erase display 3 preserves primary scrollback" {
++    const testing = @import("std").testing;
++    var t = Terminal.init(8, 2);
++    var alternate = Grid.init(8, 2);
++    var history: Scrollback = .{};
++    t.alt_grid = &alternate;
++    t.scrollback = &history;
++
++    t.write("one\r\ntwo\r\nthree");
++    try testing.expectEqual(@as(u32, 1), history.count);
++    t.write("\x1b[?1049h\x1b[3J");
++    try testing.expect(t.using_alt_screen);
++    try testing.expectEqual(@as(u32, 1), history.count);
++    t.write("\x1b[?1049l");
++    try testing.expectEqual(@as(u32, 't'), t.grid.getCell(0, 0).char);
++
++    t.clearScrollback();
++    try testing.expectEqual(@as(u32, 0), history.count);
++}
++
+ test "tracks mouse and focus modes across reset" {
+     const testing = @import("std").testing;
+     var t = Terminal.init(80, 24);
+diff --git a/src/wasm_api.zig b/src/wasm_api.zig
+index a652ec6..2e73d31 100644
+--- a/src/wasm_api.zig
++++ b/src/wasm_api.zig
+@@ -131,6 +131,10 @@ export fn getScrollbackCount() u32 {
+     return scrollback.count;
+ }
+ 
++export fn clearScrollback() void {
++    terminal.clearScrollback();
++}
++
+ var scrollback_line_buf: [grid_mod.MAX_COLS * cell_mod.Cell.BYTE_SIZE]u8 = undefined;
+ 
+ export fn getScrollbackLine(offset: u32) [*]const u8 {
