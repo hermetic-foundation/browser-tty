@@ -192,14 +192,14 @@ describe("ordered terminal scroll events", () => {
     });
   });
 
-  it("does not classify a top-anchored partial margin as history", async () => {
+  it("classifies a top-anchored primary margin as history", async () => {
     const core = await preparedCore();
     core.writeString("\u001b[1;3r\u001b[3;1H");
     const event = new OrderedTerminalOutput(core).push("\u001b[S").scrollEvents[0];
 
     expect(event).toMatchObject({
-      appendedToHistory: false,
-      historyRowsAppended: 0,
+      appendedToHistory: true,
+      historyRowsAppended: 1,
       region: rowRegion(0, 3),
       source: "SU",
     });
@@ -406,6 +406,22 @@ describe("ordered terminal scroll events", () => {
     });
 
     expect(callbacks).toEqual([expected]);
+  });
+
+  it("captures saturated top-anchored partial-margin evictions", async () => {
+    const core = await preparedCore();
+    saturateLabeledHistory(core);
+    const expected = oldestHistoryRows(core, 1);
+    const evicted: TerminalHistoryRow[] = [];
+    const output = new OrderedTerminalOutput(core);
+    output.push("\u001b[1;3r\u001b[3;1H");
+
+    const batch = output.push("\n\u001b[1;1H", {
+      onHistoryEvicted: (rows) => evicted.push(...rows),
+    });
+
+    expect(batch.historyRowsAppended).toBe(1);
+    expect(evicted).toEqual(expected);
   });
 
   it("reports a history clear while the alternate screen is active", async () => {

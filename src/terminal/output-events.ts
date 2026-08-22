@@ -147,13 +147,14 @@ export function deriveTerminalScrollEvent(
     region.start === 0 &&
     region.end === after.rows &&
     deltaRows > 0;
-  const canAppendToFullScreenHistory =
-    fullScreenUpwardScroll &&
-    (after.usingAltScreen || candidate.canAppendHistory);
-  const semanticHistoryRows = canAppendToFullScreenHistory
+  const canAppendToHistory =
+    after.usingAltScreen
+      ? fullScreenUpwardScroll
+      : region.start === 0 && deltaRows > 0 && candidate.canAppendHistory;
+  const semanticHistoryRows = canAppendToHistory
     ? Math.min(deltaRows, regionSize)
     : 0;
-  const historyRowsAppended = canAppendToFullScreenHistory
+  const historyRowsAppended = canAppendToHistory
     ? Math.max(historyCounterDelta, semanticHistoryRows)
     : 0;
 
