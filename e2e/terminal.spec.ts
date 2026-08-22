@@ -831,7 +831,7 @@ test("routes keyboard input through the websocket and PTY", async ({ page }) => 
   await expect(terminal).toContainText("PTY_RESPONSE:pong");
 });
 
-test("leaves browser shortcuts unclaimed in browser mode", async ({
+test("fulfills browser clipboard shortcuts without forwarding control keys", async ({
   context,
   page,
 }) => {
@@ -871,6 +871,9 @@ test("leaves browser shortcuts unclaimed in browser mode", async ({
   await expect(page.locator("#terminal-keyboard-help")).toContainText(
     "Ctrl, Alt, and Super shortcuts stay with the browser",
   );
+  await expect(page.locator("#terminal-keyboard-help")).toContainText(
+    "Ctrl+C copies selected terminal text",
+  );
 
   await input.focus();
   await page.evaluate(() => navigator.clipboard.writeText("browser-owned paste"));
@@ -887,7 +890,7 @@ test("leaves browser shortcuts unclaimed in browser mode", async ({
           ).__browserTtyPastePrevented,
       ),
     )
-    .toBe(false);
+    .toBe(true);
   await expect
     .poll(async () =>
       (await keydownObservations(page)).findLast(
@@ -895,10 +898,13 @@ test("leaves browser shortcuts unclaimed in browser mode", async ({
       ),
     )
     .toMatchObject({ defaultPrevented: false });
-  await page.waitForTimeout(50);
-  expect(inputFrames.slice(framesBeforePaste)).toEqual([]);
+  await expect(terminal).toContainText(
+    'PTY_PASTE:"browser-owned paste"',
+  );
+  expect(inputFrames.slice(framesBeforePaste)).toEqual([
+    asciiHex("\u001b[200~browser-owned paste\u001b[201~"),
+  ]);
   await expect(input).toHaveValue("");
-  await expect(terminal).not.toContainText("browser-owned paste");
 
   const framesBeforeOptionText = inputFrames.length;
   const optionTextPrevented = await input.evaluate((element) => {
@@ -999,6 +1005,43 @@ test("leaves browser shortcuts unclaimed in browser mode", async ({
   expect(inputFrames.slice(framesBeforeShortcut)).toEqual([]);
 });
 
+test("leaves clipboard shortcuts native in external controls", async ({
+  context,
+  page,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], {
+    origin: TERMINAL_ORIGIN,
+  });
+  const inputFrames = recordPtyInputFrames(page);
+  await openTerminal(page);
+  await page.evaluate(() => {
+    const external = document.createElement("textarea");
+    external.dataset.testid = "external-clipboard-control";
+    external.value = "external copy";
+    document.body.append(external);
+  });
+  const external = page.getByTestId("external-clipboard-control");
+
+  await external.focus();
+  await external.evaluate((element) => {
+    const textarea = element as HTMLTextAreaElement;
+    textarea.setSelectionRange(0, textarea.value.length);
+  });
+  const framesBeforeCopy = inputFrames.length;
+  await page.keyboard.press("Control+c");
+  await expect
+    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+    .toBe("external copy");
+  expect(inputFrames.slice(framesBeforeCopy)).toEqual([]);
+
+  await page.evaluate(() => navigator.clipboard.writeText("external paste"));
+  await external.fill("");
+  const framesBeforePaste = inputFrames.length;
+  await page.keyboard.press("Control+v");
+  await expect(external).toHaveValue("external paste");
+  expect(inputFrames.slice(framesBeforePaste)).toEqual([]);
+});
+
 test("routes modified keys only in terminal passthrough", async ({ page }) => {
   const inputFrames = recordPtyInputFrames(page);
   const { input, terminal } = await openTerminal(page);
@@ -1043,6 +1086,7 @@ test("routes modified keys only in terminal passthrough", async ({ page }) => {
   await page.keyboard.press("Control+Digit1");
   await page.keyboard.press("Control+Semicolon");
   await page.keyboard.press("Control+c");
+  await page.keyboard.press("Control+v");
   await page.keyboard.press("Control+Shift+C");
   await page.keyboard.press("Alt+x");
   await page.keyboard.press("Meta+x");
@@ -1087,6 +1131,8 @@ test("routes modified keys only in terminal passthrough", async ({ page }) => {
     "\u001b[59;5:3u",
     "\u001b[99;5u",
     "\u001b[99;5:3u",
+    "\u001b[118;5u",
+    "\u001b[118;5:3u",
     "\u001b[99:67;6u",
     "\u001b[99:67;6:3u",
     "\u001b[120;3u",
@@ -1111,8 +1157,18 @@ test("routes modified keys only in terminal passthrough", async ({ page }) => {
   await expect
     .poll(() => inputFrames.slice(framesBeforeModifiedInput))
     .toEqual(expectedPassthroughInput);
-  expect(await inputReports(page, terminal, "passthrough-mode", input)).toEqual(
-    expectedPassthroughInput,
+  const capturedPassthroughInput = await inputReports(
+    page,
+    terminal,
+    "passthrough-mode",
+    input,
+  );
+  await expect(terminal).toContainText(
+    `PTY_INPUT_REPORTS_DONE:passthrough-mode:${expectedPassthroughInput.length}`,
+  );
+  expect(capturedPassthroughInput.length).toBeGreaterThanOrEqual(20);
+  expect(capturedPassthroughInput).toEqual(
+    expectedPassthroughInput.slice(-capturedPassthroughInput.length),
   );
 
   await sendCommand(page, input, "focus-on");
@@ -1381,8 +1437,29 @@ test("copies with Ctrl-C by default and interrupts in passthrough", async ({
   await context.grantPermissions(["clipboard-read", "clipboard-write"], {
     origin: TERMINAL_ORIGIN,
   });
+  const inputFrames = recordPtyInputFrames(page);
   const { input, terminal } = await openTerminal(page);
   const status = page.getByTestId("connection-status");
+  await observeKeydowns(page);
+  await page.evaluate(() => {
+    (
+      window as Window & {
+        __browserTtyCopy?: { defaultPrevented: boolean; text: string };
+      }
+    ).__browserTtyCopy = undefined;
+    document.addEventListener("copy", (event) => {
+      queueMicrotask(() => {
+        (
+          window as Window & {
+            __browserTtyCopy?: { defaultPrevented: boolean; text: string };
+          }
+        ).__browserTtyCopy = {
+          defaultPrevented: event.defaultPrevented,
+          text: event.clipboardData?.getData("text/plain") ?? "",
+        };
+      });
+    });
+  });
 
   await sendCommand(page, input, "interrupt-wait");
   await expect(terminal).toContainText("PTY_INTERRUPT_READY");
@@ -1403,11 +1480,38 @@ test("copies with Ctrl-C by default and interrupts in passthrough", async ({
     .toContain("PTY_INTERRUPT");
 
   await expect(input).not.toBeFocused();
+  const framesBeforeCopy = inputFrames.length;
   await page.keyboard.press("Control+c");
 
   await expect
     .poll(() => page.evaluate(() => navigator.clipboard.readText()))
     .toContain("PTY_INTERRUPT");
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          (
+            window as Window & {
+              __browserTtyCopy?: {
+                defaultPrevented: boolean;
+                text: string;
+              };
+            }
+          ).__browserTtyCopy,
+      ),
+    )
+    .toMatchObject({
+      defaultPrevented: true,
+      text: expect.stringContaining("PTY_INTERRUPT"),
+    });
+  await expect
+    .poll(async () =>
+      (await keydownObservations(page)).findLast(
+        (event) => event.code === "KeyC" && event.ctrlKey,
+      ),
+    )
+    .toMatchObject({ defaultPrevented: false });
+  expect(inputFrames.slice(framesBeforeCopy)).toEqual([]);
   await page.waitForTimeout(150);
   await expect(terminal).not.toContainText("PTY_INTERRUPT:SIGINT");
 
