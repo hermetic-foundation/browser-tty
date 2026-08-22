@@ -134,6 +134,22 @@ describe("PagedScrollback", () => {
     expect(history.getRow(0)).toEqual(row(9));
   });
 
+  it("does not block an initial replay after an empty startup clear", () => {
+    const storage = new FakeStorage();
+    storage.holdResets = true;
+    const history = new PagedScrollback({ pageRows: 2, storage });
+
+    history.clear();
+    history.append(Array.from({ length: 20 }, (_, index) => row(index)));
+
+    expect(storage.resetCalls).toBe(0);
+    expect(history.stats()).toMatchObject({
+      droppedRows: 0,
+      pendingWrites: 10,
+      totalRows: 20,
+    });
+  });
+
   it("degrades to a bounded in-memory suffix after a write failure", async () => {
     const storage = new FakeStorage();
     storage.failNext("write");

@@ -351,6 +351,11 @@ export class PagedScrollback {
 
   public clear(): void {
     if (this.#destroyed) return;
+    // A newly-created session owns a fresh storage namespace. Startup probes
+    // commonly send CSI 3 J before producing any history; scheduling an empty
+    // reset would block page writes until IndexedDB yields back to the event
+    // loop and can drop a large replay delivered in the same browser task.
+    if (this.#generation === 0 && this.count === 0) return;
     this.resetColdHistory({ countAsDropped: false, keepTail: false });
     this.#onChange?.();
   }
