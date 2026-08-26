@@ -1,9 +1,45 @@
 import { describe, expect, it } from "vitest";
 import {
   composeClipboardPaste,
+  isAppearanceProfileShortcut,
   shellQuotePath,
   terminalDocumentTitle,
 } from "./browser-terminal.js";
+
+function appearanceShortcut(
+  overrides: Partial<KeyboardEvent> = {},
+): KeyboardEvent {
+  return {
+    altKey: true,
+    code: "KeyA",
+    ctrlKey: true,
+    defaultPrevented: false,
+    getModifierState: () => false,
+    metaKey: false,
+    repeat: false,
+    shiftKey: true,
+    ...overrides,
+  } as KeyboardEvent;
+}
+
+describe("appearance profile shortcut", () => {
+  it("recognizes the browser-owned chord without stealing AltGraph input", () => {
+    expect(isAppearanceProfileShortcut(appearanceShortcut())).toBe(true);
+    expect(
+      isAppearanceProfileShortcut(
+        appearanceShortcut({ getModifierState: (key) => key === "AltGraph" }),
+      ),
+    ).toBe(false);
+    expect(isAppearanceProfileShortcut(appearanceShortcut({ repeat: true }))).toBe(
+      false,
+    );
+    expect(
+      isAppearanceProfileShortcut(
+        appearanceShortcut({ defaultPrevented: true }),
+      ),
+    ).toBe(false);
+  });
+});
 
 describe("clipboard path composition", () => {
   it("shell-quotes private paths and preserves text-only paste exactly", () => {

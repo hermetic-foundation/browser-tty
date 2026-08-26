@@ -1,4 +1,7 @@
 export const APPEARANCE_PROTOCOL_VERSION = 1 as const;
+export const APPEARANCE_CATALOG_PROTOCOL_VERSION = 1 as const;
+export const MAX_PUBLIC_APPEARANCE_PROFILES = 32;
+export const MAX_PUBLIC_APPEARANCE_PROFILE_LABEL_BYTES = 128;
 
 export type AppearanceFontWeight = 400 | 700;
 export type AppearanceFontStyle = "normal" | "italic";
@@ -80,6 +83,45 @@ export type PublicBackground =
   | PublicVideoBackground
   | PublicProceduralBackground;
 
+export type ProceduralBackgroundBackend =
+  | "auto"
+  | "canvas2d"
+  | "webgl2"
+  | "webgpu";
+
+export interface PublicProfileProceduralBackground
+  extends PublicBackgroundBase {
+  readonly kind: "procedural";
+  /** Logical bundle ID selected by the profile. */
+  readonly preset: string;
+  readonly scene: "aurora";
+  readonly backend: ProceduralBackgroundBackend;
+  readonly seed: number;
+  readonly fps: number;
+  readonly renderScale: number;
+}
+
+export type PublicProfileBackground =
+  | PublicSolidBackground
+  | PublicImageBackground
+  | PublicVideoBackground
+  | PublicProfileProceduralBackground;
+
+export interface PublicAppearanceProfile {
+  readonly id: string;
+  readonly label: string;
+  readonly theme: PublicTheme;
+  readonly background: PublicProfileBackground;
+}
+
+export interface PublicAppearanceCatalog {
+  readonly version: typeof APPEARANCE_CATALOG_PROTOCOL_VERSION;
+  readonly revision: string;
+  readonly defaultProfile: string;
+  readonly font: PublicFont;
+  readonly profiles: readonly PublicAppearanceProfile[];
+}
+
 export interface PublicAppearanceSnapshot {
   readonly version: typeof APPEARANCE_PROTOCOL_VERSION;
   readonly revision: string;
@@ -119,6 +161,9 @@ const POSITIONS = new Set<BackgroundPosition>([
   "top-left",
   "top-right",
 ]);
+const UNSAFE_PROFILE_LABEL =
+  /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u;
+const encoder = new TextEncoder();
 
 function table(value: unknown, path: string): UnknownRecord {
   if (
@@ -240,8 +285,9 @@ function fontFace(
   revision: string,
   baseUrl: string,
   index: number,
+  fontPath: string,
 ): PublicFontFace {
-  const path = `appearance.font.faces[${index}]`;
+  const path = `${fontPath}.faces[${index}]`;
   const face = table(input, path);
   knownKeys(face, ["weight", "style", "url"], path);
   if (face.weight !== 400 && face.weight !== 700) {
@@ -264,8 +310,8 @@ function font(
   input: unknown,
   revision: string,
   baseUrl: string,
+  path = "appearance.font",
 ): PublicFont {
-  const path = "appearance.font";
   const value = table(input, path);
   knownKeys(
     value,
@@ -299,7 +345,7 @@ function font(
     );
   }
   const faces = value.faces.map((faceValue, index) =>
-    fontFace(faceValue, revision, baseUrl, index),
+    fontFace(faceValue, revision, baseUrl, index, path),
   );
   const faceKeys = faces.map((faceValue) =>
     `${faceValue.weight}:${faceValue.style}`,
@@ -335,8 +381,7 @@ function font(
   });
 }
 
-function theme(input: unknown): PublicTheme {
-  const path = "appearance.theme";
+function theme(input: unknown, path = "appearance.theme"): PublicTheme {
   const value = table(input, path);
   knownKeys(
     value,
@@ -382,8 +427,8 @@ function background(
   input: unknown,
   revision: string,
   baseUrl: string,
+  path = "appearance.background",
 ): PublicBackground {
-  const path = "appearance.background";
   const value = table(input, path);
   if (typeof value.kind !== "string") {
     throw new AppearanceProtocolError("must be a string", `${path}.kind`);
@@ -469,6 +514,158 @@ function background(
   );
 }
 
+function profileBackground(
+  input: unknown,
+  revision: string,
+  baseUrl: string,
+  path: string,
+): PublicProfileBackground {
+  const value = table(input, path);
+  if (value.kind !== "procedural") {
+    return background(input, revision, baseUrl, path) as Exclude<
+      PublicProfileBackground,
+      PublicProfileProceduralBackground
+    >;
+  }
+  knownKeys(
+    value,
+    [
+      "kind",
+      "preset",
+      "scene",
+      "backend",
+      "shade",
+      "seed",
+      "fps",
+      "renderScale",
+    ],
+    path,
+  );
+  if (value.scene !== "aurora") {
+    throw new AppearanceProtocolError(
+      "must be the built-in aurora scene",
+      `${path}.scene`,
+    );
+  }
+  if (
+    value.backend !== "auto" &&
+    value.backend !== "canvas2d" &&
+    value.backend !== "webgl2" &&
+    value.backend !== "webgpu"
+  ) {
+    throw new AppearanceProtocolError(
+      "must be auto, canvas2d, webgl2, or webgpu",
+      `${path}.backend`,
+    );
+  }
+  return Object.freeze({
+    kind: "procedural",
+    preset: preset(value.preset, `${path}.preset`),
+    scene: "aurora",
+    backend: value.backend,
+    shade: numberInRange(value.shade, 0, 1, `${path}.shade`),
+    seed: numberInRange(value.seed, 0, 0xffff_ffff, `${path}.seed`, true),
+    fps: numberInRange(value.fps, 1, 60, `${path}.fps`, true),
+    renderScale: numberInRange(
+      value.renderScale,
+      0.25,
+      1,
+      `${path}.renderScale`,
+    ),
+  });
+}
+
+function profileLabel(value: unknown, path: string): string {
+  if (
+    typeof value !== "string" ||
+    value.trim().length === 0 ||
+    encoder.encode(value).byteLength >
+      MAX_PUBLIC_APPEARANCE_PROFILE_LABEL_BYTES ||
+    UNSAFE_PROFILE_LABEL.test(value)
+  ) {
+    throw new AppearanceProtocolError(
+      `must be a safe nonempty label of at most ${MAX_PUBLIC_APPEARANCE_PROFILE_LABEL_BYTES} UTF-8 bytes`,
+      path,
+    );
+  }
+  return value;
+}
+
+/** Validate and deep-copy the complete browser-visible profile catalog. */
+export function parsePublicAppearanceCatalog(
+  input: unknown,
+  baseUrl: string,
+): PublicAppearanceCatalog {
+  const root = table(input, "catalog");
+  knownKeys(
+    root,
+    ["version", "revision", "defaultProfile", "font", "profiles"],
+    "catalog",
+  );
+  if (root.version !== APPEARANCE_CATALOG_PROTOCOL_VERSION) {
+    throw new AppearanceProtocolError(
+      `must equal ${APPEARANCE_CATALOG_PROTOCOL_VERSION}`,
+      "catalog.version",
+    );
+  }
+  const revision = stringMatching(
+    root.revision,
+    REVISION,
+    "catalog.revision",
+    "a 64-character lowercase hexadecimal revision",
+  );
+  if (
+    !Array.isArray(root.profiles) ||
+    root.profiles.length === 0 ||
+    root.profiles.length > MAX_PUBLIC_APPEARANCE_PROFILES
+  ) {
+    throw new AppearanceProtocolError(
+      `must contain between 1 and ${MAX_PUBLIC_APPEARANCE_PROFILES} profiles`,
+      "catalog.profiles",
+    );
+  }
+  const profiles = root.profiles.map((inputProfile, index) => {
+    const path = `catalog.profiles[${index}]`;
+    const value = table(inputProfile, path);
+    knownKeys(value, ["id", "label", "theme", "background"], path);
+    return Object.freeze({
+      id: preset(value.id, `${path}.id`),
+      label: profileLabel(value.label, `${path}.label`),
+      theme: theme(value.theme, `${path}.theme`),
+      background: profileBackground(
+        value.background,
+        revision,
+        baseUrl,
+        `${path}.background`,
+      ),
+    });
+  });
+  const ids = profiles.map(({ id }) => id);
+  if (new Set(ids).size !== ids.length) {
+    throw new AppearanceProtocolError(
+      "must not contain duplicate profile IDs",
+      "catalog.profiles",
+    );
+  }
+  const defaultProfile = preset(
+    root.defaultProfile,
+    "catalog.defaultProfile",
+  );
+  if (!ids.includes(defaultProfile)) {
+    throw new AppearanceProtocolError(
+      "must name a profile in the catalog",
+      "catalog.defaultProfile",
+    );
+  }
+  return Object.freeze({
+    version: APPEARANCE_CATALOG_PROTOCOL_VERSION,
+    revision,
+    defaultProfile,
+    font: font(root.font, revision, baseUrl, "catalog.font"),
+    profiles: Object.freeze(profiles),
+  });
+}
+
 /** Validate and copy the only appearance data that may cross into the browser. */
 export function parsePublicAppearanceSnapshot(
   input: unknown,
@@ -496,4 +693,3 @@ export function parsePublicAppearanceSnapshot(
     background: background(root.background, revision, baseUrl),
   });
 }
-

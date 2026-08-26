@@ -108,6 +108,9 @@ shade = 0.7
         fps: 12,
         renderScale: 0.75,
       },
+      defaultProfile: "default",
+      profiles: { default: { label: "Default" } },
+      profilesExplicit: false,
     });
     expect(loaded.provenance.layers.map(({ path }) => path)).toEqual([
       lowPath,
@@ -131,6 +134,87 @@ shade = 0.7
     ).toEqual({ kind: "default" });
     expect(Object.isFrozen(loaded)).toBe(true);
     expect(Object.isFrozen(loaded.provenance.values)).toBe(true);
+  });
+
+  it("merges mixed v1 and v2 layers and rejects a missing configured default", async () => {
+    const root = await temporaryDirectory();
+    const system = join(root, "system");
+    const user = join(root, "user");
+    await writeXdgConfig(
+      system,
+      `version = 1
+[appearance]
+theme = "system-theme"
+[appearance.background]
+shade = 0.8
+`,
+    );
+    const userPath = await writeXdgConfig(
+      user,
+      `version = 2
+[appearance]
+default_profile = "work"
+[appearance.profiles.work]
+label = "Work"
+theme = "work-theme"
+[appearance.profiles.work.background]
+preset = "aurora-webgpu"
+`,
+    );
+    const options = {
+      environment: {
+        HOME: join(root, "home"),
+        XDG_CONFIG_DIRS: system,
+        XDG_CONFIG_HOME: user,
+        XDG_DATA_DIRS: join(root, "data-system"),
+        XDG_DATA_HOME: join(root, "data-user"),
+      },
+    };
+    const loaded = await loadAppearanceConfig(options);
+    expect(loaded.settings).toMatchObject({
+      version: 2,
+      appearance: {
+        theme: "system-theme",
+        background: { shade: 0.8 },
+        defaultProfile: "work",
+        profiles: {
+          work: {
+            label: "Work",
+            theme: "work-theme",
+            background: { preset: "aurora-webgpu" },
+          },
+        },
+        profilesExplicit: true,
+      },
+    });
+    expect(
+      loaded.provenance.values["appearance.profiles.work.background.preset"],
+    ).toMatchObject({ path: userPath });
+
+    await writeXdgConfig(
+      user,
+      `version = 2
+[appearance]
+default_profile = "missing"
+`,
+    );
+    await expect(loadAppearanceConfig(options)).rejects.toMatchObject({
+      code: "invalid-schema",
+      configPath: userPath,
+      keyPath: "config.appearance.default_profile",
+    });
+
+    await writeXdgConfig(
+      user,
+      `version = 2
+[appearance.profiles]
+`,
+    );
+    await expect(loadAppearanceConfig(options)).rejects.toMatchObject({
+      code: "invalid-schema",
+      configPath: userPath,
+      keyPath: "config.appearance.default_profile",
+    });
   });
 
   it("ignores every ordinary XDG layer in isolated mode", async () => {

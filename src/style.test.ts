@@ -19,7 +19,7 @@ describe("terminal cell and cursor styling", () => {
 
   it("keeps browser-native backgrounds behind an interactive opaque terminal layer", () => {
     expect(stylesheet).toMatch(
-      /\.terminal-background\s*\{[^}]*z-index:\s*0;[^}]*pointer-events:\s*none;[^}]*user-select:\s*none;/s,
+      /\.terminal-background\s*\{[^}]*z-index:\s*0;[^}]*contain:\s*paint;[^}]*pointer-events:\s*none;[^}]*user-select:\s*none;/s,
     );
     expect(stylesheet).toMatch(
       /\.terminal-background-shade\s*\{[^}]*z-index:\s*1;[^}]*background:\s*var\(--terminal-bg\);/s,
@@ -30,6 +30,28 @@ describe("terminal cell and cursor styling", () => {
     expect(stylesheet).toMatch(
       /\.terminal\s*\{[^}]*background:\s*transparent;/s,
     );
+  });
+
+  it("keeps the profile picker above media and selection theme-opaque", () => {
+    expect(stylesheet).toMatch(
+      /\.appearance-profile-control\s*\{[^}]*position:\s*absolute;[^}]*z-index:\s*5;/s,
+    );
+    expect(stylesheet).toMatch(
+      /\.appearance-profile-control\[hidden\]\s*\{[^}]*display:\s*none;/s,
+    );
+    expect(stylesheet).toMatch(
+      /\.appearance-profile-control select:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--terminal-cursor\);/s,
+    );
+    expect(stylesheet).toMatch(
+      /\.terminal-rows ::selection\s*\{[^}]*color:\s*var\(--terminal-selection-fg,[^;]+;[^}]*background:\s*var\(--terminal-selection-bg,[^;]+;/s,
+    );
+    expect(stylesheet).not.toMatch(
+      /\.(?:terminal|terminal-screen|terminal-rows)\s*\{[^}]*\bopacity\s*:/s,
+    );
+    const forcedColors = stylesheet.match(
+      /@media \(forced-colors: active\)\s*\{[\s\S]*?\n\}/u,
+    )?.[0];
+    expect(forcedColors).not.toContain(".appearance-profile-control");
   });
 
   it("paints each run through the full row height", () => {

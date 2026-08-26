@@ -2,6 +2,7 @@ import type { IncomingMessage, Server as HttpServer } from "node:http";
 import type { Duplex } from "node:stream";
 import WebSocket, { WebSocketServer } from "ws";
 import type { AccessConfig } from "./access-config.js";
+import { appearanceCookieHeader } from "./appearance/auth-cookie.js";
 import { parseInitialTerminalSize, type TerminalSize } from "./protocol.js";
 import { readPtyLaunchConfig } from "./pty-config.js";
 import { TerminalProxy } from "./terminal-proxy.js";
@@ -92,8 +93,29 @@ export function attachTerminalEndpoint(
       protocols.has("browser-tty") ? "browser-tty" : false,
   });
   const sessions = new Set<TerminalProxy>();
+  const appearanceCookieRequests = new WeakSet<IncomingMessage>();
   let closing = false;
   let closePromise: Promise<void> | undefined;
+
+  webSocketServer.on("headers", (headers, request) => {
+    if (
+      accessConfig.token === undefined ||
+      !appearanceCookieRequests.delete(request)
+    ) return;
+    const origin = Array.isArray(request.headers.origin)
+      ? undefined
+      : request.headers.origin;
+    let secure = false;
+    try {
+      secure = origin !== undefined && new URL(origin).protocol === "https:";
+    } catch {}
+    headers.push(
+      `Set-Cookie: ${appearanceCookieHeader(
+        accessConfig.token,
+        secure,
+      )}`,
+    );
+  });
 
   webSocketServer.on("connection", (socket: WebSocket, request) => {
     if (closing) {
@@ -192,10 +214,8 @@ export function attachTerminalEndpoint(
       headers: request.headers,
       ...(request.url === undefined ? {} : { url: request.url }),
     };
-    if (
-      !evaluateWebSocketAccess(accessRequest, accessConfig).allow &&
-      !isAuthenticatedResume(request)
-    ) {
+    const accessDecision = evaluateWebSocketAccess(accessRequest, accessConfig);
+    if (!accessDecision.allow && !isAuthenticatedResume(request)) {
       rejectUpgrade(socket, 403, "Forbidden");
       return;
     }
@@ -206,6 +226,12 @@ export function attachTerminalEndpoint(
     }
 
     try {
+      // Resume credentials are verified only after the 101 response by the
+      // session worker. Mint the asset cookie solely for requests that already
+      // proved possession of the gateway token at the HTTP upgrade boundary.
+      if (accessConfig.token !== undefined && accessDecision.allow) {
+        appearanceCookieRequests.add(request);
+      }
       webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {
         webSocketServer.emit("connection", webSocket, request);
       });

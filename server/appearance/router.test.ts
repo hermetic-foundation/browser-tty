@@ -4,9 +4,13 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import express from "express";
 import { afterEach, describe, expect, it } from "vitest";
-import type { PublicAppearanceSnapshot } from "../../shared/appearance-protocol.js";
+import type {
+  PublicAppearanceCatalog,
+  PublicAppearanceSnapshot,
+} from "../../shared/appearance-protocol.js";
 import { AppearanceManager } from "./manager.js";
 import { attachAppearanceRoutes } from "./router.js";
+import { encodeTokenProtocol } from "../websocket-policy.js";
 import {
   createAppearanceRuntimeFixture,
   writeTestConfig,
@@ -36,7 +40,11 @@ afterEach(async () => {
   );
 });
 
-async function runtimeServer(): Promise<{
+async function runtimeServer(
+  token?: string,
+  loopback = true,
+  allowedOrigins: readonly string[] = [],
+): Promise<{
   readonly baseUrl: string;
   readonly fixture: AppearanceRuntimeFixture;
   readonly manager: AppearanceManager;
@@ -52,7 +60,11 @@ async function runtimeServer(): Promise<{
   managers.push(manager);
   const app = express();
   app.disable("x-powered-by");
-  attachAppearanceRoutes(app, manager);
+  attachAppearanceRoutes(app, manager, () => ({
+    allowedOrigins,
+    loopback,
+    token,
+  }));
   const server = createServer(app);
   servers.push(server);
   await new Promise<void>((resolve, reject) => {
@@ -89,6 +101,86 @@ async function readSseEvent(
 }
 
 describe("appearance HTTP routes", () => {
+  it("requires the gateway capability and issues a scoped HttpOnly media cookie", async () => {
+    const token = "appearance route secret token";
+    const { baseUrl, manager } = await runtimeServer(token);
+    expect((await fetch(`${baseUrl}/api/v1/appearance`)).status).toBe(200);
+    expect((await fetch(`${baseUrl}/api/v1/appearance/catalog`)).status).toBe(403);
+    expect((await fetch(
+      `${baseUrl}${manager.snapshot.font.faces[0]!.url}`,
+    )).status).toBe(403);
+    expect((await fetch(`${baseUrl}/api/v1/appearance/auth`, {
+      method: "POST",
+      headers: { Authorization: "Bearer wrong" },
+    })).status).toBe(403);
+
+    const authentication = await fetch(`${baseUrl}/api/v1/appearance/auth`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(authentication.status).toBe(204);
+    const setCookie = authentication.headers.get("set-cookie") ?? "";
+    expect(setCookie).toContain("Path=/api/v1/appearance");
+    expect(setCookie).toContain("HttpOnly");
+    expect(setCookie).toContain("SameSite=Strict");
+    expect(setCookie).not.toContain("Secure");
+    expect(setCookie).not.toContain(token);
+    const cookie = setCookie.split(";", 1)[0] ?? "";
+
+    const catalog = await fetch(`${baseUrl}/api/v1/appearance/catalog`, {
+      headers: { Cookie: cookie },
+    });
+    expect(catalog.status).toBe(200);
+    const asset = await fetch(
+      `${baseUrl}${manager.snapshot.font.faces[0]!.url}`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    expect(asset.status).toBe(200);
+    expect(asset.headers.get("cache-control")).toContain("private");
+    expect(asset.headers.get("vary")).toContain("Cookie");
+
+    const external = await runtimeServer(
+      token,
+      true,
+      ["https://terminal.example"],
+    );
+    expect((await fetch(
+      `${external.baseUrl}/api/v1/appearance/auth`,
+      { method: "POST", headers: { Authorization: `Bearer ${token}` } },
+    )).status).toBe(403);
+    const externalAuthentication = await fetch(
+      `${external.baseUrl}/api/v1/appearance/auth`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Origin: "https://terminal.example",
+        },
+      },
+    );
+    expect(externalAuthentication.headers.get("set-cookie")).toContain("Secure");
+  });
+
+  it("authenticates arbitrary UTF-8 tokens through a header-safe encoding", async () => {
+    const token = "  密码\n appearance secret  ";
+    const { baseUrl, manager } = await runtimeServer(token);
+    const authorization = `Bearer ${encodeTokenProtocol(token)}`;
+
+    const authentication = await fetch(`${baseUrl}/api/v1/appearance/auth`, {
+      method: "POST",
+      headers: { Authorization: authorization },
+    });
+    expect(authentication.status).toBe(204);
+    expect(authentication.headers.get("set-cookie")).not.toContain(token);
+    expect((await fetch(`${baseUrl}/api/v1/appearance/catalog`, {
+      headers: { Authorization: authorization },
+    })).status).toBe(200);
+    expect((await fetch(
+      `${baseUrl}${manager.snapshot.font.faces[0]!.url}`,
+      { headers: { Authorization: authorization } },
+    )).status).toBe(200);
+  });
+
   it("serves a sanitized conditional snapshot and immutable registered assets", async () => {
     const { baseUrl, fixture, manager } = await runtimeServer();
     const response = await fetch(`${baseUrl}/api/v1/appearance`);
@@ -99,11 +191,37 @@ describe("appearance HTTP routes", () => {
     const snapshot = (await response.json()) as PublicAppearanceSnapshot;
     expect(JSON.stringify(snapshot)).not.toContain(fixture.root);
 
+    const catalogResponse = await fetch(
+      `${baseUrl}/api/v1/appearance/catalog`,
+    );
+    expect(catalogResponse.status).toBe(200);
+    expect(catalogResponse.headers.get("cache-control")).toBe("no-store");
+    expect(catalogResponse.headers.get("x-content-type-options")).toBe(
+      "nosniff",
+    );
+    expect(catalogResponse.headers.get("cross-origin-resource-policy")).toBe(
+      "same-origin",
+    );
+    expect(catalogResponse.headers.get("etag")).toBe(
+      `"${manager.catalog.revision}"`,
+    );
+    const catalog = (await catalogResponse.json()) as PublicAppearanceCatalog;
+    expect(catalog.revision).toBe(snapshot.revision);
+    expect(catalog.defaultProfile).toBe("default");
+    expect(catalog.profiles).toHaveLength(1);
+    expect(JSON.stringify(catalog)).not.toContain(fixture.root);
+
     const conditional = await fetch(`${baseUrl}/api/v1/appearance`, {
       headers: { "If-None-Match": `"${snapshot.revision}"` },
     });
     expect(conditional.status).toBe(304);
     expect(conditional.headers.get("cache-control")).toBe("no-store");
+    const conditionalCatalog = await fetch(
+      `${baseUrl}/api/v1/appearance/catalog`,
+      { headers: { "If-None-Match": `"${catalog.revision}"` } },
+    );
+    expect(conditionalCatalog.status).toBe(304);
+    expect(conditionalCatalog.headers.get("cache-control")).toBe("no-store");
 
     const fontResponse = await fetch(`${baseUrl}${snapshot.font.faces[0]!.url}`);
     expect(fontResponse.status).toBe(200);
@@ -125,6 +243,42 @@ describe("appearance HTTP routes", () => {
       `${baseUrl}/api/v1/appearance/assets/${snapshot.revision}/..%2Fetc%2Fpasswd`,
     );
     expect(invalid.status).toBe(404);
+  });
+
+  it("retains and serves assets referenced only by a non-default catalog profile", async () => {
+    const { baseUrl, fixture, manager } = await runtimeServer();
+    await writeFile(
+      fixture.configPath,
+      `version = 2
+[appearance]
+default_profile = "default"
+
+[appearance.profiles.default]
+label = "Default"
+
+[appearance.profiles.motion]
+label = "Motion"
+
+[appearance.profiles.motion.background]
+preset = "motion"
+`,
+    );
+    expect(await manager.reload()).toBe(true);
+    expect(manager.snapshot.background.kind).toBe("solid");
+    expect(manager.catalog.revision).toBe(manager.snapshot.revision);
+    const motion = manager.catalog.profiles.find(({ id }) => id === "motion");
+    expect(motion?.background.kind).toBe("video");
+    if (motion?.background.kind !== "video") {
+      throw new Error("expected non-default video profile");
+    }
+    expect(motion.background.url).toContain(`/${manager.catalog.revision}/`);
+    expect(motion.background.posterUrl).toContain(
+      `/${manager.catalog.revision}/`,
+    );
+
+    const response = await fetch(`${baseUrl}${motion.background.url}`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("video/webm");
   });
 
   it("supports single byte ranges for video without broadening other asset access", async () => {
@@ -241,6 +395,38 @@ describe("appearance HTTP routes", () => {
     expect(await manager.reload()).toBe(true);
     const second = await readSseEvent(reader, first.rest);
     expect(second.event).toContain(`id: ${manager.snapshot.revision}`);
+    expect(second.event).toContain('"shade":0.7');
+    await manager.close();
+    expect((await reader.read()).done).toBe(true);
+    abort.abort();
+  });
+
+  it("streams an immediate catalog and subsequent atomic catalog revisions over SSE", async () => {
+    const { baseUrl, fixture, manager } = await runtimeServer();
+    const abort = new AbortController();
+    const response = await fetch(
+      `${baseUrl}/api/v1/appearance/catalog/events`,
+      { signal: abort.signal },
+    );
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toContain("text/event-stream");
+    const reader = response.body!.getReader();
+    const first = await readSseEvent(reader);
+    expect(first.event).toContain("event: appearance-catalog");
+    expect(first.event).toContain(`id: ${manager.catalog.revision}`);
+    const firstData = first.event
+      .split("\n")
+      .find((line) => line.startsWith("data: "))!;
+    expect(JSON.parse(firstData.slice(6))).toEqual(manager.catalog);
+
+    await writeTestConfig(fixture.configPath, {
+      background: "motion",
+      shade: 0.7,
+    });
+    expect(await manager.reload()).toBe(true);
+    const second = await readSseEvent(reader, first.rest);
+    expect(second.event).toContain("event: appearance-catalog");
+    expect(second.event).toContain(`id: ${manager.catalog.revision}`);
     expect(second.event).toContain('"shade":0.7');
     await manager.close();
     expect((await reader.read()).done).toBe(true);

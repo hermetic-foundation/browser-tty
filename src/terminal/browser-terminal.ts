@@ -1,9 +1,11 @@
 import { rowRegion } from "../animation/index.js";
-import { AppearanceController } from "../appearance/appearance-controller.js";
+import {
+  AppearanceController,
+  type AppliedAppearance,
+} from "../appearance/appearance-controller.js";
 import { measureTerminal, type TerminalGeometry } from "./geometry.js";
 import { cloneScrollbackRow, HOT_SCROLLBACK_ROWS } from "./history-row.js";
-import { TerminalInput } from "./input.js";
-import { preparePaste } from "./input.js";
+import { isAltGraph, preparePaste, TerminalInput } from "./input.js";
 import type { EncodedTerminalInput } from "./mouse-protocol.js";
 import {
   OrderedTerminalOutput,
@@ -42,6 +44,9 @@ interface TerminalElements {
   root: HTMLElement;
   backgroundSource: HTMLElement;
   backgroundShade: HTMLElement;
+  profileControl: HTMLElement;
+  profileSelect: HTMLSelectElement;
+  profileStatus: HTMLElement;
   screen: HTMLElement;
   rows: HTMLElement;
   input: HTMLTextAreaElement;
@@ -66,6 +71,19 @@ interface PendingScrollbackPreparationRender {
   readonly shift: VisualRowShift | null;
 }
 
+export function isAppearanceProfileShortcut(event: KeyboardEvent): boolean {
+  return (
+    !event.repeat &&
+    !event.defaultPrevented &&
+    event.code === "KeyA" &&
+    event.ctrlKey &&
+    event.altKey &&
+    event.shiftKey &&
+    !event.metaKey &&
+    !isAltGraph(event)
+  );
+}
+
 export interface BrowserScrollbackStats extends PagedScrollbackStats {
   readonly hotRows: number;
   readonly hotRowLimit: number;
@@ -87,7 +105,7 @@ function createTerminalElements(container: HTMLElement): TerminalElements {
     <section class="terminal-shell" aria-labelledby="terminal-title">
       <h1 class="sr-only" id="terminal-title">browser-tty</h1>
       <p class="sr-only" id="terminal-keyboard-help">
-        Ctrl, Alt, and Super shortcuts stay with the browser. Ctrl+C copies selected terminal text, and Ctrl or Meta plus V pastes clipboard content. Press Ctrl+Alt+Shift+P to toggle terminal passthrough.
+        Ctrl, Alt, and Super shortcuts stay with the browser. Ctrl+C copies selected terminal text, and Ctrl or Meta plus V pastes clipboard content. Press Ctrl+Alt+Shift+P to toggle terminal passthrough. Press Ctrl+Alt+Shift+A to focus the appearance profile control.
       </p>
       <div
         class="terminal"
@@ -107,7 +125,7 @@ function createTerminalElements(container: HTMLElement): TerminalElements {
             data-testid="terminal-input"
             aria-label="Terminal input"
             aria-describedby="terminal-keyboard-help"
-            aria-keyshortcuts="Control+Alt+Shift+P"
+            aria-keyshortcuts="Control+Alt+Shift+P Control+Alt+Shift+A"
             autocapitalize="off"
             autocomplete="off"
             autocorrect="off"
@@ -129,6 +147,25 @@ function createTerminalElements(container: HTMLElement): TerminalElements {
           hidden
         ></div>
       </div>
+      <div
+        class="appearance-profile-control"
+        data-testid="appearance-profile-control"
+        hidden
+      >
+        <label for="appearance-profile-select">Appearance</label>
+        <select
+          id="appearance-profile-select"
+          data-testid="appearance-profile-select"
+          aria-label="Appearance profile"
+          aria-keyshortcuts="Control+Alt+Shift+A"
+        ></select>
+      </div>
+      <div
+        class="sr-only"
+        data-testid="appearance-profile-status"
+        role="status"
+        aria-live="polite"
+      ></div>
       <div
         class="passthrough-indicator"
         data-testid="passthrough-indicator"
@@ -160,6 +197,15 @@ function createTerminalElements(container: HTMLElement): TerminalElements {
   const backgroundShade = container.querySelector<HTMLElement>(
     ".terminal-background-shade",
   );
+  const profileControl = container.querySelector<HTMLElement>(
+    ".appearance-profile-control",
+  );
+  const profileSelect = container.querySelector<HTMLSelectElement>(
+    ".appearance-profile-control select",
+  );
+  const profileStatus = container.querySelector<HTMLElement>(
+    "[data-testid='appearance-profile-status']",
+  );
   const screen = container.querySelector<HTMLElement>(".terminal-screen");
   const rows = container.querySelector<HTMLElement>(".terminal-rows");
   const input = container.querySelector<HTMLTextAreaElement>(".terminal-input");
@@ -180,6 +226,9 @@ function createTerminalElements(container: HTMLElement): TerminalElements {
     !root ||
     !backgroundSource ||
     !backgroundShade ||
+    !profileControl ||
+    !profileSelect ||
+    !profileStatus ||
     !screen ||
     !rows ||
     !input ||
@@ -197,6 +246,9 @@ function createTerminalElements(container: HTMLElement): TerminalElements {
     root,
     backgroundSource,
     backgroundShade,
+    profileControl,
+    profileSelect,
+    profileStatus,
     screen,
     rows,
     input,
@@ -266,6 +318,7 @@ export class BrowserTerminal {
   private pasteStatusTimer: ReturnType<typeof setTimeout> | undefined;
   private workingDirectory: string | undefined;
   private homeDirectory: string | undefined;
+  private appearanceSessionId: string | undefined;
 
   public constructor(container: HTMLElement) {
     this.elements = createTerminalElements(container);
@@ -273,9 +326,12 @@ export class BrowserTerminal {
       {
         backgroundSource: this.elements.backgroundSource,
         backgroundShade: this.elements.backgroundShade,
+        profileControl: this.elements.profileControl,
+        profileSelect: this.elements.profileSelect,
+        profileStatus: this.elements.profileStatus,
         root: this.elements.shell,
       },
-      () => this.onAppearanceApplied(),
+      (appearance) => this.onAppearanceApplied(appearance),
     );
     this.socket = new TerminalSocket({
       onData: (data) => this.write(data),
@@ -301,6 +357,11 @@ export class BrowserTerminal {
       "mousedown",
       this.onPassthroughExitMouseDown,
     );
+    this.elements.profileSelect.addEventListener(
+      "keydown",
+      this.onAppearanceSelectKeyDown,
+    );
+    document.addEventListener("keydown", this.onAppearanceShortcut, true);
     window.addEventListener("online", this.onWake);
     window.addEventListener("pageshow", this.onPageShow);
     window.addEventListener("pagehide", this.onNavigation);
@@ -428,6 +489,11 @@ export class BrowserTerminal {
       "mousedown",
       this.onPassthroughExitMouseDown,
     );
+    this.elements.profileSelect.removeEventListener(
+      "keydown",
+      this.onAppearanceSelectKeyDown,
+    );
+    document.removeEventListener("keydown", this.onAppearanceShortcut, true);
     window.removeEventListener("online", this.onWake);
     window.removeEventListener("pageshow", this.onPageShow);
     window.removeEventListener("pagehide", this.onNavigation);
@@ -468,6 +534,28 @@ export class BrowserTerminal {
     event.preventDefault();
   };
 
+  private readonly onAppearanceShortcut = (event: KeyboardEvent): void => {
+    if (
+      !isAppearanceProfileShortcut(event) ||
+      this.input?.isPassthroughMode() === true ||
+      this.elements.profileControl.hidden
+    ) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    this.elements.profileSelect.focus({ preventScroll: true });
+  };
+
+  private readonly onAppearanceSelectKeyDown = (event: KeyboardEvent): void => {
+    if (event.key !== "Escape" || event.ctrlKey || event.altKey || event.metaKey) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    this.input?.focus();
+  };
+
   private setPassthroughMode(active: boolean): void {
     const mode = active ? "passthrough" : "browser";
     if (this.elements.root.dataset.keyboardMode === mode) return;
@@ -475,7 +563,7 @@ export class BrowserTerminal {
     this.elements.passthroughIndicator.hidden = !active;
     this.elements.keyboardHelp.textContent = active
       ? "Terminal passthrough is active. Ctrl, Alt, and Super shortcuts are sent to the terminal. Press Ctrl+Alt+Shift+P or use the Exit button to return to browser shortcut mode."
-      : "Ctrl, Alt, and Super shortcuts stay with the browser. Ctrl+C copies selected terminal text, and Ctrl or Meta plus V pastes clipboard content. Press Ctrl+Alt+Shift+P to toggle terminal passthrough.";
+      : "Ctrl, Alt, and Super shortcuts stay with the browser. Ctrl+C copies selected terminal text, and Ctrl or Meta plus V pastes clipboard content. Press Ctrl+Alt+Shift+P to toggle terminal passthrough. Press Ctrl+Alt+Shift+A to focus the appearance profile control.";
     this.elements.passthroughAnnouncement.textContent = active
       ? "Terminal passthrough mode active."
       : "Browser shortcut mode active.";
@@ -486,12 +574,14 @@ export class BrowserTerminal {
     this.resizeObserver.observe(this.elements.screen);
   }
 
-  private readonly onAppearanceApplied = (): void => {
+  private readonly onAppearanceApplied = (
+    appearance: AppliedAppearance,
+  ): void => {
     const core = this.core;
     if (core === undefined) return;
     const theme = readTerminalThemeColors(this.elements.root);
     core.setDefaultColors(theme.foreground, theme.background);
-    this.remeasureGeometry();
+    if (appearance.fontChanged) this.remeasureGeometry();
   };
 
   private remeasureGeometry(): void {
@@ -930,12 +1020,23 @@ export class BrowserTerminal {
         this.homeDirectory = control.home;
         this.updateDocumentTitle();
         this.setConnectionState("connected", control.shell);
+        {
+          const sessionId = this.socket.sessionCredentials()?.sessionId;
+          if (sessionId !== undefined && sessionId !== this.appearanceSessionId) {
+            this.appearanceSessionId = sessionId;
+            void this.appearance.bindSession(sessionId);
+          }
+        }
         break;
       case "working-directory":
         this.workingDirectory = control.cwd;
         this.updateDocumentTitle();
         break;
       case "exit":
+        if (this.appearanceSessionId !== undefined) {
+          this.appearance.endSession(this.appearanceSessionId);
+          this.appearanceSessionId = undefined;
+        }
         this.finishOutput();
         this.finishInput();
         void this.scrollback?.destroy();
@@ -948,6 +1049,13 @@ export class BrowserTerminal {
         );
         break;
       case "error":
+        if (
+          control.code === "session-unavailable" &&
+          this.appearanceSessionId !== undefined
+        ) {
+          this.appearance.endSession(this.appearanceSessionId);
+          this.appearanceSessionId = undefined;
+        }
         this.setConnectionState("error", control.message);
         break;
     }

@@ -58,9 +58,16 @@ describe("appearance bundle schema", () => {
       validateBackgroundBundleManifest({
         version: 1,
         type: "image",
+        file: "wallpaper/image.webp",
+      }),
+    ).toMatchObject({ kind: "image", file: "wallpaper/image.webp" });
+    expect(() =>
+      validateBackgroundBundleManifest({
+        version: 1,
+        type: "image",
         file: "wallpaper/image.avif",
       }),
-    ).toMatchObject({ kind: "image", file: "wallpaper/image.avif" });
+    ).toThrow(/PNG, JPEG, WebP, or GIF/u);
     expect(
       validateBackgroundBundleManifest({
         version: 1,
@@ -79,7 +86,27 @@ describe("appearance bundle schema", () => {
         type: "procedural",
         preset: "aurora",
       }),
-    ).toEqual({ version: 1, kind: "procedural", preset: "aurora" });
+    ).toEqual({
+      version: 1,
+      kind: "procedural",
+      preset: "aurora",
+      backend: "auto",
+    });
+    for (const backend of ["auto", "canvas2d", "webgl2", "webgpu"] as const) {
+      expect(
+        validateBackgroundBundleManifest({
+          version: 2,
+          type: "procedural",
+          preset: "aurora",
+          backend,
+        }),
+      ).toEqual({
+        version: 2,
+        kind: "procedural",
+        preset: "aurora",
+        backend,
+      });
+    }
 
     expect(() =>
       validateBackgroundBundleManifest({
@@ -104,6 +131,23 @@ describe("appearance bundle schema", () => {
         preset: "user-shader",
       }),
     ).toThrow(/aurora/u);
+    expect(() =>
+      validateBackgroundBundleManifest({
+        version: 2,
+        type: "procedural",
+        preset: "aurora",
+        backend: "javascript",
+      }),
+    ).toThrow(/canvas2d/u);
+    expect(() =>
+      validateBackgroundBundleManifest({
+        version: 2,
+        type: "procedural",
+        preset: "aurora",
+        backend: "webgpu",
+        shader: "@fragment fn main() {}",
+      }),
+    ).toThrow(/unknown key/u);
   });
 
   it.each([

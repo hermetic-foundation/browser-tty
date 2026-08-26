@@ -122,7 +122,7 @@ render_scale = 0.5
       ),
     ).toBe(0);
     expect(parse(dumpIo.output().stdout)).toMatchObject({
-      version: 1,
+      version: 2,
       terminal: {
         font: {
           preset: "test-font",
@@ -132,6 +132,7 @@ render_scale = 0.5
         },
       },
       appearance: {
+        default_profile: "default",
         theme: "default",
         background: {
           preset: "night-sky",
@@ -139,6 +140,7 @@ render_scale = 0.5
           fps: 24,
           render_scale: 0.5,
         },
+        profiles: { default: { label: "Default" } },
       },
     });
   });

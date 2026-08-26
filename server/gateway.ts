@@ -66,7 +66,7 @@ app.use((_request, response, next) => {
   next();
 });
 
-attachAppearanceRoutes(app, appearanceManager);
+attachAppearanceRoutes(app, appearanceManager, () => accessConfig);
 
 function secretsMatch(candidate: string | undefined, expected: string): boolean {
   const candidateDigest = Buffer.from(candidate ?? "", "utf8");
@@ -150,6 +150,12 @@ await new Promise<void>((resolve, reject) => {
   else server.listen(port, host, onListening);
 });
 const address = server.address() as AddressInfo;
+accessConfig = readAccessConfig(
+  { host, port: address.port },
+  runtimeState === undefined
+    ? process.env
+    : { ...process.env, BROWSER_TTY_TOKEN: runtimeState.token },
+);
 const sessionRuntimeDirectory =
   runtimeState?.directory ??
   process.env.BROWSER_TTY_SESSION_RUNTIME_DIR ??
@@ -158,12 +164,6 @@ const sessionRuntimeDirectory =
     `browser-tty-standalone-${process.getuid?.() ?? "user"}-${address.port}`,
   );
 await mkdir(sessionRuntimeDirectory, { recursive: true, mode: 0o700 });
-accessConfig = readAccessConfig(
-  { host, port: address.port },
-  runtimeState === undefined
-    ? process.env
-    : { ...process.env, BROWSER_TTY_TOKEN: runtimeState.token },
-);
 const terminalEndpoint = attachTerminalEndpoint(
   server,
   accessConfig,

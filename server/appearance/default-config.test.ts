@@ -77,7 +77,10 @@ describe("default user appearance config", () => {
     expect(await readdir(dirname(configPath))).toEqual(["config.toml"]);
 
     const loaded = await loadResolvedAppearanceConfig(value.paths);
-    expect(loaded.settings).toEqual(DEFAULT_APPEARANCE_SETTINGS);
+    expect(appearanceSettingsDocument(loaded.settings)).toEqual(
+      appearanceSettingsDocument(DEFAULT_APPEARANCE_SETTINGS),
+    );
+    expect(loaded.settings.appearance.profilesExplicit).toBe(true);
     expect(loaded.provenance.layers).toEqual([
       { kind: "file", origin: "user", path: configPath },
     ]);

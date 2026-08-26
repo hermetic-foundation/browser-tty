@@ -1,6 +1,7 @@
 import { parse, TomlError } from "smol-toml";
 
 export const APPEARANCE_BUNDLE_VERSION = 1 as const;
+export const PROCEDURAL_BACKGROUND_BUNDLE_VERSION = 2 as const;
 export const MAX_APPEARANCE_BUNDLE_ID_LENGTH = 64;
 export const MAX_APPEARANCE_ASSET_REFERENCE_LENGTH = 256;
 
@@ -8,7 +9,7 @@ const BUNDLE_ID = /^[a-z0-9](?:[a-z0-9._-]{0,63})$/u;
 const REFERENCE_COMPONENT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 const RGB_COLOR = /^#[0-9a-fA-F]{6}$/u;
 const CONTROL_CHARACTER = /[\u0000-\u001f\u007f]/u;
-const IMAGE_EXTENSION = /\.(?:png|jpe?g|webp|avif|gif)$/u;
+const IMAGE_EXTENSION = /\.(?:png|jpe?g|webp|gif)$/u;
 const VIDEO_EXTENSION = /\.(?:webm|mp4)$/u;
 const MAX_TOML_DEPTH = 12;
 
@@ -40,10 +41,19 @@ export interface VideoBackgroundManifest {
 }
 
 export interface ProceduralBackgroundManifest {
-  readonly version: typeof APPEARANCE_BUNDLE_VERSION;
+  readonly version:
+    | typeof APPEARANCE_BUNDLE_VERSION
+    | typeof PROCEDURAL_BACKGROUND_BUNDLE_VERSION;
   readonly kind: "procedural";
   readonly preset: "aurora";
+  readonly backend: ProceduralBackgroundBackend;
 }
+
+export type ProceduralBackgroundBackend =
+  | "auto"
+  | "canvas2d"
+  | "webgl2"
+  | "webgpu";
 
 export type BackgroundBundleManifest =
   | SolidBackgroundManifest
@@ -252,9 +262,9 @@ export function validateBackgroundBundleManifest(
   input: unknown,
 ): BackgroundBundleManifest {
   const root = table(input, "bundle");
-  exactVersion(root);
   const type = requiredString(root, "type", "bundle");
   if (type === "solid") {
+    exactVersion(root);
     knownKeys(root, ["version", "type", "color"], "bundle");
     return Object.freeze({
       version: APPEARANCE_BUNDLE_VERSION,
@@ -263,6 +273,7 @@ export function validateBackgroundBundleManifest(
     });
   }
   if (type === "image") {
+    exactVersion(root);
     knownKeys(root, ["version", "type", "file"], "bundle");
     return Object.freeze({
       version: APPEARANCE_BUNDLE_VERSION,
@@ -271,11 +282,12 @@ export function validateBackgroundBundleManifest(
         root.file,
         "bundle.file",
         IMAGE_EXTENSION,
-        "a PNG, JPEG, WebP, AVIF, or GIF image",
+        "a PNG, JPEG, WebP, or GIF image",
       ),
     });
   }
   if (type === "video") {
+    exactVersion(root);
     knownKeys(root, ["version", "type", "file", "poster"], "bundle");
     const file = fileReference(
       root.file,
@@ -288,7 +300,7 @@ export function validateBackgroundBundleManifest(
           root.poster,
           "bundle.poster",
           IMAGE_EXTENSION,
-          "a PNG, JPEG, WebP, AVIF, or GIF image",
+          "a PNG, JPEG, WebP, or GIF image",
         )
       : undefined;
     return Object.freeze({
@@ -299,17 +311,48 @@ export function validateBackgroundBundleManifest(
     });
   }
   if (type === "procedural") {
-    knownKeys(root, ["version", "type", "preset"], "bundle");
+    if (
+      root.version !== APPEARANCE_BUNDLE_VERSION &&
+      root.version !== PROCEDURAL_BACKGROUND_BUNDLE_VERSION
+    ) {
+      throw new AppearanceBundleSchemaError(
+        `must equal ${APPEARANCE_BUNDLE_VERSION} or ${PROCEDURAL_BACKGROUND_BUNDLE_VERSION} for a procedural background`,
+        "bundle.version",
+      );
+    }
+    knownKeys(
+      root,
+      root.version === APPEARANCE_BUNDLE_VERSION
+        ? ["version", "type", "preset"]
+        : ["version", "type", "preset", "backend"],
+      "bundle",
+    );
     if (root.preset !== "aurora") {
       throw new AppearanceBundleSchemaError(
         "must be the built-in preset aurora",
         "bundle.preset",
       );
     }
+    const backend =
+      root.version === APPEARANCE_BUNDLE_VERSION
+        ? "auto"
+        : root.backend;
+    if (
+      backend !== "auto" &&
+      backend !== "canvas2d" &&
+      backend !== "webgl2" &&
+      backend !== "webgpu"
+    ) {
+      throw new AppearanceBundleSchemaError(
+        "must be one of auto, canvas2d, webgl2, or webgpu",
+        "bundle.backend",
+      );
+    }
     return Object.freeze({
-      version: APPEARANCE_BUNDLE_VERSION,
+      version: root.version,
       kind: "procedural",
       preset: "aurora",
+      backend,
     });
   }
   throw new AppearanceBundleSchemaError(

@@ -20,6 +20,63 @@ const temporaryRoots: string[] = [];
 const PALETTE = Array.from({ length: 16 }, (_, index) =>
   `"#${index.toString(16).padStart(6, "0")}"`,
 ).join(", ");
+const STATIC_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAFElEQVR4nGPstlnGgA2wYBUdtBIAJsIBi6p2X/8AAAAASUVORK5CYII=",
+  "base64",
+);
+const STATIC_GIF = Buffer.from(
+  "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==",
+  "base64",
+);
+
+function staticJpeg(width = 1, height = 1): Buffer {
+  const frame = Buffer.alloc(11);
+  frame.writeUInt16BE(11, 0);
+  frame[2] = 8;
+  frame.writeUInt16BE(height, 3);
+  frame.writeUInt16BE(width, 5);
+  frame[7] = 1;
+  return Buffer.concat([
+    Buffer.from([0xff, 0xd8, 0xff, 0xc0]),
+    frame,
+    Buffer.from([0xff, 0xd9]),
+  ]);
+}
+
+function staticWebp(width = 1, height = 1): Buffer {
+  const extended = Buffer.alloc(10);
+  extended.writeUIntLE(width - 1, 4, 3);
+  extended.writeUIntLE(height - 1, 7, 3);
+  const body = Buffer.concat([
+    Buffer.from("WEBPVP8X", "ascii"),
+    Buffer.from([10, 0, 0, 0]),
+    extended,
+  ]);
+  const header = Buffer.alloc(8);
+  header.write("RIFF", 0, "ascii");
+  header.writeUInt32LE(body.length, 4);
+  return Buffer.concat([header, body]);
+}
+
+function metadataPng(width: number, height: number, animated = false): Buffer {
+  const chunk = (type: string, data: Buffer): Buffer => {
+    const header = Buffer.alloc(8);
+    header.writeUInt32BE(data.length, 0);
+    header.write(type, 4, 4, "ascii");
+    return Buffer.concat([header, data, Buffer.alloc(4)]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", ihdr),
+    ...(animated ? [chunk("acTL", Buffer.alloc(8))] : []),
+    chunk("IDAT", Buffer.alloc(0)),
+  ]);
+}
 
 async function temporaryRoot(): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "browser-tty-assets-"));
@@ -82,7 +139,7 @@ describe("appearance asset registry", () => {
     );
     await writeFile(
       join(image, "wallpaper.png"),
-      binary([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], "image"),
+      STATIC_PNG,
     );
     const video = await backgroundBundle(
       root,
@@ -90,7 +147,7 @@ describe("appearance asset registry", () => {
       'version = 1\ntype = "video"\nfile = "ambient.webm"\nposter = "poster.jpg"\n',
     );
     await writeFile(join(video, "ambient.webm"), binary([0x1a, 0x45, 0xdf, 0xa3], "video"));
-    await writeFile(join(video, "poster.jpg"), binary([0xff, 0xd8, 0xff], "poster"));
+    await writeFile(join(video, "poster.jpg"), staticJpeg());
     await backgroundBundle(
       root,
       "flat",
@@ -99,7 +156,7 @@ describe("appearance asset registry", () => {
     await backgroundBundle(
       root,
       "aurora",
-      'version = 1\ntype = "procedural"\npreset = "aurora"\n',
+      'version = 2\ntype = "procedural"\npreset = "aurora"\nbackend = "webgpu"\n',
     );
     const theme = join(root, "themes", "night");
     await mkdir(theme, { recursive: true });
@@ -130,6 +187,13 @@ palette = [${PALETTE}]
       ({ id }) => id === "motion",
     );
     expect(motion).toMatchObject({ type: "video", muted: true });
+    expect(
+      registry.publicSnapshot.backgrounds.find(({ id }) => id === "aurora"),
+    ).toMatchObject({
+      type: "procedural",
+      preset: "aurora",
+      backend: "webgpu",
+    });
     const serialized = JSON.stringify(registry.publicSnapshot);
     expect(serialized).not.toContain(root);
     expect(serialized).not.toContain("canonicalPath");
@@ -225,26 +289,35 @@ bold_italic = "missing.woff2"
     });
   });
 
+  it("rejects oversized decoded dimensions and animated raster assets", async () => {
+    for (const [id, contents, code] of [
+      ["oversized", metadataPng(8_192, 8_192), "asset-limit"],
+      ["animated", metadataPng(8, 8, true), "asset-invalid"],
+    ] as const) {
+      const root = await temporaryRoot();
+      const bundle = await backgroundBundle(
+        root,
+        id,
+        `version = 1\ntype = "image"\nfile = "background.png"\n`,
+      );
+      await writeFile(join(bundle, "background.png"), contents);
+      await expect(buildAppearanceAssetRegistry([root])).rejects.toMatchObject({
+        code,
+      });
+    }
+  });
+
   it("accepts each allowlisted raster and video container signature", async () => {
     const root = await temporaryRoot();
     const fixtures: readonly [string, string, Buffer][] = [
       [
         "png",
         "image.png",
-        binary([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        STATIC_PNG,
       ],
-      ["jpeg", "image.jpeg", binary([0xff, 0xd8, 0xff])],
-      [
-        "webp",
-        "image.webp",
-        Buffer.concat([Buffer.from("RIFF"), Buffer.alloc(4), Buffer.from("WEBP")]),
-      ],
-      [
-        "avif",
-        "image.avif",
-        Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from("ftypavif")]),
-      ],
-      ["gif", "image.gif", binary("GIF89a")],
+      ["jpeg", "image.jpeg", staticJpeg()],
+      ["webp", "image.webp", staticWebp()],
+      ["gif", "image.gif", STATIC_GIF],
       ["webm", "video.webm", binary([0x1a, 0x45, 0xdf, 0xa3])],
       [
         "mp4",

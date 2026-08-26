@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  APPEARANCE_CONFIG_VERSION,
   DEFAULT_APPEARANCE_SETTINGS,
+  MAX_APPEARANCE_PROFILES,
   AppearanceSchemaError,
+  assertValidAppearanceSettings,
   appearanceLayerSettingPaths,
   mergeAppearanceConfigLayer,
   validateAppearanceConfigLayer,
@@ -10,7 +13,7 @@ import {
 describe("appearance configuration schema", () => {
   it("normalizes every supported setting and merges it over defaults", () => {
     const layer = validateAppearanceConfigLayer({
-      version: 1,
+      version: APPEARANCE_CONFIG_VERSION,
       terminal: {
         font: {
           preset: "custom-font",
@@ -35,7 +38,7 @@ describe("appearance configuration schema", () => {
     );
 
     expect(settings).toEqual({
-      version: 1,
+      version: 2,
       terminal: {
         font: {
           preset: "custom-font",
@@ -52,6 +55,9 @@ describe("appearance configuration schema", () => {
           fps: 24,
           renderScale: 0.5,
         },
+        defaultProfile: "default",
+        profiles: { default: { label: "Default" } },
+        profilesExplicit: false,
       },
     });
     expect(appearanceLayerSettingPaths(layer)).toEqual([
@@ -70,8 +76,8 @@ describe("appearance configuration schema", () => {
     expect(Object.isFrozen(settings.appearance.background)).toBe(true);
   });
 
-  it.each([{}, { version: 2 }, { version: "1" }, { version: 1.1 }])(
-    "requires exact schema version 1 for %j",
+  it.each([{}, { version: 3 }, { version: "1" }, { version: 1.1 }])(
+    "requires exact supported schema version for %j",
     (value) => {
       expect(() => validateAppearanceConfigLayer(value)).toThrow(
         AppearanceSchemaError,
@@ -79,12 +85,199 @@ describe("appearance configuration schema", () => {
     },
   );
 
+  it("merges version 2 profile overrides while preserving version 1 aliases as the final inherited base", () => {
+    const legacy = validateAppearanceConfigLayer({
+      version: 1,
+      appearance: {
+        theme: "legacy-theme",
+        background: { shade: 0.7, fps: 24 },
+      },
+    });
+    const profiles = validateAppearanceConfigLayer({
+      version: 2,
+      appearance: {
+        default_profile: "work",
+        profiles: {
+          default: {
+            label: "Default still",
+            background: { preset: "still" },
+          },
+          work: {
+            label: "Work ✨",
+            theme: "work-theme",
+            background: { preset: "aurora-webgpu", render_scale: 0.5 },
+          },
+        },
+      },
+    });
+    const settings = mergeAppearanceConfigLayer(
+      mergeAppearanceConfigLayer(DEFAULT_APPEARANCE_SETTINGS, legacy),
+      profiles,
+    );
+    assertValidAppearanceSettings(settings);
+
+    expect(settings).toMatchObject({
+      version: 2,
+      appearance: {
+        theme: "legacy-theme",
+        background: { preset: "solid", shade: 0.7, fps: 24 },
+        defaultProfile: "work",
+        profiles: {
+          default: {
+            label: "Default still",
+            background: { preset: "still" },
+          },
+          work: {
+            label: "Work ✨",
+            theme: "work-theme",
+            background: { preset: "aurora-webgpu", renderScale: 0.5 },
+          },
+        },
+        profilesExplicit: true,
+      },
+    });
+    expect(appearanceLayerSettingPaths(profiles)).toEqual([
+      "appearance.default_profile",
+      "appearance.profiles.default.label",
+      "appearance.profiles.default.background.preset",
+      "appearance.profiles.work.label",
+      "appearance.profiles.work.theme",
+      "appearance.profiles.work.background.preset",
+      "appearance.profiles.work.background.render_scale",
+    ]);
+    expect(Object.isFrozen(settings.appearance.profiles)).toBe(true);
+    expect(Object.isFrozen(settings.appearance.profiles.work?.background)).toBe(
+      true,
+    );
+  });
+
+  it("replaces the implicit profile catalog once, then merges later explicit layers by ID", () => {
+    const firstProfiles = Object.fromEntries(
+      Array.from({ length: MAX_APPEARANCE_PROFILES }, (_, index) => [
+        `p${index}`,
+        index === 0 ? { label: "Primary" } : {},
+      ]),
+    );
+    const first = mergeAppearanceConfigLayer(
+      DEFAULT_APPEARANCE_SETTINGS,
+      validateAppearanceConfigLayer({
+        version: 2,
+        appearance: {
+          default_profile: "p0",
+          profiles: firstProfiles,
+        },
+      }),
+    );
+
+    expect(Object.keys(first.appearance.profiles)).toHaveLength(
+      MAX_APPEARANCE_PROFILES,
+    );
+    expect(first.appearance.profiles.default).toBeUndefined();
+    expect(first.appearance.profilesExplicit).toBe(true);
+    expect(() => assertValidAppearanceSettings(first)).not.toThrow();
+
+    const merged = mergeAppearanceConfigLayer(
+      first,
+      validateAppearanceConfigLayer({
+        version: 2,
+        appearance: {
+          profiles: { p0: { theme: "later-theme" } },
+        },
+      }),
+    );
+    expect(merged.appearance.profiles.p0).toEqual({
+      label: "Primary",
+      theme: "later-theme",
+    });
+
+    expect(() =>
+      mergeAppearanceConfigLayer(
+        merged,
+        validateAppearanceConfigLayer({
+          version: 2,
+          appearance: { profiles: { overflow: {} } },
+        }),
+      ),
+    ).toThrow(/merged configuration contains more than 32 profiles/u);
+  });
+
+  it("rejects unsafe labels, too many profiles, and a missing final default", () => {
+    expect(() =>
+      validateAppearanceConfigLayer({
+        version: 2,
+        appearance: {
+          profiles: { test: { label: "é".repeat(64) } },
+        },
+      }),
+    ).not.toThrow();
+    for (const label of ["", "   ", "bad\nlabel", "\u202eunsafe", "x".repeat(129)]) {
+      expect(() =>
+        validateAppearanceConfigLayer({
+          version: 2,
+          appearance: { profiles: { test: { label } } },
+        }),
+      ).toThrow(AppearanceSchemaError);
+    }
+    expect(() =>
+      validateAppearanceConfigLayer({
+        version: 2,
+        appearance: {
+          profiles: { test: { label: "é".repeat(65) } },
+        },
+      }),
+    ).toThrow(AppearanceSchemaError);
+    expect(() =>
+      validateAppearanceConfigLayer({
+        version: 2,
+        appearance: {
+          profiles: Object.fromEntries(
+            Array.from({ length: MAX_APPEARANCE_PROFILES + 1 }, (_, index) => [
+              `p${index}`,
+              {},
+            ]),
+          ),
+        },
+      }),
+    ).toThrow(/at most 32 profiles/u);
+    const missing = mergeAppearanceConfigLayer(
+      DEFAULT_APPEARANCE_SETTINGS,
+      validateAppearanceConfigLayer({
+        version: 2,
+        appearance: { default_profile: "missing" },
+      }),
+    );
+    expect(() => assertValidAppearanceSettings(missing)).toThrow(
+      /default_profile.*missing/u,
+    );
+    const empty = mergeAppearanceConfigLayer(
+      DEFAULT_APPEARANCE_SETTINGS,
+      validateAppearanceConfigLayer({
+        version: 2,
+        appearance: { profiles: {} },
+      }),
+    );
+    expect(empty.appearance.profiles).toEqual({});
+    expect(() => assertValidAppearanceSettings(empty)).toThrow(
+      /default_profile.*default/u,
+    );
+  });
+
   it.each([
     { version: 1, unexpected: true },
     { version: 1, terminal: { unexpected: true } },
     { version: 1, terminal: { font: { family: "unsafe" } } },
     { version: 1, appearance: { unexpected: true } },
     { version: 1, appearance: { background: { source: "https://x" } } },
+    {
+      version: 2,
+      appearance: { profiles: { work: { font: "profile-font" } } },
+    },
+    {
+      version: 2,
+      appearance: {
+        profiles: { work: { background: { shader: "custom-code" } } },
+      },
+    },
   ])("rejects unknown keys instead of silently ignoring %j", (value) => {
     expect(() => validateAppearanceConfigLayer(value)).toThrow(/unknown key/u);
   });

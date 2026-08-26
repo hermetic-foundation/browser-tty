@@ -4,12 +4,16 @@ import {
   rename,
   rm,
   symlink,
+  writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { PublicAppearanceSnapshot } from "../../shared/appearance-protocol.js";
-import { AppearanceManager } from "./manager.js";
+import {
+  MAX_APPEARANCE_ASSETS_PER_REVISION,
+  AppearanceManager,
+} from "./manager.js";
 import {
   createAppearanceRuntimeFixture,
   writeSolidBackground,
@@ -48,6 +52,10 @@ async function waitFor(
 }
 
 describe("appearance manager", () => {
+  it("bounds four global font faces plus two assets for each profile", () => {
+    expect(MAX_APPEARANCE_ASSETS_PER_REVISION).toBe(68);
+  });
+
   it("atomically swaps complete candidates and retains last-good on failure", async () => {
     const value = await fixture();
     const errors: unknown[] = [];
@@ -56,21 +64,28 @@ describe("appearance manager", () => {
       onError: (error) => errors.push(error),
     });
     const snapshots: PublicAppearanceSnapshot[] = [];
+    const catalogs: string[] = [];
     manager.subscribe((snapshot) => snapshots.push(snapshot), true);
+    manager.subscribeCatalog((catalog) => catalogs.push(catalog.revision), true);
     const initialRevision = manager.snapshot.revision;
+    expect(manager.catalog.revision).toBe(initialRevision);
 
     await writeTestConfig(value.configPath, { size: 18 });
     expect(await manager.reload()).toBe(true);
     expect(manager.snapshot.font.size).toBe(18);
     expect(manager.snapshot.revision).not.toBe(initialRevision);
+    expect(manager.catalog.revision).toBe(manager.snapshot.revision);
     expect(snapshots).toHaveLength(2);
+    expect(catalogs).toHaveLength(2);
 
     const lastGoodRevision = manager.snapshot.revision;
     await writeTestConfig(value.configPath, { font: "not-registered" });
     expect(await manager.reload()).toBe(false);
     expect(manager.snapshot.revision).toBe(lastGoodRevision);
+    expect(manager.catalog.revision).toBe(lastGoodRevision);
     expect(manager.config.settings.terminal.font.size).toBe(18);
     expect(snapshots).toHaveLength(2);
+    expect(catalogs).toHaveLength(2);
     expect(errors).toHaveLength(1);
     expect((errors[0] as Error).message).toContain("terminal.font.preset");
 
@@ -78,6 +93,43 @@ describe("appearance manager", () => {
     expect(await manager.reload()).toBe(true);
     expect(manager.snapshot.font.size).toBe(16);
     expect(snapshots).toHaveLength(3);
+    expect(catalogs).toHaveLength(3);
+    await manager.close();
+  });
+
+  it("retains the complete last-good catalog when a non-default profile is invalid", async () => {
+    const value = await fixture();
+    const errors: unknown[] = [];
+    const manager = await AppearanceManager.create(value.paths, {
+      watch: false,
+      onError: (error) => errors.push(error),
+    });
+    const revision = manager.catalog.revision;
+    await writeFile(
+      value.configPath,
+      `version = 2
+[appearance]
+default_profile = "default"
+
+[appearance.profiles.default]
+label = "Default"
+
+[appearance.profiles.broken]
+label = "Broken"
+
+[appearance.profiles.broken.background]
+preset = "not-registered"
+`,
+    );
+
+    expect(await manager.reload()).toBe(false);
+    expect(manager.catalog.revision).toBe(revision);
+    expect(manager.snapshot.revision).toBe(revision);
+    expect(manager.catalog.profiles.map(({ id }) => id)).toEqual(["default"]);
+    expect(errors).toHaveLength(1);
+    expect((errors[0] as Error).message).toContain(
+      "appearance.profiles.broken.background.preset",
+    );
     await manager.close();
   });
 

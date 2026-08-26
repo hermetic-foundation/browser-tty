@@ -18,7 +18,13 @@ import {
   type FontBundleManifest,
   type FontFaceName,
   type ThemeBundleManifest,
+  type ProceduralBackgroundBackend,
 } from "./bundle-schema.js";
+import {
+  AppearanceImageMetadataError,
+  inspectStaticAppearanceImage,
+  type AppearanceImageFormat,
+} from "./image-metadata.js";
 
 export const APPEARANCE_ASSET_URL_PREFIX = "/api/v1/appearance/assets/";
 export const MAX_APPEARANCE_DATA_ROOTS = 128;
@@ -27,6 +33,7 @@ export const MAX_APPEARANCE_BUNDLES = 384;
 export const MAX_APPEARANCE_MANIFEST_BYTES = 64 * 1024;
 export const MAX_APPEARANCE_REGISTERED_ASSETS = 1024;
 export const MAX_APPEARANCE_ASSET_BYTES = 128 * 1024 * 1024;
+export const MAX_APPEARANCE_IMAGE_ASSET_BYTES = 32 * 1024 * 1024;
 export const MAX_APPEARANCE_TOTAL_ASSET_BYTES = 512 * 1024 * 1024;
 
 const MANIFEST_NAMES: Readonly<Record<AppearanceBundleKind, string>> =
@@ -52,10 +59,20 @@ type AssetFormat =
   | "png"
   | "jpeg"
   | "webp"
-  | "avif"
   | "gif"
   | "webm"
   | "mp4";
+
+const IMAGE_FORMATS = new Set<AssetFormat>([
+  "gif",
+  "jpeg",
+  "png",
+  "webp",
+]);
+
+function isImageFormat(format: AssetFormat): format is AppearanceImageFormat {
+  return IMAGE_FORMATS.has(format);
+}
 
 interface AssetType {
   readonly format: AssetFormat;
@@ -68,7 +85,6 @@ const ASSET_TYPES: Readonly<Record<string, AssetType>> = Object.freeze({
   ".jpg": Object.freeze({ format: "jpeg", mimeType: "image/jpeg" }),
   ".jpeg": Object.freeze({ format: "jpeg", mimeType: "image/jpeg" }),
   ".webp": Object.freeze({ format: "webp", mimeType: "image/webp" }),
-  ".avif": Object.freeze({ format: "avif", mimeType: "image/avif" }),
   ".gif": Object.freeze({ format: "gif", mimeType: "image/gif" }),
   ".webm": Object.freeze({ format: "webm", mimeType: "video/webm" }),
   ".mp4": Object.freeze({ format: "mp4", mimeType: "video/mp4" }),
@@ -114,6 +130,7 @@ export type PublicBackgroundBundle =
       readonly id: string;
       readonly type: "procedural";
       readonly preset: "aurora";
+      readonly backend: ProceduralBackgroundBackend;
     };
 
 export interface PublicThemeBundle {
@@ -435,8 +452,7 @@ function validAssetSignature(format: AssetFormat, header: Buffer): boolean {
   if (format === "webm") return bytesEqual(header, [0x1a, 0x45, 0xdf, 0xa3]);
   if (ascii(header, 4, 8) !== "ftyp") return false;
   const brands = ascii(header, 8, Math.min(header.length, 64));
-  const isAvif = brands.includes("avif") || brands.includes("avis");
-  return format === "avif" ? isAvif : !isAvif;
+  return !brands.includes("avif") && !brands.includes("avis");
 }
 
 function assetType(reference: string): AssetType {
@@ -484,10 +500,13 @@ async function registerAsset(
         canonicalPath,
       );
     }
-    if (before.size <= 0 || before.size > MAX_APPEARANCE_ASSET_BYTES) {
+    const maximumBytes = isImageFormat(expectedType.format)
+      ? MAX_APPEARANCE_IMAGE_ASSET_BYTES
+      : MAX_APPEARANCE_ASSET_BYTES;
+    if (before.size <= 0 || before.size > maximumBytes) {
       throw new AppearanceAssetRegistryError(
         "asset-limit",
-        `bundle asset must contain between 1 and ${MAX_APPEARANCE_ASSET_BYTES} bytes`,
+        `bundle asset must contain between 1 and ${maximumBytes} bytes`,
         canonicalPath,
       );
     }
@@ -495,6 +514,7 @@ async function registerAsset(
     hash.update(expectedType.mimeType, "utf8");
     hash.update(Buffer.from([0]));
     const header = Buffer.allocUnsafe(Math.min(64, before.size));
+    const imageChunks = isImageFormat(expectedType.format) ? [] as Buffer[] : undefined;
     let headerLength = 0;
     const chunk = Buffer.allocUnsafe(64 * 1024);
     let position = 0;
@@ -512,6 +532,7 @@ async function registerAsset(
         headerLength += copied;
       }
       hash.update(chunk.subarray(0, bytesRead));
+      imageChunks?.push(Buffer.from(chunk.subarray(0, bytesRead)));
       position += bytesRead;
     }
     const after = await handle.stat();
@@ -534,6 +555,24 @@ async function registerAsset(
         `asset contents are not valid for ${expectedType.mimeType}`,
         canonicalPath,
       );
+    }
+    if (imageChunks !== undefined) {
+      try {
+        inspectStaticAppearanceImage(
+          expectedType.format as AppearanceImageFormat,
+          Buffer.concat(imageChunks, before.size),
+        );
+      } catch (error) {
+        if (error instanceof AppearanceImageMetadataError) {
+          throw new AppearanceAssetRegistryError(
+            error.code === "dimensions" ? "asset-limit" : "asset-invalid",
+            error.message,
+            canonicalPath,
+            { cause: error },
+          );
+        }
+        throw error;
+      }
     }
     const id = hash.digest("hex") as AppearanceAssetId;
     const existing = state.assets.get(id);
@@ -634,6 +673,7 @@ async function publicBackgroundBundle(
     id,
     type: "procedural",
     preset: manifest.preset,
+    backend: manifest.backend,
   });
 }
 

@@ -2,7 +2,11 @@ import { watch, type FSWatcher } from "node:fs";
 import { lstat, realpath, stat, type FileHandle } from "node:fs/promises";
 import { dirname, join, parse as parsePath, relative, sep } from "node:path";
 import { Readable } from "node:stream";
-import type { PublicAppearanceSnapshot } from "../../shared/appearance-protocol.js";
+import {
+  MAX_PUBLIC_APPEARANCE_PROFILES,
+  type PublicAppearanceCatalog,
+  type PublicAppearanceSnapshot,
+} from "../../shared/appearance-protocol.js";
 import {
   AppearanceAssetRegistry,
   buildAppearanceAssetRegistry,
@@ -13,23 +17,32 @@ import {
   loadResolvedAppearanceConfig,
   type LoadedAppearanceConfig,
 } from "./config-loader.js";
-import { resolveLoadedAppearance } from "./resolver.js";
+import {
+  legacyAppearanceSnapshot,
+  resolveLoadedAppearanceCatalog,
+} from "./resolver.js";
 import type { ResolvedAppearancePaths } from "./xdg-paths.js";
 
 const DEFAULT_RELOAD_DEBOUNCE_MILLISECONDS = 75;
 const MAX_APPEARANCE_WATCHERS = 256;
 export const MAX_STALE_APPEARANCE_REVISIONS = 4;
-export const MAX_APPEARANCE_ASSETS_PER_REVISION = 6;
+export const MAX_APPEARANCE_ASSETS_PER_REVISION =
+  4 + 2 * MAX_PUBLIC_APPEARANCE_PROFILES;
 export const MAX_CONCURRENT_APPEARANCE_ASSET_LEASES = 256;
 
 export interface AppearanceRuntimeState {
   readonly config: LoadedAppearanceConfig;
   readonly registry: AppearanceAssetRegistry;
+  readonly catalog: PublicAppearanceCatalog;
   readonly snapshot: PublicAppearanceSnapshot;
 }
 
 export type AppearanceSnapshotListener = (
   snapshot: PublicAppearanceSnapshot,
+) => void;
+
+export type AppearanceCatalogListener = (
+  catalog: PublicAppearanceCatalog,
 ) => void;
 
 export interface AppearanceManagerOptions {
@@ -63,14 +76,16 @@ interface RetainedAssetEntry {
   leases: number;
 }
 
-function snapshotAssetIds(snapshot: PublicAppearanceSnapshot): string[] {
-  const urls = snapshot.font.faces.map((face) => face.url);
-  if (snapshot.background.kind === "image") {
-    urls.push(snapshot.background.url);
-  } else if (snapshot.background.kind === "video") {
-    urls.push(snapshot.background.url);
-    if (snapshot.background.posterUrl !== undefined) {
-      urls.push(snapshot.background.posterUrl);
+function catalogAssetIds(catalog: PublicAppearanceCatalog): string[] {
+  const urls = catalog.font.faces.map((face) => face.url);
+  for (const profile of catalog.profiles) {
+    if (profile.background.kind === "image") {
+      urls.push(profile.background.url);
+    } else if (profile.background.kind === "video") {
+      urls.push(profile.background.url);
+      if (profile.background.posterUrl !== undefined) {
+        urls.push(profile.background.posterUrl);
+      }
     }
   }
   return [
@@ -99,7 +114,7 @@ class RetainedAppearanceAssets {
   ): Promise<RetainedAppearanceAssets> {
     const entries = new Map<string, RetainedAssetEntry>();
     try {
-      const ids = snapshotAssetIds(state.snapshot);
+      const ids = catalogAssetIds(state.catalog);
       if (ids.length > MAX_APPEARANCE_ASSETS_PER_REVISION) {
         throw new Error(
           `resolved appearance exceeds ${MAX_APPEARANCE_ASSETS_PER_REVISION} selected assets`,
@@ -208,10 +223,12 @@ function immutableRuntimeState(
   config: LoadedAppearanceConfig,
   registry: AppearanceAssetRegistry,
 ): AppearanceRuntimeState {
+  const catalog = resolveLoadedAppearanceCatalog(config, registry);
   return Object.freeze({
     config,
     registry,
-    snapshot: resolveLoadedAppearance(config, registry),
+    catalog,
+    snapshot: legacyAppearanceSnapshot(catalog),
   });
 }
 
@@ -325,6 +342,7 @@ export class AppearanceManager {
   #closed = false;
   readonly #closeListeners = new Set<() => void>();
   readonly #debounceMilliseconds: number;
+  readonly #catalogListeners = new Set<AppearanceCatalogListener>();
   readonly #listeners = new Set<AppearanceSnapshotListener>();
   readonly #load: (
     paths: ResolvedAppearancePaths,
@@ -398,6 +416,10 @@ export class AppearanceManager {
     return this.#state.snapshot;
   }
 
+  public get catalog(): PublicAppearanceCatalog {
+    return this.#state.catalog;
+  }
+
   public get config(): LoadedAppearanceConfig {
     return this.#state.config;
   }
@@ -417,7 +439,7 @@ export class AppearanceManager {
       return undefined;
     }
     const assets =
-      revision === this.#state.snapshot.revision
+      revision === this.#state.catalog.revision
         ? this.#retainedAssets
         : this.#staleRevisions.get(revision);
     const lease = assets?.acquire(assetId);
@@ -484,6 +506,16 @@ export class AppearanceManager {
     this.#listeners.add(listener);
     if (emitCurrent) listener(this.#state.snapshot);
     return () => this.#listeners.delete(listener);
+  }
+
+  public subscribeCatalog(
+    listener: AppearanceCatalogListener,
+    emitCurrent = false,
+  ): () => void {
+    if (this.#closed) throw new Error("appearance manager is closed");
+    this.#catalogListeners.add(listener);
+    if (emitCurrent) listener(this.#state.catalog);
+    return () => this.#catalogListeners.delete(listener);
   }
 
   public onClose(listener: () => void): () => void {
@@ -577,7 +609,7 @@ export class AppearanceManager {
           await candidateAssets.close();
           return false;
         }
-        const previousRevision = this.#state.snapshot.revision;
+        const previousRevision = this.#state.catalog.revision;
         const previousAssets = this.#retainedAssets;
         // These assignments are synchronous, after the candidate and its
         // retained assets have both loaded and validated successfully.
@@ -587,13 +619,20 @@ export class AppearanceManager {
         this.#publishAssets(
           previousRevision,
           previousAssets,
-          candidate.snapshot.revision,
+          candidate.catalog.revision,
         );
         lastAttemptSucceeded = true;
-        if (candidate.snapshot.revision !== previousRevision) {
+        if (candidate.catalog.revision !== previousRevision) {
           for (const listener of [...this.#listeners]) {
             try {
               listener(candidate.snapshot);
+            } catch (error) {
+              this.#onError(error);
+            }
+          }
+          for (const listener of [...this.#catalogListeners]) {
+            try {
+              listener(candidate.catalog);
             } catch (error) {
               this.#onError(error);
             }
@@ -624,6 +663,7 @@ export class AppearanceManager {
     this.#watchers = [];
     for (const listener of [...this.#closeListeners]) listener();
     this.#closeListeners.clear();
+    this.#catalogListeners.clear();
     this.#listeners.clear();
     await this.#reloadPromise;
     for (const watcher of this.#watchers) watcher.close();

@@ -3,6 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { resolveAppearancePaths, type ResolvedAppearancePaths } from "./xdg-paths.js";
 
+const STATIC_PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAFElEQVR4nGPstlnGgA2wYBUdtBIAJsIBi6p2X/8AAAAASUVORK5CYII=",
+  "base64",
+);
+
 export interface AppearanceRuntimeFixture {
   readonly root: string;
   readonly configPath: string;
@@ -123,10 +128,7 @@ export async function writeVideoBackground(
   );
   await writeFile(
     join(directory, "poster.png"),
-    Buffer.concat([
-      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-      Buffer.from("poster"),
-    ]),
+    STATIC_PNG,
   );
   return directory;
 }

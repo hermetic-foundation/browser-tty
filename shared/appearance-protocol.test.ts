@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   AppearanceProtocolError,
+  parsePublicAppearanceCatalog,
   parsePublicAppearanceSnapshot,
 } from "./appearance-protocol.js";
 
@@ -42,6 +43,39 @@ function validSnapshot(): Record<string, unknown> {
       shade: 0.55,
       color: "#0B0E14",
     },
+  };
+}
+
+function validCatalog(): Record<string, unknown> {
+  const snapshot = validSnapshot();
+  return {
+    version: 1,
+    revision,
+    defaultProfile: "default",
+    font: snapshot.font,
+    profiles: [
+      {
+        id: "default",
+        label: "Default",
+        theme: snapshot.theme,
+        background: snapshot.background,
+      },
+      {
+        id: "gpu",
+        label: "GPU Aurora",
+        theme: snapshot.theme,
+        background: {
+          kind: "procedural",
+          preset: "aurora-webgpu",
+          scene: "aurora",
+          backend: "webgpu",
+          shade: 0.6,
+          seed: 42,
+          fps: 30,
+          renderScale: 0.75,
+        },
+      },
+    ],
   };
 }
 
@@ -166,5 +200,99 @@ describe("public appearance protocol", () => {
     expect(() =>
       parsePublicAppearanceSnapshot(input, "http://127.0.0.1:3000/"),
     ).toThrow(AppearanceProtocolError);
+  });
+
+  it("validates and freezes a bounded multi-profile catalog", () => {
+    const input = validCatalog();
+    const catalog = parsePublicAppearanceCatalog(
+      input,
+      "http://127.0.0.1:3000/terminal",
+    );
+    expect(catalog).toMatchObject({
+      version: 1,
+      defaultProfile: "default",
+      profiles: [
+        { id: "default", label: "Default", background: { kind: "solid" } },
+        {
+          id: "gpu",
+          label: "GPU Aurora",
+          background: {
+            kind: "procedural",
+            preset: "aurora-webgpu",
+            scene: "aurora",
+            backend: "webgpu",
+          },
+        },
+      ],
+    });
+    expect(Object.isFrozen(catalog)).toBe(true);
+    expect(Object.isFrozen(catalog.profiles)).toBe(true);
+    expect(Object.isFrozen(catalog.profiles[1]?.background)).toBe(true);
+  });
+
+  it("accepts exactly 32 profiles and rejects empty or oversized catalogs", () => {
+    const exact = validCatalog() as any;
+    const template = exact.profiles[0];
+    exact.defaultProfile = "p0";
+    exact.profiles = Array.from({ length: 32 }, (_, index) => ({
+      ...template,
+      id: `p${index}`,
+      label: `Profile ${index}`,
+    }));
+    expect(
+      parsePublicAppearanceCatalog(exact, "http://127.0.0.1:3000/")
+        .profiles,
+    ).toHaveLength(32);
+
+    for (const count of [0, 33]) {
+      const invalid = { ...exact, profiles: exact.profiles.slice(0, count) };
+      if (count === 33) invalid.profiles.push({ ...template, id: "overflow" });
+      expect(() =>
+        parsePublicAppearanceCatalog(invalid, "http://127.0.0.1:3000/"),
+      ).toThrow(/between 1 and 32 profiles/u);
+    }
+  });
+
+  it.each([
+    ["missing default", (input: any) => (input.defaultProfile = "missing")],
+    ["duplicate profile", (input: any) => (input.profiles[1].id = "default")],
+    ["unsafe label", (input: any) => (input.profiles[0].label = "bad\nlabel")],
+    ["oversized label", (input: any) => (input.profiles[0].label = "x".repeat(129))],
+    [
+      "oversized UTF-8 label",
+      (input: any) => (input.profiles[0].label = "💻".repeat(33)),
+    ],
+    ["custom scene", (input: any) => (input.profiles[1].background.scene = "shader")],
+    ["custom backend", (input: any) => (input.profiles[1].background.backend = "script")],
+    ["custom code", (input: any) => (input.profiles[1].background.shader = "code")],
+  ])("rejects catalog %s", (_label, mutate) => {
+    const input = validCatalog();
+    mutate(input);
+    expect(() =>
+      parsePublicAppearanceCatalog(input, "http://127.0.0.1:3000/"),
+    ).toThrow(AppearanceProtocolError);
+  });
+
+  it("reports profile-local catalog paths for theme and background failures", () => {
+    const invalidFont = validCatalog() as any;
+    invalidFont.font.size = 1;
+    expect(() =>
+      parsePublicAppearanceCatalog(invalidFont, "http://127.0.0.1:3000/"),
+    ).toThrow(/catalog\.font\.size/u);
+
+    const invalidTheme = validCatalog() as any;
+    invalidTheme.profiles[0].theme.foreground = "transparent";
+    expect(() =>
+      parsePublicAppearanceCatalog(invalidTheme, "http://127.0.0.1:3000/"),
+    ).toThrow(/catalog\.profiles\[0\]\.theme\.foreground/u);
+
+    const invalidBackground = validCatalog() as any;
+    invalidBackground.profiles[0].background.color = "transparent";
+    expect(() =>
+      parsePublicAppearanceCatalog(
+        invalidBackground,
+        "http://127.0.0.1:3000/",
+      ),
+    ).toThrow(/catalog\.profiles\[0\]\.background\.color/u);
   });
 });

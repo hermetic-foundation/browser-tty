@@ -1,26 +1,54 @@
 import {
-  parsePublicAppearanceSnapshot,
-  type PublicAppearanceSnapshot,
+  parsePublicAppearanceCatalog,
+  type PublicAppearanceCatalog,
 } from "../../shared/appearance-protocol.js";
+import {
+  peekTerminalToken,
+  tokenWebSocketProtocol,
+} from "../transport/terminal-socket.js";
 
-export const APPEARANCE_ENDPOINT = "/api/v1/appearance";
-export const APPEARANCE_EVENTS_ENDPOINT = "/api/v1/appearance/events";
+export const APPEARANCE_AUTH_ENDPOINT = "/api/v1/appearance/auth";
+export const APPEARANCE_ENDPOINT = "/api/v1/appearance/catalog";
+export const APPEARANCE_EVENTS_ENDPOINT =
+  "/api/v1/appearance/catalog/events";
+
+/** Encode arbitrary UTF-8 gateway credentials into an HTTP-header-safe form. */
+export function appearanceAuthorizationHeader(token: string): string {
+  return `Bearer ${tokenWebSocketProtocol(token)}`;
+}
 
 interface AppearanceEventStream {
-  addEventListener(type: "appearance", listener: EventListener): void;
+  addEventListener(type: "appearance-catalog", listener: EventListener): void;
   close(): void;
 }
 
 export interface AppearanceClientPlatform {
   readonly baseUrl: string;
   readonly fetch: typeof fetch;
+  readonly authenticate?: () => Promise<void>;
   readonly createEventStream: (url: string) => AppearanceEventStream;
 }
 
 function browserPlatform(): AppearanceClientPlatform {
+  const request = window.fetch.bind(window);
   return {
     baseUrl: window.location.href,
-    fetch: window.fetch.bind(window),
+    fetch: request,
+    authenticate: async () => {
+      const token = peekTerminalToken(window.location, window.sessionStorage);
+      const response = await request(APPEARANCE_AUTH_ENDPOINT, {
+        method: "POST",
+        cache: "no-store",
+        credentials: "same-origin",
+        headers: token === undefined
+          ? {}
+          : { Authorization: appearanceAuthorizationHeader(token) },
+        redirect: "error",
+      });
+      if (!response.ok) {
+        throw new Error(`Appearance authentication failed (${response.status}).`);
+      }
+    },
     createEventStream: (url) => new EventSource(url),
   };
 }
@@ -32,11 +60,12 @@ export class AppearanceClient {
   private started = false;
   private destroyed = false;
   private acceptedRevision: string | undefined;
-  private readonly inFlight = new Set<string>();
+  private activeApplies = 0;
+  private latestArrival = 0;
 
   public constructor(
     private readonly apply: (
-      snapshot: PublicAppearanceSnapshot,
+      catalog: PublicAppearanceCatalog,
     ) => Promise<boolean>,
     private readonly onError: (error: unknown) => void = console.error,
     platform?: AppearanceClientPlatform,
@@ -50,6 +79,7 @@ export class AppearanceClient {
     const request = new AbortController();
     this.request = request;
     try {
+      await this.platform.authenticate?.();
       const response = await this.platform.fetch(APPEARANCE_ENDPOINT, {
         cache: "no-store",
         credentials: "same-origin",
@@ -57,7 +87,7 @@ export class AppearanceClient {
         signal: request.signal,
       });
       if (!response.ok) {
-        throw new Error(`Appearance request failed (${response.status}).`);
+        throw new Error(`Appearance catalog request failed (${response.status}).`);
       }
       await this.accept(await response.json());
     } catch (error) {
@@ -66,7 +96,7 @@ export class AppearanceClient {
     if (this.request === request) this.request = undefined;
     if (this.destroyed) return;
     this.stream = this.platform.createEventStream(APPEARANCE_EVENTS_ENDPOINT);
-    this.stream.addEventListener("appearance", this.onAppearance);
+    this.stream.addEventListener("appearance-catalog", this.onAppearance);
   }
 
   public destroy(): void {
@@ -75,7 +105,6 @@ export class AppearanceClient {
     this.request = undefined;
     this.stream?.close();
     this.stream = undefined;
-    this.inFlight.clear();
   }
 
   private readonly onAppearance = (event: Event): void => {
@@ -94,18 +123,20 @@ export class AppearanceClient {
 
   private async accept(input: unknown): Promise<void> {
     if (this.destroyed) return;
-    const snapshot = parsePublicAppearanceSnapshot(input, this.platform.baseUrl);
-    if (
-      snapshot.revision === this.acceptedRevision ||
-      this.inFlight.has(snapshot.revision)
-    ) {
+    const catalog = parsePublicAppearanceCatalog(input, this.platform.baseUrl);
+    if (catalog.revision === this.acceptedRevision && this.activeApplies === 0) {
       return;
     }
-    this.inFlight.add(snapshot.revision);
+    const arrival = ++this.latestArrival;
+    this.activeApplies += 1;
     try {
-      if (await this.apply(snapshot)) this.acceptedRevision = snapshot.revision;
+      if (await this.apply(catalog)) {
+        if (!this.destroyed && arrival === this.latestArrival) {
+          this.acceptedRevision = catalog.revision;
+        }
+      }
     } finally {
-      this.inFlight.delete(snapshot.revision);
+      this.activeApplies -= 1;
     }
   }
 }

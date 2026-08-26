@@ -9,6 +9,8 @@
   --terminal-bg: #0b0e14;
   --terminal-fg: #d8dee9;
   --terminal-cursor: #e6edf3;
+  --terminal-selection-fg: #0b0e14;
+  --terminal-selection-bg: #d8dee9;
   --terminal-muted: #738091;
   --terminal-border: #1d2430;
   --terminal-font-family: ui-monospace, "Cascadia Code", "SFMono-Regular", Menlo,
@@ -53,6 +55,7 @@ body {
 }
 
 button,
+select,
 textarea {
   font: inherit;
 }
@@ -90,6 +93,7 @@ textarea {
   z-index: 0;
   overflow: hidden;
   background: var(--terminal-bg);
+  contain: paint;
   pointer-events: none;
   user-select: none;
 }
@@ -177,8 +181,8 @@ textarea {
 }
 
 .terminal-rows ::selection {
-  color: var(--terminal-bg);
-  background: #8aadf4;
+  color: var(--terminal-selection-fg, var(--terminal-bg));
+  background: var(--terminal-selection-bg, var(--terminal-fg));
 }
 
 .terminal-context-menu {
@@ -334,6 +338,57 @@ textarea {
   line-height: 1;
   white-space: nowrap;
   backdrop-filter: blur(6px);
+}
+
+.appearance-profile-control {
+  position: absolute;
+  z-index: 5;
+  bottom: 0.6rem;
+  left: 0.6rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  max-width: calc(100% - 1.2rem);
+  padding: 0.25rem 0.35rem 0.25rem 0.5rem;
+  border: 1px solid color-mix(in srgb, var(--terminal-border) 84%, transparent);
+  border-radius: 999px;
+  color: var(--terminal-muted);
+  background: color-mix(in srgb, var(--terminal-bg) 88%, transparent);
+  box-shadow: 0 0.35rem 1rem #0005;
+  font-size: 0.7rem;
+  line-height: 1;
+  backdrop-filter: blur(6px);
+}
+
+.appearance-profile-control[hidden] {
+  display: none;
+}
+
+.appearance-profile-control label {
+  white-space: nowrap;
+}
+
+.appearance-profile-control select {
+  min-width: 6rem;
+  max-width: min(15rem, 55vw);
+  padding: 0.15rem 1.5rem 0.15rem 0.4rem;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--terminal-border) 80%, transparent);
+  border-radius: 999px;
+  color: var(--terminal-fg);
+  background: color-mix(in srgb, var(--terminal-bg) 94%, white 6%);
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.appearance-profile-control select:disabled {
+  cursor: wait;
+  opacity: 0.72;
+}
+
+.appearance-profile-control select:focus-visible {
+  outline: 2px solid var(--terminal-cursor);
+  outline-offset: 2px;
 }
 
 .passthrough-indicator[hidden] {

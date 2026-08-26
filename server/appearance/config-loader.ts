@@ -6,6 +6,7 @@ import {
   APPEARANCE_SETTING_PATHS,
   DEFAULT_APPEARANCE_SETTINGS,
   AppearanceSchemaError,
+  assertValidAppearanceSettings,
   appearanceLayerSettingPaths,
   mergeAppearanceConfigLayer,
   validateAppearanceConfigLayer,
@@ -234,6 +235,7 @@ export async function loadResolvedAppearanceConfig(
 ): Promise<LoadedAppearanceConfig> {
   let settings = DEFAULT_APPEARANCE_SETTINGS;
   const layers: AppearanceFileSource[] = [];
+  let explicitProfilesSource: AppearanceFileSource | undefined;
   const values = Object.fromEntries(
     APPEARANCE_SETTING_PATHS.map((path) => [path, DEFAULT_SOURCE]),
   ) as Record<AppearanceSettingPath, AppearanceValueSource>;
@@ -247,9 +249,44 @@ export async function loadResolvedAppearanceConfig(
       origin: candidate.origin,
       path: candidate.path,
     });
-    settings = mergeAppearanceConfigLayer(settings, layer);
+    try {
+      settings = mergeAppearanceConfigLayer(settings, layer);
+    } catch (error) {
+      if (error instanceof AppearanceSchemaError) {
+        throw new AppearanceConfigError(
+          "invalid-schema",
+          candidate.path,
+          error.message,
+          { cause: error, keyPath: error.keyPath },
+        );
+      }
+      throw error;
+    }
     layers.push(source);
+    if (
+      explicitProfilesSource === undefined &&
+      layer.appearance?.profiles !== undefined
+    ) {
+      explicitProfilesSource = source;
+    }
     for (const path of appearanceLayerSettingPaths(layer)) values[path] = source;
+  }
+
+  try {
+    assertValidAppearanceSettings(settings);
+  } catch (error) {
+    if (!(error instanceof AppearanceSchemaError)) throw error;
+    const defaultProfileSource = values["appearance.default_profile"];
+    const source =
+      defaultProfileSource?.kind === "file"
+        ? defaultProfileSource
+        : explicitProfilesSource ?? defaultProfileSource;
+    throw new AppearanceConfigError(
+      "invalid-schema",
+      source?.kind === "file" ? source.path : "<compiled defaults>",
+      error.message,
+      { cause: error, keyPath: error.keyPath },
+    );
   }
 
   const provenance: AppearanceConfigProvenance = Object.freeze({

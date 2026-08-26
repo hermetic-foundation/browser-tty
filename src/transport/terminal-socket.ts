@@ -109,6 +109,27 @@ export function isValidTerminalToken(
   );
 }
 
+/** Read the current capability without consuming or exposing the URL fragment. */
+export function peekTerminalToken(
+  location: Pick<TokenLocation, "hash">,
+  storage: Pick<TokenStorage, "getItem">,
+): string | undefined {
+  const fragment = new URLSearchParams(
+    location.hash.startsWith("#") ? location.hash.slice(1) : location.hash,
+  );
+  if (fragment.has("token")) {
+    const candidates = fragment.getAll("token");
+    const token = candidates.length === 1 ? candidates[0] : undefined;
+    return isValidTerminalToken(token) ? token : undefined;
+  }
+  try {
+    const stored = storage.getItem(TERMINAL_TOKEN_STORAGE_KEY);
+    return isValidTerminalToken(stored) ? stored : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function tokenWebSocketProtocol(token: string): string {
   const bytes = encoder.encode(token);
   let binary = "";

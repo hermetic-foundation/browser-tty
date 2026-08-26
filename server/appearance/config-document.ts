@@ -3,6 +3,33 @@ import type { AppearanceSettings } from "./schema.js";
 
 /** Convert internal camelCase settings to the public TOML/JSON schema. */
 export function appearanceSettingsDocument(settings: AppearanceSettings): object {
+  const profiles = Object.fromEntries(
+    Object.entries(settings.appearance.profiles).map(([id, profile]) => [
+      id,
+      {
+        ...(profile.label === undefined ? {} : { label: profile.label }),
+        ...(profile.theme === undefined ? {} : { theme: profile.theme }),
+        ...(profile.background === undefined
+          ? {}
+          : {
+              background: {
+                ...(profile.background.preset === undefined
+                  ? {}
+                  : { preset: profile.background.preset }),
+                ...(profile.background.shade === undefined
+                  ? {}
+                  : { shade: profile.background.shade }),
+                ...(profile.background.fps === undefined
+                  ? {}
+                  : { fps: profile.background.fps }),
+                ...(profile.background.renderScale === undefined
+                  ? {}
+                  : { render_scale: profile.background.renderScale }),
+              },
+            }),
+      },
+    ]),
+  );
   return {
     version: settings.version,
     terminal: {
@@ -14,6 +41,7 @@ export function appearanceSettingsDocument(settings: AppearanceSettings): object
       },
     },
     appearance: {
+      default_profile: settings.appearance.defaultProfile,
       theme: settings.appearance.theme,
       background: {
         preset: settings.appearance.background.preset,
@@ -21,6 +49,7 @@ export function appearanceSettingsDocument(settings: AppearanceSettings): object
         fps: settings.appearance.background.fps,
         render_scale: settings.appearance.background.renderScale,
       },
+      profiles,
     },
   };
 }

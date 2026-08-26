@@ -6,12 +6,15 @@ import { buildAppearanceAssetRegistry } from "./asset-registry.js";
 import { loadResolvedAppearanceConfig } from "./config-loader.js";
 import {
   AppearanceResolutionError,
+  legacyAppearanceSnapshot,
+  resolveAppearanceCatalog,
   resolveLoadedAppearance,
 } from "./resolver.js";
 import {
   createAppearanceRuntimeFixture,
   writeTestConfig,
   writeTestFont,
+  writeTestTheme,
   writeVideoBackground,
   type AppearanceRuntimeFixture,
 } from "./runtime-test-helpers.js";
@@ -110,6 +113,104 @@ describe("appearance resolver", () => {
       fps: 24,
       renderScale: 0.5,
     });
+    expect(aurora.background).not.toHaveProperty("scene");
+    expect(aurora.background).not.toHaveProperty("backend");
+  });
+
+  it("resolves inherited named profiles into a catalog while preserving the legacy default projection", async () => {
+    const value = await fixture();
+    await writeTestTheme(value.dataRoot, "work", "#abcdef");
+    const procedural = join(value.dataRoot, "backgrounds", "aurora-webgpu");
+    await mkdir(procedural, { recursive: true });
+    await writeFile(
+      join(procedural, "background.toml"),
+      'version = 2\ntype = "procedural"\npreset = "aurora"\nbackend = "webgpu"\n',
+    );
+    await writeFile(
+      value.configPath,
+      `version = 2
+[terminal.font]
+preset = "jetbrains-mono-nerd"
+size = 14
+features = ["liga", "calt"]
+
+[appearance]
+default_profile = "default"
+theme = "default"
+
+[appearance.background]
+preset = "solid"
+shade = 0.6
+fps = 20
+render_scale = 0.75
+
+[appearance.profiles.default]
+label = "Default"
+
+[appearance.profiles.gpu]
+label = "GPU"
+theme = "work"
+
+[appearance.profiles.gpu.background]
+preset = "aurora-webgpu"
+shade = 0.4
+render_scale = 0.5
+`,
+    );
+    const config = await loadResolvedAppearanceConfig(value.paths);
+    const registry = await buildAppearanceAssetRegistry(config.dataRoots);
+    const catalog = resolveAppearanceCatalog(config.settings, registry);
+
+    expect(catalog).toMatchObject({
+      version: 1,
+      defaultProfile: "default",
+      font: { preset: "jetbrains-mono-nerd" },
+      profiles: [
+        {
+          id: "default",
+          label: "Default",
+          theme: { preset: "default" },
+          background: { kind: "solid", preset: "solid", shade: 0.6 },
+        },
+        {
+          id: "gpu",
+          label: "GPU",
+          theme: { preset: "work" },
+          background: {
+            kind: "procedural",
+            preset: "aurora-webgpu",
+            scene: "aurora",
+            backend: "webgpu",
+            shade: 0.4,
+            fps: 20,
+            renderScale: 0.5,
+          },
+        },
+      ],
+    });
+    expect(catalog.revision).toMatch(/^[a-f0-9]{64}$/u);
+    expect(JSON.stringify(catalog)).not.toContain(value.root);
+    const legacy = legacyAppearanceSnapshot(catalog);
+    expect(legacy.background).toEqual({
+      kind: "solid",
+      preset: "solid",
+      shade: 0.6,
+      color: "#0b0e14",
+    });
+    expect(legacy.revision).toBe(catalog.revision);
+    const legacyGpu = legacyAppearanceSnapshot({
+      ...catalog,
+      defaultProfile: "gpu",
+    });
+    expect(legacyGpu.background).toMatchObject({
+      kind: "procedural",
+      preset: "aurora",
+      shade: 0.4,
+      fps: 20,
+      renderScale: 0.5,
+    });
+    expect(legacyGpu.background).not.toHaveProperty("scene");
+    expect(legacyGpu.background).not.toHaveProperty("backend");
   });
 
   it.each([

@@ -7,6 +7,7 @@ import {
   TERMINAL_TOKEN_STORAGE_KEY,
   TerminalSocket,
   consumeTerminalToken,
+  peekTerminalToken,
   terminalWebSocketUrl,
   tokenWebSocketProtocol,
   type TerminalSocketCallbacks,
@@ -45,6 +46,18 @@ describe("terminal WebSocket URL", () => {
 });
 
 describe("terminal connection token", () => {
+  it("peeks at fragment or stored credentials without consuming either", () => {
+    const storage = memoryStorage({ [TERMINAL_TOKEN_STORAGE_KEY]: "saved" });
+    expect(peekTerminalToken({ hash: "#token=fragment" }, storage)).toBe(
+      "fragment",
+    );
+    expect(peekTerminalToken({ hash: "" }, storage)).toBe("saved");
+    expect(
+      peekTerminalToken({ hash: "#token=first&token=second" }, storage),
+    ).toBeUndefined();
+    expect(storage.values.get(TERMINAL_TOKEN_STORAGE_KEY)).toBe("saved");
+  });
+
   it("moves one fragment token to session storage and removes the fragment", () => {
     const storage = memoryStorage();
     const replacements: (string | URL | null | undefined)[] = [];
