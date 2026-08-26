@@ -162,9 +162,6 @@ const terminalEndpoint = attachTerminalEndpoint(
   sessionRuntimeDirectory,
   newSessionTickets,
 );
-if (runtimeState !== undefined) await runtimeState.publish(address.port);
-process.stdout.write(`browser-tty listening on http://${host}:${address.port}\n`);
-
 let isShuttingDown = false;
 const shutdown = (terminateSessions: boolean) => {
   if (isShuttingDown) {
@@ -185,3 +182,8 @@ const shutdown = (terminateSessions: boolean) => {
 
 process.once("SIGINT", () => shutdown(true));
 process.once("SIGTERM", () => shutdown(false));
+
+if (runtimeState !== undefined) await runtimeState.publish(address.port);
+if (!isShuttingDown) {
+  process.stdout.write(`browser-tty listening on http://${host}:${address.port}\n`);
+}

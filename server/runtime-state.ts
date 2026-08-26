@@ -163,6 +163,8 @@ export async function createRuntimeState(
   const token = secrets?.token ?? randomBytes(32).toString("base64url");
   let published = false;
   let closed = false;
+  let publishOperation: Promise<EndpointState> | undefined;
+  let closeOperation: Promise<void> | undefined;
 
   return {
     directory,
@@ -173,6 +175,7 @@ export async function createRuntimeState(
       if (closed || published || !Number.isInteger(port) || port < 1 || port > 65_535) {
         throw new RuntimeStateError("The runtime endpoint cannot be published.");
       }
+      published = true;
       const state: EndpointState = {
         version: 1,
         host: "127.0.0.1",
@@ -185,17 +188,41 @@ export async function createRuntimeState(
         dirname(endpointPath),
         `.endpoint-${process.pid}-${randomBytes(6).toString("hex")}.tmp`,
       );
-      await writePrivateFile(temporaryPath, `${JSON.stringify(state)}\n`);
-      await chmod(temporaryPath, 0o600);
-      await rename(temporaryPath, endpointPath);
-      published = true;
-      return state;
+      const operation = (async () => {
+        try {
+          await writePrivateFile(temporaryPath, `${JSON.stringify(state)}\n`);
+          await chmod(temporaryPath, 0o600);
+          await rename(temporaryPath, endpointPath);
+          return state;
+        } catch (error) {
+          try {
+            await rm(temporaryPath, { force: true });
+          } catch {
+            // Preserve the publication error when best-effort cleanup also fails.
+          }
+          throw error;
+        }
+      })();
+      publishOperation = operation;
+      try {
+        return await operation;
+      } finally {
+        if (publishOperation === operation) publishOperation = undefined;
+      }
     },
     async close() {
-      if (closed) return;
+      if (closeOperation !== undefined) return closeOperation;
       closed = true;
-      await rm(endpointPath, { force: true });
-      await rm(lockPath, { recursive: true, force: true });
+      closeOperation = (async () => {
+        try {
+          await publishOperation;
+        } catch {
+          // Publication failure must not prevent releasing runtime ownership.
+        }
+        await rm(endpointPath, { force: true });
+        await rm(lockPath, { recursive: true, force: true });
+      })();
+      return closeOperation;
     },
   };
 }

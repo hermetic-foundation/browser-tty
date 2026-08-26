@@ -1,4 +1,12 @@
-import { mkdtemp, readFile, stat, writeFile, mkdir } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -80,5 +88,41 @@ describe("runtime state", () => {
     await runtime.publish(49154);
     await runtime.close();
     await expect(stat(runtime.endpointPath)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("finishes an in-flight publication before removing runtime ownership", async () => {
+    const root = await mkdtemp(join(tmpdir(), "browser-tty-runtime-"));
+    const runtime = await createRuntimeState(root);
+
+    const publication = runtime.publish(49156);
+    const firstClose = runtime.close();
+    const secondClose = runtime.close();
+    await expect(publication).resolves.toMatchObject({ port: 49156 });
+    await expect(Promise.all([firstClose, secondClose])).resolves.toEqual([
+      undefined,
+      undefined,
+    ]);
+    await expect(stat(runtime.endpointPath)).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    await expect(stat(join(root, "service.lock"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  });
+
+  it("removes a private temporary file when endpoint publication fails", async () => {
+    const root = await mkdtemp(join(tmpdir(), "browser-tty-runtime-"));
+    const runtime = await createRuntimeState(root);
+    states.push(runtime);
+    await mkdir(runtime.endpointPath);
+
+    await expect(runtime.publish(49157)).rejects.toMatchObject({
+      code: expect.stringMatching(/^(?:EISDIR|ENOTEMPTY)$/),
+    });
+    expect(await readdir(root)).not.toContainEqual(
+      expect.stringMatching(/^\.endpoint-.*\.tmp$/),
+    );
+
+    await rm(runtime.endpointPath, { recursive: true });
   });
 });
