@@ -1,5 +1,12 @@
 import { spawn } from "node:child_process";
-import { mkdtemp, mkdir, readFile, readdir, rm } from "node:fs/promises";
+import {
+  mkdtemp,
+  mkdir,
+  readFile,
+  readdir,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,16 +32,36 @@ async function availableLoopbackPort() {
 const root = await mkdtemp(join(tmpdir(), "browser-tty-e2e-"));
 const config = join(root, "config");
 const cache = join(root, "cache");
+const data = join(root, "data");
 const home = join(root, "home");
 const runtime = join(root, "runtime");
+const state = join(root, "state");
 const temporary = join(root, "tmp");
 const ipc = join("/tmp", `browser-tty-e2e-ipc-${process.pid}`);
 const serverRuntime = join(runtime, "test-server");
+const appearanceConfigDirectory = join(config, "browser-tty");
+const appearanceConfig = join(appearanceConfigDirectory, "config.toml");
+const appearanceData = join(data, "browser-tty");
 await Promise.all(
-  [config, cache, home, runtime, temporary, ipc].map((path) =>
+  [
+    config,
+    cache,
+    data,
+    home,
+    runtime,
+    state,
+    temporary,
+    ipc,
+  ].map((path) =>
+    mkdir(path, { mode: 0o700, recursive: true }),
+  ),
+);
+await Promise.all(
+  [appearanceConfigDirectory, appearanceData].map((path) =>
     mkdir(path, { mode: 0o700 }),
   ),
 );
+await writeFile(appearanceConfig, "version = 1\n", { mode: 0o600 });
 
 const port = await availableLoopbackPort();
 const environment = {
@@ -48,8 +75,30 @@ const environment = {
   TMPDIR: temporary,
   XDG_CACHE_HOME: cache,
   XDG_CONFIG_HOME: config,
+  XDG_DATA_HOME: data,
   XDG_RUNTIME_DIR: runtime,
+  XDG_STATE_HOME: state,
 };
+for (const variable of [
+  "XDG_CONFIG_DIRS",
+  "XDG_DATA_DIRS",
+  "BROWSER_TTY_CONFIG",
+  "BROWSER_TTY_CONFIG_ISOLATED",
+  "BROWSER_TTY_DATA_DIRS",
+  "BROWSER_TTY_SYSTEM_DATA_ROOT",
+  "BROWSER_TTY_BUILTIN_DATA_ROOT",
+]) {
+  delete environment[variable];
+}
+Object.assign(environment, {
+  BROWSER_TTY_CONFIG: appearanceConfig,
+  BROWSER_TTY_CONFIG_ISOLATED: "1",
+  BROWSER_TTY_DATA_DIRS: JSON.stringify([appearanceData]),
+  BROWSER_TTY_E2E_ROOT: root,
+  BROWSER_TTY_E2E_CONFIG_FILE: appearanceConfig,
+  BROWSER_TTY_E2E_DATA_ROOT: appearanceData,
+  BROWSER_TTY_E2E_STATE_HOME: state,
+});
 delete environment.BROWSER_TTY_ALLOWED_ORIGINS;
 delete environment.BROWSER_TTY_RUNTIME_DIR;
 delete environment.BROWSER_TTY_TOKEN;

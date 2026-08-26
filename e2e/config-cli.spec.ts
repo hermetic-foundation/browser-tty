@@ -1,0 +1,151 @@
+import { spawn } from "node:child_process";
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { expect, test } from "@playwright/test";
+
+interface CommandResult {
+  readonly code: number | null;
+  readonly signal: NodeJS.Signals | null;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+function requiredEnvironment(name: string): string {
+  const value = process.env[name];
+  if (value === undefined || value.length === 0) {
+    throw new Error(`${name} must be provided by e2e/run-playwright.mjs`);
+  }
+  return value;
+}
+
+const repositoryRoot = fileURLToPath(new URL("..", import.meta.url));
+const serverEntry = join(repositoryRoot, "dist/server/index.js");
+const explicitConfig = requiredEnvironment("BROWSER_TTY_E2E_CONFIG_FILE");
+const dataRoot = requiredEnvironment("BROWSER_TTY_E2E_DATA_ROOT");
+const stateHome = requiredEnvironment("BROWSER_TTY_E2E_STATE_HOME");
+
+function runConfigCli(
+  arguments_: readonly string[],
+  overrides: NodeJS.ProcessEnv = {},
+): Promise<CommandResult> {
+  return new Promise((resolve, reject) => {
+    const environment = { ...process.env, ...overrides };
+    // Nix and Playwright may set conflicting color variables. The CLI process
+    // must have clean stderr so assertions describe browser-tty alone.
+    delete environment.FORCE_COLOR;
+    delete environment.NO_COLOR;
+    const child = spawn(
+      process.execPath,
+      [serverEntry, "config", ...arguments_],
+      {
+        cwd: repositoryRoot,
+        env: environment,
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => (stdout += chunk));
+    child.stderr.on("data", (chunk: string) => (stderr += chunk));
+    child.once("error", reject);
+    child.once("close", (code, signal) => {
+      resolve({ code, signal, stdout, stderr });
+    });
+  });
+}
+
+test("isolated config paths ignore hostile XDG discovery", async () => {
+  const hostileRoot = join(stateHome, "hostile-xdg");
+  const systemConfig = join(hostileRoot, "system-config");
+  const userConfig = join(hostileRoot, "user-config");
+  const systemData = join(hostileRoot, "system-data");
+  const userData = join(hostileRoot, "user-data");
+  await Promise.all([
+    mkdir(join(systemConfig, "browser-tty"), { recursive: true }),
+    mkdir(join(userConfig, "browser-tty"), { recursive: true }),
+    mkdir(join(systemData, "browser-tty"), { recursive: true }),
+    mkdir(join(userData, "browser-tty"), { recursive: true }),
+  ]);
+  await Promise.all([
+    writeFile(
+      join(systemConfig, "browser-tty/config.toml"),
+      "version = 1\nunknown_system_key = true\n",
+    ),
+    writeFile(
+      join(userConfig, "browser-tty/config.toml"),
+      "version = 1\nunknown_user_key = true\n",
+    ),
+  ]);
+
+  const result = await runConfigCli(["paths", "--json"], {
+    HOME: join(hostileRoot, "home"),
+    XDG_CONFIG_HOME: userConfig,
+    XDG_CONFIG_DIRS: systemConfig,
+    XDG_DATA_HOME: userData,
+    XDG_DATA_DIRS: systemData,
+  });
+
+  expect(result).toMatchObject({ code: 0, signal: null, stderr: "" });
+  expect(JSON.parse(result.stdout)).toEqual({
+    isolated: true,
+    configCandidates: [
+      { path: explicitConfig, origin: "explicit", required: true },
+    ],
+    dataRoots: [dataRoot],
+    warnings: [],
+  });
+});
+
+test("config check and dump expose normalized isolated settings", async () => {
+  const check = await runConfigCli(["check", "--json"]);
+  expect(check).toMatchObject({ code: 0, signal: null, stderr: "" });
+  const checked = JSON.parse(check.stdout);
+  expect(checked).toEqual({
+    valid: true,
+    settings: {
+      version: 1,
+      terminal: {
+        font: {
+          preset: "jetbrains-mono-nerd",
+          size: 14,
+          line_height: 1.4,
+          features: ["liga", "calt"],
+        },
+      },
+      appearance: {
+        theme: "default",
+        background: {
+          preset: "solid",
+          shade: 0.55,
+          fps: 30,
+          render_scale: 0.75,
+        },
+      },
+    },
+    layerCount: 1,
+    dataRootCount: 1,
+    warnings: [],
+  });
+
+  const dump = await runConfigCli(["dump", "--json"]);
+  expect(dump).toMatchObject({ code: 0, signal: null, stderr: "" });
+  expect(JSON.parse(dump.stdout)).toEqual(checked.settings);
+});
+
+test("config check rejects an invalid explicit file", async () => {
+  const invalidConfig = join(stateHome, "invalid-config.toml");
+  await writeFile(invalidConfig, "version = 1\nunknown = true\n", {
+    mode: 0o600,
+  });
+
+  const result = await runConfigCli(["check", "--config", invalidConfig]);
+
+  expect(result.code).toBe(1);
+  expect(result.signal).toBeNull();
+  expect(result.stdout).toBe("");
+  expect(result.stderr).toContain(invalidConfig);
+  expect(result.stderr).toContain("unknown key: unknown");
+});
