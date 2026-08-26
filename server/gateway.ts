@@ -7,6 +7,10 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readAccessConfig } from "./access-config.js";
 import type { AccessConfig } from "./access-config.js";
+import { appearancePathOptionsFromEnvironment } from "./appearance/cli.js";
+import { AppearanceManager } from "./appearance/manager.js";
+import { attachAppearanceRoutes } from "./appearance/router.js";
+import { resolveAppearancePaths } from "./appearance/xdg-paths.js";
 import { readListenConfig } from "./config.js";
 import { attachNewSessionEndpoint } from "./new-session-endpoint.js";
 import { createRuntimeState } from "./runtime-state.js";
@@ -14,6 +18,11 @@ import { attachTerminalEndpoint } from "./terminal-endpoint.js";
 
 const isDevelopment = process.argv.includes("--dev");
 const { host, port } = readListenConfig();
+const appearanceManager = await AppearanceManager.create(
+  resolveAppearancePaths(
+    appearancePathOptionsFromEnvironment(process.env),
+  ),
+);
 const runtimeDirectory = process.env.BROWSER_TTY_RUNTIME_DIR;
 const preservesEndpoint = process.env.BROWSER_TTY_PRESERVE_ENDPOINT === "1";
 if (
@@ -48,6 +57,8 @@ app.use((_request, response, next) => {
   response.setHeader("Cache-Control", "no-store");
   next();
 });
+
+attachAppearanceRoutes(app, appearanceManager);
 
 function secretsMatch(candidate: string | undefined, expected: string): boolean {
   const candidateDigest = Buffer.from(candidate ?? "", "utf8");
@@ -166,6 +177,7 @@ const shutdown = (terminateSessions: boolean) => {
   });
   void Promise.all([
     httpServerClosed,
+    appearanceManager.close(),
     terminalEndpoint.close({ terminateSessions }),
     runtimeState?.close(),
   ]).finally(() => process.exit(0));

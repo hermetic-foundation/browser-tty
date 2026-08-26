@@ -1,5 +1,11 @@
 import { createHash } from "node:crypto";
-import { open, opendir, realpath, stat } from "node:fs/promises";
+import {
+  open,
+  opendir,
+  realpath,
+  stat,
+  type FileHandle,
+} from "node:fs/promises";
 import { extname, isAbsolute, join } from "node:path";
 import { TextDecoder } from "node:util";
 import {
@@ -182,6 +188,70 @@ export class AppearanceAssetRegistry {
 
   public get assetCount(): number {
     return this.#assets.size;
+  }
+}
+
+/**
+ * Open and re-verify one registered asset for long-lived serving.
+ *
+ * Keeping this descriptor open pins the verified inode across an atomic
+ * replacement or unlink. The caller owns the returned handle.
+ */
+export async function openVerifiedAppearanceAsset(
+  asset: RegisteredAppearanceAsset,
+): Promise<FileHandle> {
+  let handle: FileHandle | undefined;
+  try {
+    handle = await open(asset.canonicalPath, "r");
+    const before = await handle.stat();
+    if (!before.isFile() || before.size !== asset.bytes) {
+      throw new AppearanceAssetRegistryError(
+        "asset-invalid",
+        "selected asset no longer matches its registered size",
+        asset.canonicalPath,
+      );
+    }
+    const hash = createHash("sha256");
+    hash.update(asset.mimeType, "utf8");
+    hash.update(Buffer.from([0]));
+    const chunk = Buffer.allocUnsafe(64 * 1024);
+    let position = 0;
+    while (position < before.size) {
+      const { bytesRead } = await handle.read(
+        chunk,
+        0,
+        Math.min(chunk.length, before.size - position),
+        position,
+      );
+      if (bytesRead === 0) break;
+      hash.update(chunk.subarray(0, bytesRead));
+      position += bytesRead;
+    }
+    const after = await handle.stat();
+    if (
+      position !== before.size ||
+      after.size !== before.size ||
+      after.dev !== before.dev ||
+      after.ino !== before.ino ||
+      after.mtimeMs !== before.mtimeMs ||
+      hash.digest("hex") !== asset.id
+    ) {
+      throw new AppearanceAssetRegistryError(
+        "asset-invalid",
+        "selected asset changed before it could be retained",
+        asset.canonicalPath,
+      );
+    }
+    return handle;
+  } catch (error) {
+    await handle?.close().catch(() => undefined);
+    if (error instanceof AppearanceAssetRegistryError) throw error;
+    throw new AppearanceAssetRegistryError(
+      "asset-invalid",
+      "could not retain selected asset",
+      asset.canonicalPath,
+      { cause: error },
+    );
   }
 }
 
