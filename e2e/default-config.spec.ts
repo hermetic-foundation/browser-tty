@@ -69,7 +69,7 @@ const terminalFixture = fileURLToPath(
   new URL("./fixtures/terminal-fixture.mjs", import.meta.url),
 );
 const dataRoot = requiredEnvironment("BROWSER_TTY_E2E_DATA_ROOT");
-const DEFAULT_CONFIG = `version = 1
+const DEFAULT_CONFIG = `version = 2
 
 [terminal.font]
 preset = "jetbrains-mono-nerd"
@@ -78,6 +78,7 @@ line_height = 1.4
 features = ["liga", "calt"]
 
 [appearance]
+default_profile = "default"
 theme = "default"
 
 [appearance.background]
@@ -85,9 +86,12 @@ preset = "solid"
 shade = 0.55
 fps = 30
 render_scale = 0.75
+
+[appearance.profiles.default]
+label = "Default"
 `;
 const DEFAULT_DOCUMENT = {
-  version: 1,
+  version: 2,
   terminal: {
     font: {
       preset: "jetbrains-mono-nerd",
@@ -97,12 +101,16 @@ const DEFAULT_DOCUMENT = {
     },
   },
   appearance: {
+    default_profile: "default",
     theme: "default",
     background: {
       preset: "solid",
       shade: 0.55,
       fps: 30,
       render_scale: 0.75,
+    },
+    profiles: {
+      default: { label: "Default" },
     },
   },
 };
@@ -351,9 +359,15 @@ async function atomicWrite(path: string, contents: string): Promise<void> {
   await rename(temporary, path);
 }
 
-async function readAppearance(origin: string): Promise<AppearanceSnapshot> {
+async function readAppearance(
+  origin: string,
+  token: string,
+): Promise<AppearanceSnapshot> {
   const response = await fetch(`${origin}/api/v1/appearance`, {
-    headers: { Accept: "application/json" },
+    headers: {
+      Accept: "application/json",
+      Authorization: `Bearer ${token}`,
+    },
   });
   if (!response.ok) {
     throw new Error(`Appearance request returned HTTP ${response.status}`);
@@ -436,6 +450,17 @@ test.describe("default XDG configuration startup", () => {
       expect(await readdir(fixture.appConfigDirectory)).toEqual(["config.toml"]);
 
       const { origin, firstPtyPid } = await openTerminal(page, endpoint);
+      const appearanceCookie = (await page.context().cookies(
+        `${origin}/api/v1/appearance`,
+      )).find(
+        ({ name }) => name.startsWith("browser_tty_appearance_"),
+      );
+      expect(appearanceCookie).toMatchObject({
+        httpOnly: true,
+        path: "/api/v1/appearance",
+        sameSite: "Strict",
+        secure: false,
+      });
       const shell = page.locator(".terminal-shell");
       const terminal = page.getByTestId("terminal");
       const input = page.getByTestId("terminal-input");
@@ -443,7 +468,7 @@ test.describe("default XDG configuration startup", () => {
         "data-appearance-revision",
       );
       expect(initialRevision).toMatch(/^[a-f0-9]{64}$/u);
-      expect(await readAppearance(origin)).toMatchObject({
+      expect(await readAppearance(origin, endpoint.token)).toMatchObject({
         font: { preset: "jetbrains-mono-nerd", size: 14 },
         theme: { preset: "default" },
         background: {
@@ -454,7 +479,7 @@ test.describe("default XDG configuration startup", () => {
 
       await atomicWrite(fixture.configFile, configWithFontSize(18));
       await expect
-        .poll(async () => (await readAppearance(origin)).font.size)
+        .poll(async () => (await readAppearance(origin, endpoint.token)).font.size)
         .toBe(18);
       await expect
         .poll(() => shell.getAttribute("data-appearance-revision"))
@@ -491,7 +516,7 @@ test.describe("default XDG configuration startup", () => {
         "requires a readable appearance configuration file",
       );
       expect(await pathExists(fixture.configFile)).toBe(false);
-      expect(await readAppearance(origin)).toMatchObject({
+      expect(await readAppearance(origin, endpoint.token)).toMatchObject({
         revision: retainedRevision,
         font: { size: 18 },
       });
@@ -534,7 +559,7 @@ test.describe("default XDG configuration startup", () => {
       expect(restartedEndpoint.token).not.toBe(endpoint.token);
       const restartedOrigin =
         `http://${restartedEndpoint.host}:${restartedEndpoint.port}`;
-      expect(await readAppearance(restartedOrigin)).toMatchObject({
+      expect(await readAppearance(restartedOrigin, restartedEndpoint.token)).toMatchObject({
         font: { preset: "jetbrains-mono-nerd", size: 14 },
       });
       await stop(restartedGateway);
@@ -605,7 +630,7 @@ test.describe("default XDG configuration startup", () => {
         userGateway,
       );
       const origin = `http://${endpoint.host}:${endpoint.port}`;
-      expect((await readAppearance(origin)).font.size).toBe(19);
+      expect((await readAppearance(origin, endpoint.token)).font.size).toBe(19);
       expect(await readFile(userFixture.configFile, "utf8")).toBe(userConfig);
       expect(stableFileIdentity(await stat(userFixture.configFile))).toEqual(
         userBefore,
@@ -637,7 +662,7 @@ test.describe("default XDG configuration startup", () => {
         systemGateway,
       );
       const origin = `http://${endpoint.host}:${endpoint.port}`;
-      expect((await readAppearance(origin)).font.size).toBe(20);
+      expect((await readAppearance(origin, endpoint.token)).font.size).toBe(20);
       expect(await pathExists(systemFixture.configFile)).toBe(false);
       expect(await readFile(systemConfigFile, "utf8")).toBe(systemConfig);
       expect(stableFileIdentity(await stat(systemConfigFile))).toEqual(
@@ -662,7 +687,7 @@ test.describe("default XDG configuration startup", () => {
         isolatedGateway,
       );
       const origin = `http://${endpoint.host}:${endpoint.port}`;
-      expect((await readAppearance(origin)).font.size).toBe(14);
+      expect((await readAppearance(origin, endpoint.token)).font.size).toBe(14);
       expect(await pathExists(isolatedFixture.configFile)).toBe(false);
     } finally {
       await stop(isolatedGateway).catch(() => undefined);
@@ -686,7 +711,7 @@ test.describe("default XDG configuration startup", () => {
         explicitGateway,
       );
       const origin = `http://${endpoint.host}:${endpoint.port}`;
-      expect((await readAppearance(origin)).font.size).toBe(21);
+      expect((await readAppearance(origin, endpoint.token)).font.size).toBe(21);
       expect(await pathExists(explicitFixture.configFile)).toBe(false);
       expect(await readFile(explicitFile, "utf8")).toBe(explicitConfig);
       expect(stableFileIdentity(await stat(explicitFile))).toEqual(

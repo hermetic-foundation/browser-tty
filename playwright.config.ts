@@ -36,7 +36,11 @@ export default defineConfig({
         ...(executablePath ? {} : { channel: "chromium" as const }),
         launchOptions: {
           ...(executablePath ? { executablePath } : {}),
-          args: ["--no-sandbox"],
+          // Chromium keeps WebGPU behind this opt-in in headless/software
+          // environments. The application still exercises its normal
+          // WebGPU -> WebGL2 -> Canvas2D fallback chain when no adapter exists
+          // or the test device is lost.
+          args: ["--no-sandbox", "--enable-unsafe-webgpu"],
         },
       },
     },

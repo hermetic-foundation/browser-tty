@@ -334,7 +334,7 @@ test.describe("isolated XDG appearance runtime", () => {
       const response = await request.get(face.url);
       expect(response.status()).toBe(200);
       expect(response.headers()).toMatchObject({
-        "cache-control": "public, max-age=31536000, immutable",
+        "cache-control": "private, max-age=31536000, immutable",
         "content-disposition": "inline",
         "content-type": "font/woff2",
         "cross-origin-resource-policy": "same-origin",
@@ -701,12 +701,9 @@ render_scale = 1.0
 
     await openTerminal(page);
     const automaticSource = page.locator(".terminal-background-source");
-    const webGlSupported = await page.evaluate(
-      () => document.createElement("canvas").getContext("webgl2") !== null,
-    );
     await expect(automaticSource).toHaveAttribute(
       "data-background-backend",
-      webGlSupported ? "webgl2" : "canvas2d",
+      /^(?:webgpu|webgl2|canvas2d)$/u,
     );
     await page.close();
 
@@ -731,7 +728,7 @@ render_scale = 1.0
           contextId: string,
           ...arguments_: unknown[]
         ): unknown {
-          if (contextId === "webgl2") return null;
+          if (contextId === "webgpu" || contextId === "webgl2") return null;
           return Reflect.apply(originalGetContext, this, [
             contextId,
             ...arguments_,

@@ -862,7 +862,7 @@ test("fulfills browser clipboard shortcuts without forwarding control keys", asy
   await expect(page.getByTestId("passthrough-indicator")).toBeHidden();
   await expect(input).toHaveAttribute(
     "aria-keyshortcuts",
-    "Control+Alt+Shift+P",
+    "Control+Alt+Shift+P Control+Alt+Shift+A",
   );
   await expect(input).toHaveAttribute(
     "aria-describedby",

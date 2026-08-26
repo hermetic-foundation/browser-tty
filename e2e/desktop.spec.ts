@@ -177,6 +177,56 @@ function websocketStatus(
   });
 }
 
+function websocketAppearanceCookie(
+  url: string,
+  origin: string,
+  token: string,
+): Promise<string> {
+  const encoded = Buffer.from(token, "utf8").toString("base64url");
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(
+      url,
+      ["browser-tty", `browser-tty.auth.${encoded}`],
+      { origin },
+    );
+    let setCookie = "";
+    socket.once("upgrade", (response) => {
+      setCookie = response.headers["set-cookie"]?.join("; ") ?? "";
+    });
+    socket.once("open", () => {
+      socket.close();
+      resolve(setCookie);
+    });
+    socket.once("unexpected-response", (_request, response) => {
+      response.resume();
+      reject(new Error(`WebSocket returned HTTP ${response.statusCode}`));
+    });
+    socket.once("error", reject);
+  });
+}
+
+function websocketResumeAppearanceCookie(
+  url: string,
+  origin: string,
+): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(url, ["browser-tty"], { origin });
+    let setCookie = "";
+    socket.once("upgrade", (response) => {
+      setCookie = response.headers["set-cookie"]?.join("; ") ?? "";
+    });
+    socket.once("open", () => {
+      socket.close();
+      resolve(setCookie);
+    });
+    socket.once("unexpected-response", (_request, response) => {
+      response.resume();
+      reject(new Error(`WebSocket returned HTTP ${response.statusCode}`));
+    });
+    socket.once("error", reject);
+  });
+}
+
 function heartbeatRoundTrip(
   url: string,
   origin: string,
@@ -260,6 +310,20 @@ test("desktop flow discovers, authenticates, launches, and uses an ephemeral ser
         "incorrect authentication token",
       ),
     ).toBe(403);
+    const appearanceCookie = await websocketAppearanceCookie(
+      `ws://${endpoint.host}:${endpoint.port}/terminal?cols=80&rows=24`,
+      origin,
+      endpoint.token,
+    );
+    expect(appearanceCookie).toContain("Path=/api/v1/appearance");
+    expect(appearanceCookie).toContain("HttpOnly");
+    expect(appearanceCookie).not.toContain(endpoint.token);
+    const forgedResumeCookie = await websocketResumeAppearanceCookie(
+      `ws://${endpoint.host}:${endpoint.port}/terminal?cols=80&rows=24&protocol=2` +
+        `&sessionId=${"a".repeat(32)}&sessionCapability=${"A".repeat(43)}`,
+      origin,
+    );
+    expect(forgedResumeCookie).toBe("");
 
     const capturePath = join(root, "opened-url");
     const commandPath = join(root, "launcher-command");

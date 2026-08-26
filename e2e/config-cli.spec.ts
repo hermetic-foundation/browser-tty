@@ -115,7 +115,7 @@ test("config check and dump expose normalized isolated settings", async () => {
   expect(checked).toEqual({
     valid: true,
     settings: {
-      version: 1,
+      version: 2,
       terminal: {
         font: {
           preset: "jetbrains-mono-nerd",
@@ -125,12 +125,16 @@ test("config check and dump expose normalized isolated settings", async () => {
         },
       },
       appearance: {
+        default_profile: "default",
         theme: "default",
         background: {
           preset: "solid",
           shade: 0.55,
           fps: 30,
           render_scale: 0.75,
+        },
+        profiles: {
+          default: { label: "Default" },
         },
       },
     },
@@ -244,7 +248,7 @@ shade = 0.8
     valid: true,
     layerCount: 4,
     settings: {
-      version: 1,
+      version: 2,
       terminal: {
         font: {
           preset: "jetbrains-mono-nerd",
@@ -254,12 +258,16 @@ shade = 0.8
         },
       },
       appearance: {
+        default_profile: "default",
         theme: "default",
         background: {
           preset: "solid",
           shade: 0.8,
           fps: 7,
           render_scale: 0.75,
+        },
+        profiles: {
+          default: { label: "Default" },
         },
       },
     },
