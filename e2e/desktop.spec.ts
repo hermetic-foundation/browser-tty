@@ -1,6 +1,15 @@
 import { expect, test } from "@playwright/test";
 import { spawn, type ChildProcess } from "node:child_process";
-import { chmod, mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import WebSocket from "ws";
@@ -67,10 +76,81 @@ async function waitForReplacementEndpoint(
   );
 }
 
-async function stop(child: ChildProcess): Promise<void> {
-  if (child.exitCode !== null) return;
-  child.kill("SIGTERM");
-  await new Promise<void>((resolve) => child.once("exit", () => resolve()));
+interface ChildExit {
+  readonly code: number | null;
+  readonly signal: NodeJS.Signals | null;
+}
+
+async function waitForChildExit(
+  child: ChildProcess,
+  timeoutMilliseconds = 10_000,
+  signal?: NodeJS.Signals,
+): Promise<ChildExit> {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return { code: child.exitCode, signal: child.signalCode };
+  }
+
+  return await new Promise<ChildExit>((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(deadline);
+      child.off("error", onError);
+      child.off("exit", onExit);
+    };
+    const onError = (error: Error) => {
+      cleanup();
+      reject(error);
+    };
+    const onExit = (
+      code: number | null,
+      signal: NodeJS.Signals | null,
+    ) => {
+      cleanup();
+      resolve({ code, signal });
+    };
+    const deadline = setTimeout(() => {
+      cleanup();
+      child.kill("SIGKILL");
+      reject(
+        new Error(
+          `Timed out after ${timeoutMilliseconds}ms waiting for process ${child.pid ?? "unknown"} to stop`,
+        ),
+      );
+    }, timeoutMilliseconds);
+
+    child.once("error", onError);
+    child.once("exit", onExit);
+    if (child.exitCode !== null || child.signalCode !== null) {
+      onExit(child.exitCode, child.signalCode);
+    } else if (signal !== undefined) {
+      child.kill(signal);
+    }
+  });
+}
+
+function stop(
+  child: ChildProcess,
+  timeoutMilliseconds = 10_000,
+): Promise<ChildExit> {
+  return waitForChildExit(child, timeoutMilliseconds, "SIGTERM");
+}
+
+async function waitForProcessToDisappear(
+  pid: number,
+  timeoutMilliseconds = 5_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMilliseconds;
+  while (Date.now() < deadline) {
+    try {
+      process.kill(pid, 0);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
+      if ((error as NodeJS.ErrnoException).code !== "EPERM") throw error;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(
+    `Timed out after ${timeoutMilliseconds}ms waiting for process ${pid} to disappear`,
+  );
 }
 
 function websocketStatus(
@@ -353,12 +433,118 @@ test("one-time actions open distinct terminal sessions", async ({
   }
 });
 
+test("supervisor can reload after recovery persistence fails", async () => {
+  const root = await mkdtemp(join(tmpdir(), "browser-tty-supervisor-write-e2e-"));
+  const runtimeDirectory = join(root, "runtime", "browser-tty");
+  const endpointPath = join(runtimeDirectory, "endpoint.json");
+  const recoveryPath = join(runtimeDirectory, "supervisor-endpoint.json");
+  const lockPath = join(runtimeDirectory, "service.lock");
+  let gatewayCommand = process.env.BROWSER_TTY_E2E_GATEWAY_COMMAND;
+  if (gatewayCommand === undefined) {
+    gatewayCommand = join(root, "gateway-command");
+    await writeFile(
+      gatewayCommand,
+      `#!${process.execPath}\nawait import(${JSON.stringify(new URL("../dist/server/index.js", import.meta.url).href)});\n`,
+    );
+    await chmod(gatewayCommand, 0o700);
+  }
+  const supervisor = supervisorInvocation();
+  const child = spawn(supervisor.command, supervisor.args, {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      HOST: "127.0.0.1",
+      PORT: "0",
+      BROWSER_TTY_RUNTIME_DIR: runtimeDirectory,
+      BROWSER_TTY_GATEWAY_COMMAND: gatewayCommand,
+      BROWSER_TTY_WORKER_LAUNCHER: "",
+    },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  let stderr = "";
+  child.stderr?.on("data", (chunk) => (stderr += String(chunk)));
+  let shutdown: ChildExit | undefined;
+
+  try {
+    const initial = await waitForEndpoint(endpointPath);
+    expect(await waitForEndpoint(recoveryPath)).toEqual(initial);
+    await rm(recoveryPath);
+    await mkdir(recoveryPath);
+
+    child.kill("SIGHUP");
+    await expect
+      .poll(() => stderr)
+      .toContain("browser-tty supervisor reload failed:");
+    expect((await stat(recoveryPath)).isDirectory()).toBe(true);
+    expect(
+      (await readdir(runtimeDirectory)).filter(
+        (name) =>
+          name.startsWith(".supervisor-endpoint-") && name.endsWith(".tmp"),
+      ),
+    ).toEqual([]);
+
+    await rm(recoveryPath, { recursive: true });
+    child.kill("SIGHUP");
+    const replacement = await waitForReplacementEndpoint(
+      endpointPath,
+      initial.pid,
+    );
+    expect(replacement.port).toBe(initial.port);
+    expect(replacement.token).toBe(initial.token);
+    expect(replacement.nonce).toBe(initial.nonce);
+    expect(await waitForEndpoint(recoveryPath)).toEqual(replacement);
+  } finally {
+    try {
+      if ((await stat(recoveryPath)).isDirectory()) {
+        await rm(recoveryPath, { recursive: true });
+      }
+    } catch {}
+    shutdown = await stop(child, 5_000);
+  }
+
+  expect(shutdown).toEqual({ code: 0, signal: null });
+  await expect(stat(endpointPath)).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(stat(recoveryPath)).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(stat(lockPath)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+test("supervisor exits once when its gateway cannot be spawned", async () => {
+  const root = await mkdtemp(join(tmpdir(), "browser-tty-supervisor-error-e2e-"));
+  const runtimeDirectory = join(root, "runtime", "browser-tty");
+  const missingGateway = join(root, "missing-gateway");
+  const supervisor = supervisorInvocation();
+  const child = spawn(supervisor.command, supervisor.args, {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      BROWSER_TTY_RUNTIME_DIR: runtimeDirectory,
+      BROWSER_TTY_GATEWAY_COMMAND: missingGateway,
+    },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  let stderr = "";
+  child.stderr?.on("data", (chunk) => (stderr += String(chunk)));
+
+  const result = await waitForChildExit(child, 5_000);
+
+  expect(result).toEqual({ code: 1, signal: null });
+  await expect
+    .poll(() => stderr, { timeout: 1_000 })
+    .toContain("browser-tty supervisor gateway failed:");
+  expect(stderr).toContain(missingGateway);
+  expect(stderr.match(/browser-tty supervisor gateway failed:/g)).toHaveLength(
+    1,
+  );
+});
+
 test("supervisor preserves the endpoint and PTY after an unexpected gateway exit", async ({
   page,
 }) => {
   const root = await mkdtemp(join(tmpdir(), "browser-tty-supervisor-e2e-"));
   const runtimeDirectory = join(root, "runtime", "browser-tty");
   const endpointPath = join(runtimeDirectory, "endpoint.json");
+  const recoveryPath = join(runtimeDirectory, "supervisor-endpoint.json");
+  const lockPath = join(runtimeDirectory, "service.lock");
   let gatewayCommand = process.env.BROWSER_TTY_E2E_GATEWAY_COMMAND;
   if (gatewayCommand === undefined) {
     gatewayCommand = join(root, "gateway-command");
@@ -388,6 +574,7 @@ test("supervisor preserves the endpoint and PTY after an unexpected gateway exit
     stdio: ["ignore", "pipe", "pipe"],
   });
   let child = spawnSupervisor();
+  let shutdown: ChildExit | undefined;
 
   try {
     const initial = await waitForEndpoint(endpointPath);
@@ -430,9 +617,21 @@ test("supervisor preserves the endpoint and PTY after an unexpected gateway exit
     await page.keyboard.press("Enter");
     await expect(terminal).toContainText(ptyPid!);
 
-    child.kill("SIGKILL");
-    await new Promise<void>((resolve) => child.once("exit", () => resolve()));
+    const persistedReplacement = await waitForReplacementEndpoint(
+      recoveryPath,
+      initial.pid,
+    );
+    expect(persistedReplacement).toEqual(replacement);
+
+    await waitForChildExit(child, 5_000, "SIGKILL");
     process.kill(replacement.pid, "SIGKILL");
+    await waitForProcessToDisappear(replacement.pid);
+    await rm(endpointPath);
+    await expect(stat(endpointPath)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(JSON.parse(await readFile(recoveryPath, "utf8"))).toEqual(
+      replacement,
+    );
+
     child = spawnSupervisor();
     const restarted = await waitForReplacementEndpoint(
       endpointPath,
@@ -448,6 +647,11 @@ test("supervisor preserves the endpoint and PTY after an unexpected gateway exit
     await page.keyboard.press("Enter");
     await expect(terminal).toContainText(ptyPid!);
   } finally {
-    await stop(child);
+    shutdown = await stop(child, 5_000);
   }
+
+  expect(shutdown).toEqual({ code: 0, signal: null });
+  await expect(stat(endpointPath)).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(stat(recoveryPath)).rejects.toMatchObject({ code: "ENOENT" });
+  await expect(stat(lockPath)).rejects.toMatchObject({ code: "ENOENT" });
 });
