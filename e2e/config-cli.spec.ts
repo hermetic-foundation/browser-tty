@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
-import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, rename, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 
@@ -55,6 +55,15 @@ function runConfigCli(
       resolve({ code, signal, stdout, stderr });
     });
   });
+}
+
+let atomicFixtureSequence = 0;
+
+async function atomicWriteFixture(path: string, contents: string): Promise<void> {
+  atomicFixtureSequence += 1;
+  const temporary = `${path}.e2e-${process.pid}-${atomicFixtureSequence}`;
+  await writeFile(temporary, contents, { mode: 0o600 });
+  await rename(temporary, path);
 }
 
 test("isolated config paths ignore hostile XDG discovery", async () => {
@@ -127,6 +136,8 @@ test("config check and dump expose normalized isolated settings", async () => {
     },
     layerCount: 1,
     dataRootCount: 1,
+    assetCount: 4,
+    revision: expect.stringMatching(/^[a-f0-9]{64}$/u),
     warnings: [],
   });
 
@@ -148,4 +159,109 @@ test("config check rejects an invalid explicit file", async () => {
   expect(result.stdout).toBe("");
   expect(result.stderr).toContain(invalidConfig);
   expect(result.stderr).toContain("unknown key: unknown");
+});
+
+test("config CLI merges system, user, and explicit XDG layers in precedence order", async () => {
+  const precedenceRoot = join(stateHome, "xdg-precedence");
+  const lowSystemRoot = join(precedenceRoot, "system-low");
+  const highSystemRoot = join(precedenceRoot, "system-high");
+  const userRoot = join(precedenceRoot, "user");
+  const explicitPath = join(precedenceRoot, "explicit.toml");
+  const lowSystemPath = join(lowSystemRoot, "browser-tty/config.toml");
+  const highSystemPath = join(highSystemRoot, "browser-tty/config.toml");
+  const userPath = join(userRoot, "browser-tty/config.toml");
+  await Promise.all(
+    [lowSystemPath, highSystemPath, userPath].map((path) =>
+      mkdir(dirname(path), { recursive: true }),
+    ),
+  );
+  await Promise.all([
+    atomicWriteFixture(
+      lowSystemPath,
+      `version = 1
+[terminal.font]
+size = 16
+features = ["liga"]
+`,
+    ),
+    atomicWriteFixture(
+      highSystemPath,
+      `version = 1
+[terminal.font]
+size = 17
+[appearance.background]
+shade = 0.2
+`,
+    ),
+    atomicWriteFixture(
+      userPath,
+      `version = 1
+[terminal.font]
+size = 18
+[appearance.background]
+fps = 7
+`,
+    ),
+    atomicWriteFixture(
+      explicitPath,
+      `version = 1
+[terminal.font]
+line_height = 1.9
+[appearance.background]
+shade = 0.8
+`,
+    ),
+  ]);
+
+  const environment: NodeJS.ProcessEnv = {
+    BROWSER_TTY_CONFIG: "",
+    BROWSER_TTY_CONFIG_ISOLATED: "0",
+    BROWSER_TTY_DATA_DIRS: "[]",
+    BROWSER_TTY_SYSTEM_DATA_ROOT: "",
+    BROWSER_TTY_BUILTIN_DATA_ROOT: dataRoot,
+    HOME: join(precedenceRoot, "home"),
+    XDG_CONFIG_DIRS: `${highSystemRoot}:${lowSystemRoot}`,
+    XDG_CONFIG_HOME: userRoot,
+    XDG_DATA_DIRS: join(precedenceRoot, "missing-system-data"),
+    XDG_DATA_HOME: join(precedenceRoot, "missing-user-data"),
+  };
+  const paths = await runConfigCli(["paths", "--config", explicitPath, "--json"], environment);
+  expect(paths).toMatchObject({ code: 0, signal: null, stderr: "" });
+  expect(JSON.parse(paths.stdout).configCandidates).toEqual([
+    { path: lowSystemPath, origin: "system", required: false },
+    { path: highSystemPath, origin: "system", required: false },
+    { path: userPath, origin: "user", required: false },
+    { path: explicitPath, origin: "explicit", required: true },
+  ]);
+
+  const check = await runConfigCli(
+    ["check", "--config", explicitPath, "--json"],
+    environment,
+  );
+  expect(check).toMatchObject({ code: 0, signal: null, stderr: "" });
+  const checked = JSON.parse(check.stdout);
+  expect(checked).toMatchObject({
+    valid: true,
+    layerCount: 4,
+    settings: {
+      version: 1,
+      terminal: {
+        font: {
+          preset: "jetbrains-mono-nerd",
+          size: 18,
+          line_height: 1.9,
+          features: ["liga"],
+        },
+      },
+      appearance: {
+        theme: "default",
+        background: {
+          preset: "solid",
+          shade: 0.8,
+          fps: 7,
+          render_scale: 0.75,
+        },
+      },
+    },
+  });
 });

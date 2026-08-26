@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
 import {
+  chmod,
+  cp,
   mkdtemp,
   mkdir,
   readFile,
@@ -9,7 +11,7 @@ import {
 } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 async function availableLoopbackPort() {
@@ -29,6 +31,18 @@ async function availableLoopbackPort() {
   return address.port;
 }
 
+async function makePrivateWritableTree(path) {
+  await chmod(path, 0o700);
+  const entries = await readdir(path, { withFileTypes: true });
+  await Promise.all(
+    entries.map(async (entry) => {
+      const entryPath = join(path, entry.name);
+      if (entry.isDirectory()) await makePrivateWritableTree(entryPath);
+      else if (!entry.isSymbolicLink()) await chmod(entryPath, 0o600);
+    }),
+  );
+}
+
 const root = await mkdtemp(join(tmpdir(), "browser-tty-e2e-"));
 const config = join(root, "config");
 const cache = join(root, "cache");
@@ -42,6 +56,15 @@ const serverRuntime = join(runtime, "test-server");
 const appearanceConfigDirectory = join(config, "browser-tty");
 const appearanceConfig = join(appearanceConfigDirectory, "config.toml");
 const appearanceData = join(data, "browser-tty");
+const appearanceAssetSource = process.env.BROWSER_TTY_BUILTIN_DATA_ROOT;
+if (
+  appearanceAssetSource === undefined ||
+  !isAbsolute(appearanceAssetSource)
+) {
+  throw new Error(
+    "BROWSER_TTY_BUILTIN_DATA_ROOT must name the Nix-built appearance assets; run E2E inside `nix develop`.",
+  );
+}
 await Promise.all(
   [
     config,
@@ -61,6 +84,12 @@ await Promise.all(
     mkdir(path, { mode: 0o700 }),
   ),
 );
+for (const entry of await readdir(appearanceAssetSource)) {
+  await cp(join(appearanceAssetSource, entry), join(appearanceData, entry), {
+    recursive: true,
+  });
+}
+await makePrivateWritableTree(appearanceData);
 await writeFile(appearanceConfig, "version = 1\n", { mode: 0o600 });
 
 const port = await availableLoopbackPort();
@@ -94,6 +123,7 @@ Object.assign(environment, {
   BROWSER_TTY_CONFIG: appearanceConfig,
   BROWSER_TTY_CONFIG_ISOLATED: "1",
   BROWSER_TTY_DATA_DIRS: JSON.stringify([appearanceData]),
+  BROWSER_TTY_BUILTIN_DATA_ROOT: appearanceData,
   BROWSER_TTY_E2E_ROOT: root,
   BROWSER_TTY_E2E_CONFIG_FILE: appearanceConfig,
   BROWSER_TTY_E2E_DATA_ROOT: appearanceData,
