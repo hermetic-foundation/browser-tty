@@ -476,8 +476,17 @@
               machine.wait_until_succeeds("test $(systemctl --machine=terminal@ --user is-active browser-tty.service) = active; test $(systemctl --machine=terminal@ --user show browser-tty.service -p MainPID --value) != $(sed -n 5p /tmp/browser-tty-before-supervisor-crash)")
               machine.wait_until_succeeds("endpoint=/run/user/1000/browser-tty/endpoint.json; test $(jq -r .pid $endpoint) != $(sed -n 1p /tmp/browser-tty-before-supervisor-crash)")
               machine.succeed("endpoint=/run/user/1000/browser-tty/endpoint.json; test $(jq -r .port $endpoint) = $(sed -n 2p /tmp/browser-tty-before-supervisor-crash); test $(jq -r .token $endpoint) = $(sed -n 3p /tmp/browser-tty-before-supervisor-crash); test $(jq -r .nonce $endpoint) = $(sed -n 4p /tmp/browser-tty-before-supervisor-crash)")
+              machine.succeed("endpoint=/run/user/1000/browser-tty/endpoint.json; jq -r '.token, .nonce' $endpoint > /tmp/browser-tty-before-direct-restart")
+              machine.succeed("systemctl --machine=terminal@ --user restart browser-tty.service")
+              machine.wait_until_succeeds("endpoint=/run/user/1000/browser-tty/endpoint.json; test -s $endpoint; test $(jq -r .token $endpoint) != $(sed -n 1p /tmp/browser-tty-before-direct-restart); test $(jq -r .nonce $endpoint) != $(sed -n 2p /tmp/browser-tty-before-direct-restart)", timeout=10)
+              machine.succeed("endpoint=/run/user/1000/browser-tty/endpoint.json; jq -r '.token, .nonce' $endpoint > /tmp/browser-tty-before-stop")
               machine.succeed("systemctl --machine=terminal@ --user stop browser-tty.service")
-              machine.wait_until_succeeds("test ! -e /run/user/1000/browser-tty/endpoint.json")
+              machine.wait_until_succeeds("test ! -e /run/user/1000/browser-tty", timeout=10)
+              machine.succeed("systemctl --machine=terminal@ --user start browser-tty.service")
+              machine.wait_until_succeeds("test -s /run/user/1000/browser-tty/endpoint.json", timeout=10)
+              machine.succeed("endpoint=/run/user/1000/browser-tty/endpoint.json; test $(jq -r .token $endpoint) != $(sed -n 1p /tmp/browser-tty-before-stop); test $(jq -r .nonce $endpoint) != $(sed -n 2p /tmp/browser-tty-before-stop)")
+              machine.succeed("systemctl --machine=terminal@ --user stop browser-tty.service")
+              machine.wait_until_succeeds("test ! -e /run/user/1000/browser-tty", timeout=10)
             '';
           };
         });
