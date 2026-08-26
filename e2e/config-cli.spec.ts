@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdir, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
@@ -264,4 +264,62 @@ shade = 0.8
       },
     },
   });
+});
+
+test("command-line data roots shadow duplicate environment bundles", async () => {
+  const precedenceRoot = join(stateHome, "asset-precedence");
+  const commandLineData = join(precedenceRoot, "command-line-data");
+  const commandLineTheme = join(
+    commandLineData,
+    "themes/default/theme.toml",
+  );
+  await mkdir(dirname(commandLineTheme), { recursive: true });
+  const packagedTheme = await readFile(
+    join(dataRoot, "themes/default/theme.toml"),
+    "utf8",
+  );
+  expect(packagedTheme).toContain('foreground = "#d8dee9"');
+  await atomicWriteFixture(
+    commandLineTheme,
+    packagedTheme.replace(
+      'foreground = "#d8dee9"',
+      'foreground = "#abcdef"',
+    ),
+  );
+
+  const revisionFor = async (
+    dataArguments: readonly string[],
+    environmentRoots: readonly string[],
+  ): Promise<string> => {
+    const result = await runConfigCli(
+      [
+        "check",
+        "--json",
+        "--isolated",
+        "--config",
+        explicitConfig,
+        ...dataArguments,
+      ],
+      {
+        BROWSER_TTY_BUILTIN_DATA_ROOT: "",
+        BROWSER_TTY_DATA_DIRS: JSON.stringify(environmentRoots),
+        BROWSER_TTY_SYSTEM_DATA_ROOT: "",
+      },
+    );
+    expect(result).toMatchObject({ code: 0, signal: null, stderr: "" });
+    return (JSON.parse(result.stdout) as { revision: string }).revision;
+  };
+
+  const environmentRevision = await revisionFor([], [dataRoot]);
+  const commandLineRevision = await revisionFor(
+    ["--data-dir", commandLineData, "--data-dir", dataRoot],
+    [],
+  );
+  const combinedRevision = await revisionFor(
+    ["--data-dir", commandLineData],
+    [dataRoot],
+  );
+
+  expect(commandLineRevision).not.toBe(environmentRevision);
+  expect(combinedRevision).toBe(commandLineRevision);
 });
