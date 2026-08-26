@@ -1,0 +1,194 @@
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { parse } from "smol-toml";
+import { runAppearanceConfigCli, type AppearanceCliIo } from "./cli.js";
+
+const roots: string[] = [];
+
+afterEach(async () => {
+  await Promise.all(
+    roots.splice(0).map((root) => rm(root, { recursive: true, force: true })),
+  );
+});
+
+async function temporaryRoot(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), "browser-tty-config-cli-"));
+  roots.push(root);
+  return root;
+}
+
+function capturedIo(): AppearanceCliIo & {
+  readonly output: () => { stdout: string; stderr: string };
+} {
+  let stdout = "";
+  let stderr = "";
+  return {
+    stdout: { write: (value) => (stdout += value) },
+    stderr: { write: (value) => (stderr += value) },
+    output: () => ({ stdout, stderr }),
+  };
+}
+
+describe("appearance config CLI", () => {
+  it("reports only explicit inputs in isolated mode", async () => {
+    const root = await temporaryRoot();
+    const config = join(root, "config.toml");
+    const data = join(root, "data");
+    const builtin = join(root, "builtin");
+    const io = capturedIo();
+    const exitCode = await runAppearanceConfigCli(
+      [
+        "paths",
+        "--json",
+        "--isolated",
+        "--config",
+        config,
+        "--data-dir",
+        data,
+      ],
+      {
+        HOME: join(root, "hostile-home"),
+        XDG_CONFIG_DIRS: join(root, "hostile-system"),
+        BROWSER_TTY_BUILTIN_DATA_ROOT: builtin,
+      },
+      io,
+    );
+
+    expect(exitCode).toBe(0);
+    expect(io.output().stderr).toBe("");
+    expect(JSON.parse(io.output().stdout)).toEqual({
+      isolated: true,
+      configCandidates: [
+        { path: config, origin: "explicit", required: true },
+      ],
+      dataRoots: [data, builtin],
+      warnings: [],
+    });
+  });
+
+  it("checks and dumps a normalized explicit configuration", async () => {
+    const root = await temporaryRoot();
+    const config = join(root, "config.toml");
+    await writeFile(
+      config,
+      `version = 1
+
+[terminal.font]
+preset = "test-font"
+size = 17.5
+features = ["liga", "zero"]
+
+[appearance.background]
+preset = "night-sky"
+shade = 0.7
+fps = 24
+render_scale = 0.5
+`,
+    );
+
+    const checkIo = capturedIo();
+    expect(
+      await runAppearanceConfigCli(
+        ["check", "--isolated", "--config", config],
+        {},
+        checkIo,
+      ),
+    ).toBe(0);
+    expect(checkIo.output()).toEqual({
+      stdout: "browser-tty configuration is valid (1 layer).\n",
+      stderr: "",
+    });
+
+    const dumpIo = capturedIo();
+    expect(
+      await runAppearanceConfigCli(
+        ["dump", "--isolated", "--config", config],
+        {},
+        dumpIo,
+      ),
+    ).toBe(0);
+    expect(parse(dumpIo.output().stdout)).toMatchObject({
+      version: 1,
+      terminal: {
+        font: {
+          preset: "test-font",
+          size: 17.5,
+          line_height: 1.4,
+          features: ["liga", "zero"],
+        },
+      },
+      appearance: {
+        theme: "default",
+        background: {
+          preset: "night-sky",
+          shade: 0.7,
+          fps: 24,
+          render_scale: 0.5,
+        },
+      },
+    });
+  });
+
+  it("accepts isolated discovery from environment variables", async () => {
+    const root = await temporaryRoot();
+    const config = join(root, " config.toml ");
+    const data = join(root, "data");
+    await mkdir(data);
+    await writeFile(config, "version = 1\n");
+    const io = capturedIo();
+
+    expect(
+      await runAppearanceConfigCli(
+        ["check", "--json"],
+        {
+          BROWSER_TTY_CONFIG: config,
+          BROWSER_TTY_CONFIG_ISOLATED: "1",
+          BROWSER_TTY_DATA_DIRS: JSON.stringify([data]),
+        },
+        io,
+      ),
+    ).toBe(0);
+    const output = JSON.parse(io.output().stdout) as {
+      valid: boolean;
+      layerCount: number;
+      dataRootCount: number;
+    };
+    expect(output.valid).toBe(true);
+    expect(output.layerCount).toBe(1);
+    expect(output.dataRootCount).toBe(1);
+  });
+
+  it("reports schema errors without starting the gateway", async () => {
+    const root = await temporaryRoot();
+    const config = join(root, "config.toml");
+    await writeFile(config, "version = 1\nunknown = true\n");
+    const io = capturedIo();
+
+    expect(
+      await runAppearanceConfigCli(
+        ["check", "--isolated", "--config", config],
+        {},
+        io,
+      ),
+    ).toBe(1);
+    expect(io.output().stdout).toBe("");
+    expect(io.output().stderr).toContain(config);
+    expect(io.output().stderr).toContain("unknown key: unknown");
+  });
+
+  it("uses exit code two for invalid command syntax", async () => {
+    const io = capturedIo();
+    expect(await runAppearanceConfigCli(["wat"], {}, io)).toBe(2);
+    expect(io.output().stderr).toContain("Unknown config command: wat");
+    expect(io.output().stderr).toContain("Usage:");
+  });
+
+  it("shows top-level config help without requiring a subcommand", async () => {
+    const io = capturedIo();
+    expect(await runAppearanceConfigCli(["--help"], {}, io)).toBe(0);
+    expect(io.output().stdout).toContain("browser-tty config check");
+    expect(io.output().stderr).toBe("");
+  });
+});

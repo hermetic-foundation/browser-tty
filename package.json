@@ -20,6 +20,7 @@
     "@wterm/core": "0.3.3",
     "express": "5.2.1",
     "node-pty": "1.1.0",
+    "smol-toml": "1.8.0",
     "ws": "8.21.3"
   },
   "devDependencies": {
