@@ -176,6 +176,60 @@ render_scale = 0.5
     expect(output.dataRootCount).toBe(1);
   });
 
+  it("gives command-line data roots priority over environment roots", async () => {
+    const root = await temporaryRoot();
+    const config = join(root, "config.toml");
+    const commandLineData = join(root, "command-line-data");
+    const environmentData = join(root, "environment-data");
+    await Promise.all([
+      writeTestFont(commandLineData, "jetbrains-mono-nerd", "command-line"),
+      writeTestTheme(commandLineData, "default", "#abcdef"),
+      writeSolidBackground(commandLineData, "solid", "#123456"),
+      writeTestFont(environmentData, "jetbrains-mono-nerd", "environment"),
+      writeTestTheme(environmentData, "default", "#fedcba"),
+      writeSolidBackground(environmentData, "solid", "#654321"),
+    ]);
+    await writeFile(config, "version = 1\n");
+
+    const revisionFor = async (
+      dataRoots: readonly string[],
+      environmentRoots: readonly string[] = [],
+    ): Promise<string> => {
+      const io = capturedIo();
+      const arguments_ = [
+        "check",
+        "--json",
+        "--isolated",
+        "--config",
+        config,
+        ...dataRoots.flatMap((dataRoot) => ["--data-dir", dataRoot]),
+      ];
+      expect(
+        await runAppearanceConfigCli(
+          arguments_,
+          environmentRoots.length === 0
+            ? {}
+            : {
+                BROWSER_TTY_DATA_DIRS: JSON.stringify(environmentRoots),
+              },
+          io,
+        ),
+      ).toBe(0);
+      expect(io.output().stderr).toBe("");
+      return (JSON.parse(io.output().stdout) as { revision: string }).revision;
+    };
+
+    const commandLineRevision = await revisionFor([commandLineData]);
+    const environmentRevision = await revisionFor([], [environmentData]);
+    const combinedRevision = await revisionFor(
+      [commandLineData],
+      [environmentData],
+    );
+
+    expect(commandLineRevision).not.toBe(environmentRevision);
+    expect(combinedRevision).toBe(commandLineRevision);
+  });
+
   it("reports schema errors without starting the gateway", async () => {
     const root = await temporaryRoot();
     const config = join(root, "config.toml");

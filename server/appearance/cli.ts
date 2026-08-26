@@ -113,7 +113,10 @@ function parseAppearanceCli(
 
   const environmentOptions = environmentPathOptions(environment);
   let explicitConfigPath = environmentOptions.explicitConfigPath;
-  const explicitDataRoots = [...(environmentOptions.explicitDataRoots ?? [])];
+  const environmentDataRoots = [
+    ...(environmentOptions.explicitDataRoots ?? []),
+  ];
+  const commandLineDataRoots: string[] = [];
   let isolated = environmentOptions.isolated === true;
   let json = false;
   let help = false;
@@ -129,7 +132,7 @@ function parseAppearanceCli(
       }
       index += 1;
       if (argument === "--config") explicitConfigPath = value;
-      else explicitDataRoots.push(value);
+      else commandLineDataRoots.push(value);
     } else {
       throw new AppearanceCliUsageError(`Unknown option: ${argument}`);
     }
@@ -145,9 +148,14 @@ function parseAppearanceCli(
       ...(explicitConfigPath === undefined
         ? {}
         : { explicitConfigPath }),
-      ...(explicitDataRoots.length === 0
+      ...(commandLineDataRoots.length + environmentDataRoots.length === 0
         ? {}
-        : { explicitDataRoots: Object.freeze(explicitDataRoots) }),
+        : {
+            explicitDataRoots: Object.freeze([
+              ...commandLineDataRoots,
+              ...environmentDataRoots,
+            ]),
+          }),
       ...(environmentOptions.builtinDataRoots === undefined
         ? {}
         : { builtinDataRoots: environmentOptions.builtinDataRoots }),
