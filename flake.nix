@@ -443,7 +443,7 @@
               machine.succeed("jq -e '.dataRoots | index(\"/run/current-system/sw/share/browser-tty\") != null and .[-1] != \"/run/current-system/sw/share/browser-tty\"' /tmp/browser-tty-paths.json")
               machine.succeed("install -d -m 0700 -o terminal -g users /home/terminal/.config/browser-tty")
               machine.succeed("printf 'version = 1\\n[appearance.background]\\nshade = 0.91\\n' > /home/terminal/.config/browser-tty/config.toml; chown terminal:users /home/terminal/.config/browser-tty/config.toml")
-              machine.succeed("runuser -u terminal -- env HOME=/home/terminal XDG_CONFIG_HOME=/home/terminal/.config BROWSER_TTY_SYSTEM_DATA_ROOT=/run/current-system/sw/share/browser-tty browser-tty config dump --json > /tmp/browser-tty-user-config.json")
+              machine.succeed("runuser -u terminal -- env -i HOME=/home/terminal USER=terminal LOGNAME=terminal PATH=/run/current-system/sw/bin XDG_CONFIG_HOME=/home/terminal/.config XDG_CONFIG_DIRS=/etc/xdg XDG_DATA_HOME=/home/terminal/.local/share XDG_DATA_DIRS=/run/current-system/sw/share:/usr/local/share:/usr/share BROWSER_TTY_SYSTEM_DATA_ROOT=/run/current-system/sw/share/browser-tty browser-tty config dump --json > /tmp/browser-tty-user-config.json")
               machine.succeed("jq -e '.terminal.font.size == 16 and .appearance.background.preset == \"profile-solid\" and .appearance.background.shade == 0.91' /tmp/browser-tty-user-config.json")
               machine.succeed("systemctl --machine=terminal@ --user start browser-tty.service")
               machine.wait_until_succeeds("test -s /run/user/1000/browser-tty/endpoint.json")
