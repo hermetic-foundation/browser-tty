@@ -64,6 +64,32 @@
             runHook postInstall
           '';
         };
+      mkAppearanceAssets = pkgs: terminalFonts:
+        pkgs.stdenvNoCC.mkDerivation {
+          pname = "browser-tty-appearance-assets";
+          version = "0.1.0";
+          dontUnpack = true;
+          installPhase = ''
+            runHook preInstall
+            mkdir -p "$out/share/browser-tty"
+            cp -r ${./nix/appearance-assets}/. "$out/share/browser-tty/"
+            chmod -R u+w "$out/share/browser-tty"
+            fontDir="$out/share/browser-tty/fonts/jetbrains-mono-nerd"
+            install -Dm444 \
+              ${terminalFonts}/JetBrainsMonoNerdFontMono-Regular.woff2 \
+              "$fontDir/regular.woff2"
+            install -Dm444 \
+              ${terminalFonts}/JetBrainsMonoNerdFontMono-Bold.woff2 \
+              "$fontDir/bold.woff2"
+            install -Dm444 \
+              ${terminalFonts}/JetBrainsMonoNerdFontMono-Italic.woff2 \
+              "$fontDir/italic.woff2"
+            install -Dm444 \
+              ${terminalFonts}/JetBrainsMonoNerdFontMono-BoldItalic.woff2 \
+              "$fontDir/bold-italic.woff2"
+            runHook postInstall
+          '';
+        };
     in {
       nixosModules.default = { lib, pkgs, ... }: {
         imports = [ ./nix/module.nix ];
@@ -78,6 +104,7 @@
           runtimeNodejs = pkgs.nodejs-slim_24;
           wtermWasm = mkWtermWasm pkgs;
           terminalFonts = mkTerminalFonts pkgs;
+          appearanceAssets = mkAppearanceAssets pkgs terminalFonts;
           nodeModules = pkgs.importNpmLock.buildNodeModules {
             npmRoot = ./.;
             inherit nodejs;
@@ -103,10 +130,6 @@
             src = ./.;
             nativeBuildInputs = [ nodejs pkgs.makeWrapper pkgs.desktop-file-utils ];
             BROWSER_TTY_WTERM_WASM = "${wtermWasm}/wterm.wasm";
-            BROWSER_TTY_FONT_REGULAR = "${terminalFonts}/JetBrainsMonoNerdFontMono-Regular.woff2";
-            BROWSER_TTY_FONT_BOLD = "${terminalFonts}/JetBrainsMonoNerdFontMono-Bold.woff2";
-            BROWSER_TTY_FONT_ITALIC = "${terminalFonts}/JetBrainsMonoNerdFontMono-Italic.woff2";
-            BROWSER_TTY_FONT_BOLD_ITALIC = "${terminalFonts}/JetBrainsMonoNerdFontMono-BoldItalic.woff2";
             configurePhase = ''
               runHook preConfigure
               ln -s ${nodeModules}/node_modules node_modules
@@ -116,16 +139,13 @@
               runHook preBuild
               npm run build
               cmp "$BROWSER_TTY_WTERM_WASM" dist/client/wterm.wasm
-              cmp "$BROWSER_TTY_FONT_REGULAR" dist/client/JetBrainsMonoNerdFontMono-Regular.woff2
-              cmp "$BROWSER_TTY_FONT_BOLD" dist/client/JetBrainsMonoNerdFontMono-Bold.woff2
-              cmp "$BROWSER_TTY_FONT_ITALIC" dist/client/JetBrainsMonoNerdFontMono-Italic.woff2
-              cmp "$BROWSER_TTY_FONT_BOLD_ITALIC" dist/client/JetBrainsMonoNerdFontMono-BoldItalic.woff2
               runHook postBuild
             '';
             installPhase = ''
               runHook preInstall
               mkdir -p $out/bin $out/lib/browser-tty $out/share/applications $out/share/systemd/user
               cp -r dist package.json $out/lib/browser-tty/
+              cp -r ${appearanceAssets}/share/browser-tty $out/share/
               ln -s ${runtimeNodeModules}/node_modules $out/lib/browser-tty/node_modules
               makeWrapper ${runtimeNodejs}/bin/node $out/bin/browser-tty \
                 --add-flags "$out/lib/browser-tty/dist/server/index.js" \
@@ -133,7 +153,8 @@
                 --set-default BROWSER_TTY_COMMAND ${pkgs.bashInteractive}/bin/bash \
                 --set-default BROWSER_TTY_WORKER_LAUNCHER "$out/bin/browser-tty-worker-launch" \
                 --set-default BROWSER_TTY_WORKER_COMMAND "$out/bin/browser-tty-worker" \
-                --set BROWSER_TTY_PUBLIC_DIR "$out/lib/browser-tty/dist/client"
+                --set BROWSER_TTY_PUBLIC_DIR "$out/lib/browser-tty/dist/client" \
+                --set-default BROWSER_TTY_BUILTIN_DATA_ROOT "$out/share/browser-tty"
               makeWrapper ${runtimeNodejs}/bin/node $out/bin/browser-tty-supervisor \
                 --add-flags "$out/lib/browser-tty/dist/launcher/gateway-supervisor.js"
               makeWrapper ${runtimeNodejs}/bin/node $out/bin/browser-tty-launch \
@@ -166,6 +187,7 @@
           };
         in {
           default = browser-tty;
+          appearance-assets = appearanceAssets;
           wterm-wasm = wtermWasm;
         });
 
@@ -175,6 +197,23 @@
           nodejs = pkgs.nodejs_24;
           wtermWasm = mkWtermWasm pkgs;
           terminalFonts = mkTerminalFonts pkgs;
+          appearanceAssets = mkAppearanceAssets pkgs terminalFonts;
+          profileAppearanceAsset = pkgs.writeTextDir
+            "share/browser-tty/backgrounds/profile-solid/background.toml"
+            ''
+              version = 1
+              type = "solid"
+              color = "#102030"
+            '';
+          appearanceProfile = pkgs.buildEnv {
+            name = "browser-tty-appearance-profile";
+            paths = [
+              self.packages.${system}.default
+              profileAppearanceAsset
+            ];
+            pathsToLink = [ "/share/browser-tty" ];
+            ignoreCollisions = true;
+          };
           playwrightBrowsers = pkgs.playwright-driver.selectBrowsers {
             withChromium = true;
             withChromiumHeadlessShell = false;
@@ -196,10 +235,6 @@
               src = ./.;
               nativeBuildInputs = [ nodejs ] ++ extraInputs;
               BROWSER_TTY_WTERM_WASM = "${wtermWasm}/wterm.wasm";
-              BROWSER_TTY_FONT_REGULAR = "${terminalFonts}/JetBrainsMonoNerdFontMono-Regular.woff2";
-              BROWSER_TTY_FONT_BOLD = "${terminalFonts}/JetBrainsMonoNerdFontMono-Bold.woff2";
-              BROWSER_TTY_FONT_ITALIC = "${terminalFonts}/JetBrainsMonoNerdFontMono-Italic.woff2";
-              BROWSER_TTY_FONT_BOLD_ITALIC = "${terminalFonts}/JetBrainsMonoNerdFontMono-BoldItalic.woff2";
               configurePhase = ''
                 runHook preConfigure
                 ln -s ${nodeModules}/node_modules node_modules
@@ -220,6 +255,7 @@
             export PLAYWRIGHT_BROWSERS_PATH=${playwrightBrowsers}
             export PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1
             export BROWSER_TTY_E2E_GATEWAY_COMMAND=${self.packages.${system}.default}/bin/browser-tty
+            export BROWSER_TTY_BUILTIN_DATA_ROOT=${appearanceAssets}/share/browser-tty
             export BROWSER_TTY_COMMAND=${nodejs}/bin/node
             export BROWSER_TTY_ARGS="[\"$PWD/e2e/fixtures/terminal-fixture.mjs\"]"
             export BROWSER_TTY_CWD="$PWD"
@@ -352,6 +388,17 @@
             NODE
           '' [ ];
           e2e = e2eCheck;
+          appearance-assets = mkCheck "appearance-assets-check" ''
+            package=${self.packages.${system}.default}
+            paths="$($package/bin/browser-tty config paths --isolated --json)"
+            test "$(printf '%s' "$paths" | ${pkgs.jq}/bin/jq -r '.dataRoots | length')" = 1
+            test "$(printf '%s' "$paths" | ${pkgs.jq}/bin/jq -r '.dataRoots[0]')" = \
+              "$package/share/browser-tty"
+            node_modules/.bin/tsx nix/check-appearance-assets.ts \
+              "$package/share/browser-tty"
+            node_modules/.bin/tsx nix/check-appearance-assets.ts \
+              "${appearanceProfile}/share/browser-tty" profile-solid
+          '' [ ];
         } // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
           nixos-module = pkgs.testers.runNixOSTest {
             name = "browser-tty-user-service";
@@ -361,6 +408,20 @@
                 enable = true;
                 package = self.packages.${system}.default;
                 command = "${pkgs.bashInteractive}/bin/bash";
+                assetPackages = [ profileAppearanceAsset ];
+                settings = {
+                  terminal.font = {
+                    size = 16;
+                    line_height = 1.25;
+                    features = [ "liga" ];
+                  };
+                  appearance.background = {
+                    preset = "profile-solid";
+                    shade = 0.72;
+                    fps = 24;
+                    render_scale = 0.5;
+                  };
+                };
               };
               users.users.terminal = {
                 isNormalUser = true;
@@ -374,8 +435,23 @@
               start_all()
               machine.wait_for_unit("multi-user.target")
               machine.wait_for_unit("user@1000.service")
+              machine.succeed("test -f /etc/xdg/browser-tty/config.toml")
+              machine.succeed("test -f /run/current-system/sw/share/browser-tty/backgrounds/profile-solid/background.toml")
+              machine.succeed("BROWSER_TTY_SYSTEM_DATA_ROOT=/run/current-system/sw/share/browser-tty browser-tty config dump --json > /tmp/browser-tty-system-config.json")
+              machine.succeed("jq -e '.terminal.font.size == 16 and .terminal.font.line_height == 1.25 and .terminal.font.features == [\"liga\"] and .appearance.background.preset == \"profile-solid\" and .appearance.background.shade == 0.72 and .appearance.background.fps == 24 and .appearance.background.render_scale == 0.5' /tmp/browser-tty-system-config.json")
+              machine.succeed("BROWSER_TTY_SYSTEM_DATA_ROOT=/run/current-system/sw/share/browser-tty browser-tty config paths --json > /tmp/browser-tty-paths.json")
+              machine.succeed("jq -e '.dataRoots | index(\"/run/current-system/sw/share/browser-tty\") != null and .[-1] != \"/run/current-system/sw/share/browser-tty\"' /tmp/browser-tty-paths.json")
+              machine.succeed("install -d -m 0700 -o terminal -g users /home/terminal/.config/browser-tty")
+              machine.succeed("printf 'version = 1\\n[appearance.background]\\nshade = 0.91\\n' > /home/terminal/.config/browser-tty/config.toml; chown terminal:users /home/terminal/.config/browser-tty/config.toml")
+              machine.succeed("runuser -u terminal -- env HOME=/home/terminal XDG_CONFIG_HOME=/home/terminal/.config BROWSER_TTY_SYSTEM_DATA_ROOT=/run/current-system/sw/share/browser-tty browser-tty config dump --json > /tmp/browser-tty-user-config.json")
+              machine.succeed("jq -e '.terminal.font.size == 16 and .appearance.background.preset == \"profile-solid\" and .appearance.background.shade == 0.91' /tmp/browser-tty-user-config.json")
               machine.succeed("systemctl --machine=terminal@ --user start browser-tty.service")
               machine.wait_until_succeeds("test -s /run/user/1000/browser-tty/endpoint.json")
+              machine.succeed("pid=$(systemctl --machine=terminal@ --user show browser-tty.service -p MainPID --value); tr '\\0' '\\n' < /proc/$pid/environ | grep -Fx 'BROWSER_TTY_SYSTEM_DATA_ROOT=/run/current-system/sw/share/browser-tty'")
+              machine.succeed("endpoint=/run/user/1000/browser-tty/endpoint.json; port=$(jq -r .port $endpoint); token=$(jq -r .token $endpoint); nonce=$(jq -r .nonce $endpoint); curl -fsS -H \"Authorization: Bearer $token\" -H \"X-Browser-TTY-Nonce: $nonce\" http://127.0.0.1:$port/api/v1/appearance > /tmp/browser-tty-live-appearance.json")
+              machine.succeed("jq -e '.font.preset == \"jetbrains-mono-nerd\" and .font.size == 16 and (.font.faces | length) == 4 and .theme.preset == \"default\" and .background.preset == \"profile-solid\" and .background.shade == 0.91' /tmp/browser-tty-live-appearance.json")
+              machine.fail("grep -E '/nix/store|/home/|/run/current-system' /tmp/browser-tty-live-appearance.json")
+              machine.succeed("endpoint=/run/user/1000/browser-tty/endpoint.json; port=$(jq -r .port $endpoint); token=$(jq -r .token $endpoint); nonce=$(jq -r .nonce $endpoint); asset=$(jq -r '.font.faces[0].url' /tmp/browser-tty-live-appearance.json); curl -fsS -D /tmp/browser-tty-font-headers -o /tmp/browser-tty-font.woff2 -H \"Authorization: Bearer $token\" -H \"X-Browser-TTY-Nonce: $nonce\" http://127.0.0.1:$port$asset; test -s /tmp/browser-tty-font.woff2; grep -i '^content-type: font/woff2' /tmp/browser-tty-font-headers")
               machine.succeed(
                 "pid=$(systemctl --machine=terminal@ --user show browser-tty.service -p MainPID --value); "
                 "path=$(tr '\\0' '\\n' < /proc/$pid/environ | sed -n 's/^PATH=//p'); "
@@ -411,6 +487,7 @@
           pkgs = import nixpkgs { inherit system; };
           wtermWasm = mkWtermWasm pkgs;
           terminalFonts = mkTerminalFonts pkgs;
+          appearanceAssets = mkAppearanceAssets pkgs terminalFonts;
           playwrightBrowsers = pkgs.playwright-driver.selectBrowsers {
             withChromium = true;
             withChromiumHeadlessShell = false;
@@ -432,10 +509,7 @@
             PLAYWRIGHT_BROWSERS_PATH = "${playwrightBrowsers}";
             PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = "1";
             BROWSER_TTY_WTERM_WASM = "${wtermWasm}/wterm.wasm";
-            BROWSER_TTY_FONT_REGULAR = "${terminalFonts}/JetBrainsMonoNerdFontMono-Regular.woff2";
-            BROWSER_TTY_FONT_BOLD = "${terminalFonts}/JetBrainsMonoNerdFontMono-Bold.woff2";
-            BROWSER_TTY_FONT_ITALIC = "${terminalFonts}/JetBrainsMonoNerdFontMono-Italic.woff2";
-            BROWSER_TTY_FONT_BOLD_ITALIC = "${terminalFonts}/JetBrainsMonoNerdFontMono-BoldItalic.woff2";
+            BROWSER_TTY_BUILTIN_DATA_ROOT = "${appearanceAssets}/share/browser-tty";
           };
         });
     };

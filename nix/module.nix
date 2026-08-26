@@ -2,6 +2,11 @@
 
 let
   cfg = config.services.browser-tty;
+  appearanceFormat = pkgs.formats.toml { };
+  appearanceSettingsType = import ./appearance-options.nix { inherit lib; };
+  appearanceConfig = appearanceFormat.generate
+    "browser-tty-config.toml"
+    cfg.settings;
 in
 {
   options.services.browser-tty = {
@@ -37,11 +42,36 @@ in
       description = "Executable used by browser-tty-launch to open the authenticated URL.";
     };
 
+    settings = lib.mkOption {
+      type = appearanceSettingsType;
+      default = { };
+      description = ''
+        Typed appearance settings serialized as the system XDG configuration
+        layer. A user's config.toml retains higher precedence.
+      '';
+    };
+
+    assetPackages = lib.mkOption {
+      type = lib.types.listOf lib.types.package;
+      default = [ ];
+      example = lib.literalExpression "[ pkgs.my-browser-tty-backgrounds ]";
+      description = ''
+        Packages exposing browser-tty font, background, or theme bundles below
+        share/browser-tty. Bundle IDs should be unique across these packages;
+        user XDG data retains higher precedence over this system layer.
+      '';
+    };
+
   };
 
   config = lib.mkIf cfg.enable {
-    environment.systemPackages = [ cfg.package ];
+    environment.systemPackages = [ cfg.package ] ++ cfg.assetPackages;
+    # NixOS does not otherwise include arbitrary share subdirectories in the
+    # system profile. Keeping the aggregate at this stable generation symlink
+    # avoids putting asset-package store paths into the user service unit.
+    environment.pathsToLink = [ "/share/browser-tty" ];
     environment.sessionVariables.BROWSER_TTY_OPEN_COMMAND = cfg.openCommand;
+    environment.etc."xdg/browser-tty/config.toml".source = appearanceConfig;
 
     systemd.user.targets.browser-tty-sessions = {
       description = "Live browser-tty terminal sessions";
@@ -65,6 +95,9 @@ in
         BROWSER_TTY_COMMAND = cfg.command;
         BROWSER_TTY_ARGS = builtins.toJSON cfg.arguments;
         BROWSER_TTY_IPC_DIR = "%t/browser-tty-ipc";
+        # User XDG data is searched before this stable system-generation root;
+        # the package's immutable built-ins are searched after it.
+        BROWSER_TTY_SYSTEM_DATA_ROOT = "/run/current-system/sw/share/browser-tty";
         # This symlink advances atomically with the system generation. The
         # long-lived supervisor follows it only when the unit is reloaded.
         BROWSER_TTY_GATEWAY_COMMAND = "/run/current-system/sw/bin/browser-tty";

@@ -1,0 +1,7 @@
+version = 1
+
+[faces]
+regular = "regular.woff2"
+bold = "bold.woff2"
+italic = "italic.woff2"
+bold_italic = "bold-italic.woff2"

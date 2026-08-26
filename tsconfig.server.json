@@ -10,5 +10,5 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["server", "launcher", "shared", "e2e/start-server.mjs"]
+  "include": ["server", "launcher", "shared", "nix/**/*.ts", "e2e/start-server.mjs"]
 }

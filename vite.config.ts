@@ -14,26 +14,6 @@ const bundledAssets: readonly BundledAsset[] = [
     fileName: "wterm.wasm",
     mimeType: "application/wasm",
   },
-  {
-    environment: "BROWSER_TTY_FONT_REGULAR",
-    fileName: "JetBrainsMonoNerdFontMono-Regular.woff2",
-    mimeType: "font/woff2",
-  },
-  {
-    environment: "BROWSER_TTY_FONT_BOLD",
-    fileName: "JetBrainsMonoNerdFontMono-Bold.woff2",
-    mimeType: "font/woff2",
-  },
-  {
-    environment: "BROWSER_TTY_FONT_ITALIC",
-    fileName: "JetBrainsMonoNerdFontMono-Italic.woff2",
-    mimeType: "font/woff2",
-  },
-  {
-    environment: "BROWSER_TTY_FONT_BOLD_ITALIC",
-    fileName: "JetBrainsMonoNerdFontMono-BoldItalic.woff2",
-    mimeType: "font/woff2",
-  },
 ];
 
 function serveBundledAssets(assets: readonly BundledAsset[]): Plugin {

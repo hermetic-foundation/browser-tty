@@ -1,0 +1,24 @@
+version = 1
+foreground = "#d8dee9"
+background = "#0b0e14"
+cursor = "#e6edf3"
+muted = "#738091"
+border = "#1d2430"
+palette = [
+  "#1b1d23",
+  "#e06c75",
+  "#98c379",
+  "#e5c07b",
+  "#61afef",
+  "#c678dd",
+  "#56b6c2",
+  "#abb2bf",
+  "#5c6370",
+  "#f07178",
+  "#c3e88d",
+  "#ffcb6b",
+  "#82aaff",
+  "#c792ea",
+  "#89ddff",
+  "#ffffff",
+]
