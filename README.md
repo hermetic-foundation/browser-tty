@@ -64,7 +64,10 @@ nix run .
 ```
 
 The standalone server binds `127.0.0.1` on an OS-assigned port and prints the
-selected address. The packaged application launches Bash by default. To select
+selected address. Without `BROWSER_TTY_TOKEN`, this standalone mode deliberately
+trusts local clients that can reach the exact listener, including access to
+configured appearance assets; the desktop/user-service flow uses a random
+capability instead. The packaged application launches Bash by default. To select
 another command or working directory:
 
 ```sh
@@ -171,7 +174,7 @@ missing presets, and malformed assets reject the candidate instead of being
 silently ignored:
 
 ```toml
-version = 1
+version = 2
 
 [terminal.font]
 preset = "jetbrains-mono-nerd"
@@ -180,6 +183,7 @@ line_height = 1.4
 features = ["liga", "calt"]
 
 [appearance]
+default_profile = "default"
 theme = "default"
 
 [appearance.background]
@@ -187,15 +191,58 @@ preset = "solid"
 shade = 0.55
 fps = 30
 render_scale = 0.75
+
+[appearance.profiles.default]
+label = "Default"
+
+[appearance.profiles.gpu]
+label = "GPU Aurora"
+
+[appearance.profiles.gpu.background]
+preset = "aurora-webgpu"
+shade = 0.62
+fps = 30
+render_scale = 0.75
 ```
 
-The packaged presets are `jetbrains-mono-nerd`, `default`, `solid`, and the
-animated `aurora`. `shade` controls only the terminal-colored readability layer,
+Typography is global because changing font metrics can resize a PTY. Each of up
+to 32 named profiles instead inherits the base `appearance.theme` and
+`appearance.background` leaves and may override either one. A visible
+**Appearance** selector changes the current terminal session without replacing
+its page, WebSocket, PTY, or scrollback; switching a profile never sends a PTY
+resize. Press `Ctrl+Alt+Shift+A` in browser-shortcut mode to focus the selector
+and `Escape` to return to terminal input. The choice is retained only as a
+bounded `{ sessionId, profileId }` record in `sessionStorage`: gateway
+reconnections and a reload of that same PTY restore it, while copied or newly
+opened sessions start from `default_profile`. Removing the active profile on a
+hot reload falls back to the newly configured default. Version 1 configuration
+files remain supported as one implicit `default` profile; `config dump` emits
+the canonical version 2 form.
+
+The packaged presets are `jetbrains-mono-nerd`, theme `default`, background
+`solid`, and the animated `aurora`, `aurora-canvas2d`, `aurora-webgl2`, and
+`aurora-webgpu`. `shade` controls only the terminal-colored readability layer,
 so glyphs, the cursor, selections, and explicit ANSI cell backgrounds remain
-opaque. Procedural animation uses bounded WebGL2 with a Canvas 2D fallback,
-honors reduced-motion and page visibility, caps its backing surface, and never
-loads custom shader code. Images are decoded before an atomic swap. Videos use
-the browser's native muted, looping playback and optional poster support.
+opaque. Selection colors invert the selected theme's own foreground and
+background, retaining the theme's text contrast over moving media.
+
+Procedural `auto` rendering falls through WebGPU, WebGL2, Canvas 2D, and finally
+the selected theme's solid background. A backend-specific preset starts at its
+named tier and falls only downward. All paths use a fixed built-in Aurora scene:
+custom JavaScript, WGSL, GLSL, and HTML are never loaded. GPU surfaces are
+low-power and bounded to 4096 pixels per dimension and 4,194,304 total pixels;
+`fps` is capped at 60 and `render_scale` at 1. Reduced-motion freezes one
+deterministic frame, hidden/BFCache pages suspend animation and video, and every
+switch/navigation tears down superseded timers, media, canvas contexts, and GPU
+resources. Images and posters are decoded before an atomic swap and limited to
+8192 pixels per dimension and 16,777,216 decoded pixels. The server inspects
+image dimensions before publishing an asset, bounds compressed images to 32
+MiB, and rejects animated raster variants; use native video when motion is
+intended. Videos use the browser's native muted, looping playback, validate
+metadata before decoded playback, recheck adaptive dimension changes at runtime,
+and support an optional poster. Preparation
+is cancelled when a newer choice wins and times out after ten seconds without
+disturbing the last-good appearance.
 
 A custom font preset contains four WOFF2 faces:
 
@@ -220,9 +267,24 @@ file = "background.webp" # WebM or MP4 for video
 # poster = "poster.webp"  # optional for video
 ```
 
-PNG, JPEG, WebP, AVIF, and GIF images are accepted. Asset references must be
-safe relative paths inside the bundle's lexical manifest tree; symlinks may
-resolve to immutable package or Nix store files. Remote URLs, HTML, JavaScript,
+A procedural bundle selects only a built-in scene and renderer policy; it
+cannot provide executable shader or script source:
+
+```toml
+# $XDG_DATA_HOME/browser-tty/backgrounds/my-aurora/background.toml
+version = 2
+type = "procedural"
+preset = "aurora"
+backend = "auto" # or "webgpu", "webgl2", or "canvas2d"
+```
+
+Static PNG, JPEG, WebP, and GIF images are accepted. Animated PNG, WebP, and
+multi-frame GIF files are rejected so reduced-motion and suspended pages cannot
+keep hidden image animation alive. AVIF is currently rejected because bounding
+its coded intermediate surfaces requires a complete AV1 item parser; use PNG,
+JPEG, WebP, or a video instead. Asset references must be safe
+relative paths inside the bundle's lexical manifest tree; symlinks may resolve
+to immutable package or Nix store files. Remote URLs, HTML, JavaScript,
 directory traversal, and arbitrary shader source are not accepted. Theme
 manifests provide foreground, background, cursor, muted, and border RGB colors
 plus exactly 16 palette RGB colors; the packaged
@@ -232,7 +294,8 @@ The server watches configuration and asset directories, validates and preloads
 a complete candidate, then publishes it atomically. A bad edit leaves the last
 good appearance and its verified asset bytes active. Successful font changes
 remeasure the existing terminal and send a PTY resize only when the grid really
-changes; the page, WebSocket, PTY process, focus, and scrollback stay intact.
+changes. Profile changes update only the theme and background and never resize
+the PTY; the page, WebSocket, PTY process, focus, and scrollback stay intact.
 
 Use the built-in inspection commands before or after an edit:
 
@@ -309,12 +372,15 @@ https://tty.example.com/#token=replace-with-at-least-16-random-bytes
 
 Use a URL-safe random token, or percent-encode it. The browser removes the
 fragment from history, retains the token in session storage, and supplies it to
-the terminal WebSocket. The token is encoded into a WebSocket subprotocol
+the terminal WebSocket. The bearer token is encoded into a WebSocket subprotocol
 rather than its request URL or a cookie, so ordinary HTTP access logs do not
-contain it. The server validates origin, host, token, and initial grid size
-before spawning a process. The token protects the PTY upgrade; it is not a
-general user/account system. Use independent proxy authentication and isolation
-where the deployment requires them.
+contain it. For fonts and background media, the page exchanges that bearer once
+for a derived, host-only, HttpOnly, same-site cookie scoped to the appearance API;
+HTTPS-facing origins also mark it `Secure`. This protects inactive profile assets
+without exposing the bearer to media URLs or page JavaScript. The server validates
+origin, host, token, and initial grid size before spawning a process. The token is
+not a general user/account system. Use independent proxy authentication and
+isolation where the deployment requires them.
 
 For loopback use, open the exact origin printed by the server. Accessing the
 same listener through a different hostname requires an explicit
@@ -369,12 +435,22 @@ shells as a system daemon or start them automatically at boot.
             arguments = [ "-l" ];
             workingDirectory = "%h";
             settings = {
+              version = 2;
               terminal.font.size = 15;
-              appearance.background = {
-                preset = "aurora";
-                shade = 0.62;
-                fps = 30;
-                render_scale = 0.75;
+              appearance = {
+                default_profile = "default";
+                profiles = {
+                  default.label = "Default";
+                  gpu = {
+                    label = "GPU Aurora";
+                    background = {
+                      preset = "aurora-webgpu";
+                      shade = 0.62;
+                      fps = 30;
+                      render_scale = 0.75;
+                    };
+                  };
+                };
               };
             };
           };
