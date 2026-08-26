@@ -492,7 +492,9 @@ test("supervisor can reload after recovery persistence fails", async () => {
     expect(replacement.port).toBe(initial.port);
     expect(replacement.token).toBe(initial.token);
     expect(replacement.nonce).toBe(initial.nonce);
-    expect(await waitForEndpoint(recoveryPath)).toEqual(replacement);
+    expect(
+      await waitForReplacementEndpoint(recoveryPath, initial.pid),
+    ).toEqual(replacement);
   } finally {
     try {
       if ((await stat(recoveryPath)).isDirectory()) {
