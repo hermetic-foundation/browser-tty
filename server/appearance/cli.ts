@@ -1,8 +1,10 @@
 import { stringify } from "smol-toml";
+import { buildAppearanceAssetRegistry } from "./asset-registry.js";
 import {
   loadResolvedAppearanceConfig,
   type LoadedAppearanceConfig,
 } from "./config-loader.js";
+import { resolveLoadedAppearance } from "./resolver.js";
 import {
   AppearancePathError,
   resolveAppearancePaths,
@@ -179,12 +181,18 @@ function normalizedSettings(config: LoadedAppearanceConfig): object {
   };
 }
 
-function jsonCheck(config: LoadedAppearanceConfig): object {
+function jsonCheck(
+  config: LoadedAppearanceConfig,
+  resolved: { readonly revision: string },
+  assetCount: number,
+): object {
   return {
     valid: true,
     settings: normalizedSettings(config),
     layerCount: config.provenance.layers.length,
     dataRootCount: config.dataRoots.length,
+    assetCount,
+    revision: resolved.revision,
     warnings: config.warnings,
   };
 }
@@ -242,14 +250,20 @@ export async function runAppearanceConfigCli(
     }
 
     const config = await loadResolvedAppearanceConfig(paths);
+    const registry = await buildAppearanceAssetRegistry(config.dataRoots);
+    const resolved = resolveLoadedAppearance(config, registry);
     for (const warning of config.warnings) {
       io.stderr.write(`warning: ${warning.message}\n`);
     }
     if (parsed.command === "check") {
-      if (parsed.json) io.stdout.write(`${JSON.stringify(jsonCheck(config), null, 2)}\n`);
+      if (parsed.json) {
+        io.stdout.write(
+          `${JSON.stringify(jsonCheck(config, resolved, registry.assetCount), null, 2)}\n`,
+        );
+      }
       else {
         io.stdout.write(
-          `browser-tty configuration is valid (${config.provenance.layers.length} ${config.provenance.layers.length === 1 ? "layer" : "layers"}).\n`,
+          `browser-tty configuration and referenced bundles are valid (${config.provenance.layers.length} ${config.provenance.layers.length === 1 ? "layer" : "layers"}).\n`,
         );
       }
       return 0;

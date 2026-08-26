@@ -1,9 +1,14 @@
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "smol-toml";
 import { runAppearanceConfigCli, type AppearanceCliIo } from "./cli.js";
+import {
+  writeSolidBackground,
+  writeTestFont,
+  writeTestTheme,
+} from "./runtime-test-helpers.js";
 
 const roots: string[] = [];
 
@@ -71,6 +76,12 @@ describe("appearance config CLI", () => {
   it("checks and dumps a normalized explicit configuration", async () => {
     const root = await temporaryRoot();
     const config = join(root, "config.toml");
+    const data = join(root, "data");
+    await Promise.all([
+      writeTestFont(data, "test-font"),
+      writeTestTheme(data),
+      writeSolidBackground(data, "night-sky"),
+    ]);
     await writeFile(
       config,
       `version = 1
@@ -91,20 +102,21 @@ render_scale = 0.5
     const checkIo = capturedIo();
     expect(
       await runAppearanceConfigCli(
-        ["check", "--isolated", "--config", config],
+        ["check", "--isolated", "--config", config, "--data-dir", data],
         {},
         checkIo,
       ),
     ).toBe(0);
     expect(checkIo.output()).toEqual({
-      stdout: "browser-tty configuration is valid (1 layer).\n",
+      stdout:
+        "browser-tty configuration and referenced bundles are valid (1 layer).\n",
       stderr: "",
     });
 
     const dumpIo = capturedIo();
     expect(
       await runAppearanceConfigCli(
-        ["dump", "--isolated", "--config", config],
+        ["dump", "--isolated", "--config", config, "--data-dir", data],
         {},
         dumpIo,
       ),
@@ -135,7 +147,11 @@ render_scale = 0.5
     const root = await temporaryRoot();
     const config = join(root, " config.toml ");
     const data = join(root, "data");
-    await mkdir(data);
+    await Promise.all([
+      writeTestFont(data),
+      writeTestTheme(data),
+      writeSolidBackground(data),
+    ]);
     await writeFile(config, "version = 1\n");
     const io = capturedIo();
 
@@ -177,6 +193,35 @@ render_scale = 0.5
     expect(io.output().stderr).toContain(config);
     expect(io.output().stderr).toContain("unknown key: unknown");
   });
+
+  it.each(["check", "dump"] as const)(
+    "%s rejects a configuration that references an absent bundle",
+    async (command) => {
+      const root = await temporaryRoot();
+      const config = join(root, "config.toml");
+      const data = join(root, "data");
+      await Promise.all([
+        writeTestFont(data),
+        writeTestTheme(data),
+        writeSolidBackground(data),
+      ]);
+      await writeFile(
+        config,
+        'version = 1\n[terminal.font]\npreset = "missing-font"\n',
+      );
+      const io = capturedIo();
+      expect(
+        await runAppearanceConfigCli(
+          [command, "--isolated", "--config", config, "--data-dir", data],
+          {},
+          io,
+        ),
+      ).toBe(1);
+      expect(io.output().stdout).toBe("");
+      expect(io.output().stderr).toContain("terminal.font.preset");
+      expect(io.output().stderr).toContain("missing-font");
+    },
+  );
 
   it("uses exit code two for invalid command syntax", async () => {
     const io = capturedIo();
