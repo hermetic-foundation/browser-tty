@@ -184,26 +184,29 @@ bold_italic = "missing.woff2"
     });
   });
 
-  it("rejects symlink escapes and non-regular files after canonicalization", async () => {
+  it("accepts store-style bundle and asset symlinks but still requires regular files", async () => {
     const root = await temporaryRoot();
-    const outside = await temporaryRoot();
-    const bundle = await backgroundBundle(
-      root,
-      "escape",
-      'version = 1\ntype = "image"\nfile = "wallpaper.png"\n',
-    );
-    const outsideImage = join(outside, "outside.png");
-    await writeFile(
-      outsideImage,
-      binary([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    );
-    await symlink(outsideImage, join(bundle, "wallpaper.png"));
-    await expect(buildAppearanceAssetRegistry([root])).rejects.toMatchObject({
-      code: "confinement",
-    });
+    const store = await temporaryRoot();
+    const storeBundle = await fontBundle(store, "linked-font", "store");
+    const externalFace = join(store, "external-face.woff2");
+    await writeFile(externalFace, binary("wOF2", "external"));
+    await rm(join(storeBundle, "regular.woff2"));
+    await symlink(externalFace, join(storeBundle, "regular.woff2"));
+    await mkdir(join(root, "fonts"), { recursive: true });
+    await symlink(storeBundle, join(root, "fonts", "linked-font"));
 
-    await rm(join(bundle, "wallpaper.png"));
-    await mkdir(join(bundle, "wallpaper.png"));
+    const registry = await buildAppearanceAssetRegistry([root]);
+    const regular = registry.publicSnapshot.fonts[0]!.faces.regular;
+    expect(registry.getAsset(regular.id)?.canonicalPath).toBe(externalFace);
+    expect(JSON.stringify(registry.publicSnapshot)).not.toContain(store);
+
+    const categoryRoot = await temporaryRoot();
+    await symlink(join(store, "fonts"), join(categoryRoot, "fonts"));
+    expect((await buildAppearanceAssetRegistry([categoryRoot])).publicSnapshot.fonts)
+      .toHaveLength(1);
+
+    await rm(join(storeBundle, "regular.woff2"));
+    await mkdir(join(storeBundle, "regular.woff2"));
     await expect(buildAppearanceAssetRegistry([root])).rejects.toMatchObject({
       code: "asset-invalid",
     });

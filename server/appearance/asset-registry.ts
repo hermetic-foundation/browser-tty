@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { open, opendir, realpath, stat } from "node:fs/promises";
-import { extname, isAbsolute, join, relative, sep } from "node:path";
+import { extname, isAbsolute, join } from "node:path";
 import { TextDecoder } from "node:util";
 import {
   APPEARANCE_BUNDLE_VERSION,
@@ -133,7 +133,6 @@ export type AppearanceAssetRegistryErrorCode =
   | "asset-limit"
   | "bundle-invalid"
   | "bundle-limit"
-  | "confinement"
   | "discovery-failed"
   | "manifest-invalid";
 
@@ -192,11 +191,6 @@ interface MutableRegistryState {
   readonly revision: { value: string };
   bundleCount: number;
   totalAssetBytes: number;
-}
-
-function isConfined(parent: string, child: string): boolean {
-  const path = relative(parent, child);
-  return path === "" || (!path.startsWith(`..${sep}`) && path !== ".." && !isAbsolute(path));
 }
 
 function errno(error: unknown): string | undefined {
@@ -405,13 +399,6 @@ async function registerAsset(
       { cause: error },
     );
   }
-  if (!isConfined(canonicalBundle, canonicalPath)) {
-    throw new AppearanceAssetRegistryError(
-      "confinement",
-      "bundle asset resolves outside its bundle directory",
-      unresolved,
-    );
-  }
   const cacheKey = `${canonicalPath}\u0000${expectedType.mimeType}`;
   const cached = state.assetCache.get(cacheKey);
   if (cached !== undefined) return publicAsset(state, cached);
@@ -610,13 +597,6 @@ async function discoverCategory(
 ): Promise<void> {
   const categoryPath = await canonicalDirectory(join(rootPath, CATEGORY_NAMES[kind]));
   if (categoryPath === undefined) return;
-  if (!isConfined(rootPath, categoryPath)) {
-    throw new AppearanceAssetRegistryError(
-      "confinement",
-      "bundle category resolves outside its data root",
-      categoryPath,
-    );
-  }
   for (const id of await directoryEntries(categoryPath)) {
     if (seen.has(id)) continue;
     try {
@@ -632,16 +612,6 @@ async function discoverCategory(
     if (manifestPath === undefined) continue;
     const canonicalBundle = await canonicalDirectory(unresolvedBundle);
     if (canonicalBundle === undefined) continue;
-    if (
-      !isConfined(categoryPath, canonicalBundle) ||
-      !isConfined(canonicalBundle, manifestPath)
-    ) {
-      throw new AppearanceAssetRegistryError(
-        "confinement",
-        "bundle or manifest resolves outside its data root",
-        unresolvedBundle,
-      );
-    }
     state.bundleCount += 1;
     if (state.bundleCount > MAX_APPEARANCE_BUNDLES) {
       throw new AppearanceAssetRegistryError(
