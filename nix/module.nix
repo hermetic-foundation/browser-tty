@@ -4,9 +4,30 @@ let
   cfg = config.services.browser-tty;
   appearanceFormat = pkgs.formats.toml { };
   appearanceSettingsType = import ./appearance-options.nix { inherit lib; };
+  configuredProfiles = cfg.settings.appearance.profiles;
+  canonicalDefaultProfile =
+    if cfg.settings.appearance.default_profile == null
+    then "default"
+    else cfg.settings.appearance.default_profile;
+  canonicalProfiles =
+    if configuredProfiles == null
+    then { default.label = "Default"; }
+    else configuredProfiles;
+  canonicalAppearanceSettings =
+    if cfg.settings.version == 2
+    then cfg.settings // {
+      appearance = cfg.settings.appearance // {
+        default_profile = canonicalDefaultProfile;
+        profiles = canonicalProfiles;
+      };
+    }
+    else cfg.settings;
+  serializedAppearanceSettings = lib.filterAttrsRecursive
+    (_name: value: value != null)
+    canonicalAppearanceSettings;
   appearanceConfig = appearanceFormat.generate
     "browser-tty-config.toml"
-    cfg.settings;
+    serializedAppearanceSettings;
 in
 {
   options.services.browser-tty = {
@@ -65,6 +86,28 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = cfg.settings.version == 2
+          || (
+            cfg.settings.appearance.default_profile == null
+            && configuredProfiles == null
+          );
+        message = ''
+          services.browser-tty.settings appearance.default_profile and
+          appearance.profiles require configuration version 2.
+        '';
+      }
+      {
+        assertion = cfg.settings.version == 1
+          || builtins.hasAttr canonicalDefaultProfile canonicalProfiles;
+        message = ''
+          services.browser-tty.settings.appearance.default_profile must name
+          one of the configured appearance.profiles.
+        '';
+      }
+    ];
+
     environment.systemPackages = [ cfg.package ] ++ cfg.assetPackages;
     # NixOS does not otherwise include arbitrary share subdirectories in the
     # system profile. Keeping the aggregate at this stable generation symlink

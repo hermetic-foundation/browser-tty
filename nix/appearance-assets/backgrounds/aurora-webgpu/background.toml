@@ -1,0 +1,4 @@
+version = 2
+type = "procedural"
+preset = "aurora"
+backend = "webgpu"
