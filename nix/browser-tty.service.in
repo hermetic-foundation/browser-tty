@@ -12,6 +12,11 @@ Environment=BROWSER_TTY_IPC_DIR=%t/browser-tty-ipc
 Environment=BROWSER_TTY_GATEWAY_COMMAND=@browser_tty@/bin/browser-tty
 ExecStart=@browser_tty@/bin/browser-tty-supervisor
 ExecReload=@kill@ -HUP $MAINPID
+RuntimeDirectory=browser-tty
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=restart
+KillMode=mixed
+TimeoutStopSec=10s
 Restart=always
 RestartSec=1s
 

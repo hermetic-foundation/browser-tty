@@ -107,6 +107,11 @@ in
         ExecStart = "${cfg.package}/bin/browser-tty-supervisor";
         ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
         WorkingDirectory = cfg.workingDirectory;
+        RuntimeDirectory = "browser-tty";
+        RuntimeDirectoryMode = "0700";
+        RuntimeDirectoryPreserve = "restart";
+        KillMode = "mixed";
+        TimeoutStopSec = "10s";
         Restart = "always";
         RestartSec = "1s";
         UMask = "0077";
