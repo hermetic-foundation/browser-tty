@@ -6,15 +6,30 @@ import { describe, expect, it } from "vitest";
 const stylesheet = readFileSync(new URL("./style.css", import.meta.url), "utf8");
 
 describe("terminal cell and cursor styling", () => {
-  it("bundles JetBrains Mono Nerd Font and enables its terminal ligatures", () => {
-    expect(stylesheet.match(/@font-face\s*\{/g)).toHaveLength(4);
+  it("keeps the renderer font-independent and enables configured ligatures", () => {
+    expect(stylesheet).not.toMatch(/@font-face\s*\{/);
     expect(stylesheet).toMatch(
-      /:root\s*\{[^}]*--terminal-font-family:\s*"Browser TTY JetBrainsMono Nerd Font", monospace;/s,
+      /:root\s*\{[^}]*--terminal-font-family:\s*ui-monospace,[^;]*monospace;/s,
     );
     expect(stylesheet).toMatch(
-      /\.terminal-screen\s*\{[^}]*font-family:\s*var\(--terminal-font-family\);[^}]*font-variant-ligatures:\s*contextual common-ligatures;[^}]*font-feature-settings:\s*"liga" 1, "calt" 1;/s,
+      /\.terminal-screen\s*\{[^}]*font-family:\s*var\(--terminal-font-family\);[^}]*font-variant-ligatures:\s*var\(--terminal-font-ligatures\);[^}]*font-feature-settings:\s*var\(--terminal-font-features\);/s,
     );
     expect(stylesheet).not.toMatch(/font-feature-settings:\s*"liga" 0/);
+  });
+
+  it("keeps browser-native backgrounds behind an interactive opaque terminal layer", () => {
+    expect(stylesheet).toMatch(
+      /\.terminal-background\s*\{[^}]*z-index:\s*0;[^}]*pointer-events:\s*none;[^}]*user-select:\s*none;/s,
+    );
+    expect(stylesheet).toMatch(
+      /\.terminal-background-shade\s*\{[^}]*z-index:\s*1;[^}]*background:\s*var\(--terminal-bg\);/s,
+    );
+    expect(stylesheet).toMatch(
+      /\.terminal-screen\s*\{[^}]*position:\s*relative;[^}]*z-index:\s*1;/s,
+    );
+    expect(stylesheet).toMatch(
+      /\.terminal\s*\{[^}]*background:\s*transparent;/s,
+    );
   });
 
   it("paints each run through the full row height", () => {

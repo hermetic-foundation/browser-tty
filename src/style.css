@@ -1,35 +1,3 @@
-@font-face {
-  font-family: "Browser TTY JetBrainsMono Nerd Font";
-  font-style: normal;
-  font-weight: 400;
-  font-display: block;
-  src: url("/JetBrainsMonoNerdFontMono-Regular.woff2") format("woff2");
-}
-
-@font-face {
-  font-family: "Browser TTY JetBrainsMono Nerd Font";
-  font-style: normal;
-  font-weight: 700;
-  font-display: block;
-  src: url("/JetBrainsMonoNerdFontMono-Bold.woff2") format("woff2");
-}
-
-@font-face {
-  font-family: "Browser TTY JetBrainsMono Nerd Font";
-  font-style: italic;
-  font-weight: 400;
-  font-display: block;
-  src: url("/JetBrainsMonoNerdFontMono-Italic.woff2") format("woff2");
-}
-
-@font-face {
-  font-family: "Browser TTY JetBrainsMono Nerd Font";
-  font-style: italic;
-  font-weight: 700;
-  font-display: block;
-  src: url("/JetBrainsMonoNerdFontMono-BoldItalic.woff2") format("woff2");
-}
-
 :root {
   color: #d8dee9;
   background: #090b0f;
@@ -43,9 +11,12 @@
   --terminal-cursor: #e6edf3;
   --terminal-muted: #738091;
   --terminal-border: #1d2430;
-  --terminal-font-family: "Browser TTY JetBrainsMono Nerd Font", monospace;
+  --terminal-font-family: ui-monospace, "Cascadia Code", "SFMono-Regular", Menlo,
+    Consolas, monospace;
   --terminal-font-size: clamp(12px, 0.45vw + 10px, 15px);
   --terminal-row-height: 1.4em;
+  --terminal-font-features: "liga" 1, "calt" 1;
+  --terminal-font-ligatures: contextual common-ligatures;
   --terminal-color-0: #1b1d23;
   --terminal-color-1: #e06c75;
   --terminal-color-2: #98c379;
@@ -101,12 +72,49 @@ textarea {
   height: 100%;
   overflow: hidden;
   color: var(--terminal-fg);
-  background: color-mix(in srgb, var(--terminal-bg) 96%, transparent);
+  background: transparent;
   outline: none;
+}
+
+.terminal-background,
+.terminal-background-source,
+.terminal-background-shade,
+.terminal-background-media {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.terminal-background {
+  z-index: 0;
+  overflow: hidden;
+  background: var(--terminal-bg);
+  pointer-events: none;
+  user-select: none;
+}
+
+.terminal-background-source {
+  z-index: 0;
+}
+
+.terminal-background-media {
+  display: block;
+  max-width: none;
+  border: 0;
+  object-fit: cover;
+  pointer-events: none;
+}
+
+.terminal-background-shade {
+  z-index: 1;
+  background: var(--terminal-bg);
+  opacity: 0.96;
 }
 
 .terminal-screen {
   position: relative;
+  z-index: 1;
   width: 100%;
   height: 100%;
   overflow: hidden;
@@ -114,8 +122,8 @@ textarea {
   font-size: var(--terminal-font-size);
   line-height: var(--terminal-row-height);
   font-family: var(--terminal-font-family);
-  font-variant-ligatures: contextual common-ligatures;
-  font-feature-settings: "liga" 1, "calt" 1;
+  font-variant-ligatures: var(--terminal-font-ligatures);
+  font-feature-settings: var(--terminal-font-features);
   tab-size: 8;
 }
 

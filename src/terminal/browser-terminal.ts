@@ -1,4 +1,5 @@
 import { rowRegion } from "../animation/index.js";
+import { AppearanceController } from "../appearance/appearance-controller.js";
 import { measureTerminal, type TerminalGeometry } from "./geometry.js";
 import { cloneScrollbackRow, HOT_SCROLLBACK_ROWS } from "./history-row.js";
 import { TerminalInput } from "./input.js";
@@ -37,7 +38,10 @@ import {
 } from "../transport/new-session-auth.js";
 
 interface TerminalElements {
+  shell: HTMLElement;
   root: HTMLElement;
+  backgroundSource: HTMLElement;
+  backgroundShade: HTMLElement;
   screen: HTMLElement;
   rows: HTMLElement;
   input: HTMLTextAreaElement;
@@ -92,6 +96,10 @@ function createTerminalElements(container: HTMLElement): TerminalElements {
         role="application"
         aria-label="Terminal"
       >
+        <div class="terminal-background" data-testid="terminal-background" aria-hidden="true">
+          <div class="terminal-background-source"></div>
+          <div class="terminal-background-shade"></div>
+        </div>
         <div class="terminal-screen">
           <div class="terminal-rows" aria-label="Terminal output" aria-live="polite"></div>
           <textarea
@@ -144,7 +152,14 @@ function createTerminalElements(container: HTMLElement): TerminalElements {
     </section>
   `;
 
+  const shell = container.querySelector<HTMLElement>(".terminal-shell");
   const root = container.querySelector<HTMLElement>(".terminal");
+  const backgroundSource = container.querySelector<HTMLElement>(
+    ".terminal-background-source",
+  );
+  const backgroundShade = container.querySelector<HTMLElement>(
+    ".terminal-background-shade",
+  );
   const screen = container.querySelector<HTMLElement>(".terminal-screen");
   const rows = container.querySelector<HTMLElement>(".terminal-rows");
   const input = container.querySelector<HTMLTextAreaElement>(".terminal-input");
@@ -161,7 +176,10 @@ function createTerminalElements(container: HTMLElement): TerminalElements {
     "[data-testid='passthrough-announcement']",
   );
   if (
+    !shell ||
     !root ||
+    !backgroundSource ||
+    !backgroundShade ||
     !screen ||
     !rows ||
     !input ||
@@ -175,7 +193,10 @@ function createTerminalElements(container: HTMLElement): TerminalElements {
     throw new Error("Unable to create terminal elements");
   }
   return {
+    shell,
     root,
+    backgroundSource,
+    backgroundShade,
     screen,
     rows,
     input,
@@ -221,6 +242,7 @@ export function terminalDocumentTitle(cwd: string, home?: string): string {
 
 export class BrowserTerminal {
   private readonly elements: TerminalElements;
+  private readonly appearance: AppearanceController;
   private readonly socket: TerminalSocket;
   private core: BrowserTerminalCore | undefined;
   private renderer: TerminalRenderer | undefined;
@@ -247,6 +269,14 @@ export class BrowserTerminal {
 
   public constructor(container: HTMLElement) {
     this.elements = createTerminalElements(container);
+    this.appearance = new AppearanceController(
+      {
+        backgroundSource: this.elements.backgroundSource,
+        backgroundShade: this.elements.backgroundShade,
+        root: this.elements.shell,
+      },
+      () => this.onAppearanceApplied(),
+    );
     this.socket = new TerminalSocket({
       onData: (data) => this.write(data),
       onControl: (control) => this.handleControl(control),
@@ -286,6 +316,7 @@ export class BrowserTerminal {
         window.sessionStorage,
         window.history,
       );
+      await this.appearance.start();
       await document.fonts.ready;
       const core = await WasmTerminalCore.load("/wterm.wasm");
       if (this.destroyed) return;
@@ -373,6 +404,7 @@ export class BrowserTerminal {
 
   public destroy(): void {
     this.destroyed = true;
+    this.appearance.destroy();
     this.resizeObserver?.disconnect();
     this.resizeObserver = undefined;
     this.finishInput();
@@ -450,62 +482,72 @@ export class BrowserTerminal {
   }
 
   private observeSize(): void {
-    this.resizeObserver = new ResizeObserver(() => {
-      const core = this.core;
-      if (core === undefined) return;
-
-      const next = measureTerminal(this.elements.screen);
-      if (
-        this.geometry?.cols === next.cols &&
-        this.geometry.rows === next.rows
-      ) {
-        this.renderer?.remeasure();
-        return;
-      }
-      this.geometry = next;
-      this.input?.releaseActivePointer();
-      const previousRows = core.getRows();
-      const previousHistoryCount = core.getScrollbackCount();
-      const previousTotalHistoryCount = this.getScrollbackCount();
-      const previousCursor = core.getCursor();
-      const rowsAppendedByResize =
-        !core.usingAltScreen() && next.rows < previousRows
-          ? Math.max(0, previousCursor.row - next.rows + 1)
-          : 0;
-      const evictionCandidates = Array.from(
-        {
-          length: Math.min(rowsAppendedByResize, previousHistoryCount),
-        },
-        (_, index) =>
-          cloneScrollbackRow(core, previousHistoryCount - 1 - index),
-      );
-      core.resize(next.cols, next.rows);
-      const historyCounterDelta = Math.max(
-        0,
-        core.getScrollbackCount() - previousHistoryCount,
-      );
-      const evictedRows = Math.max(
-        0,
-        rowsAppendedByResize - historyCounterDelta,
-      );
-      if (evictedRows > 0) {
-        this.scrollback?.append(evictionCandidates.slice(0, evictedRows));
-      }
-      if (this.scrollbackOffset > 0) {
-        this.scrollbackOffset +=
-          next.rows < previousRows
-            ? rowsAppendedByResize
-            : this.getScrollbackCount() - previousTotalHistoryCount;
-      }
-      this.scrollbackOffset = clampScrollbackOffset(
-        this.scrollbackOffset,
-        this.getScrollbackCount(),
-      );
-      this.wheelRemainder = 0;
-      this.socket.resize(next.cols, next.rows);
-      this.render(null, true);
-    });
+    this.resizeObserver = new ResizeObserver(() => this.remeasureGeometry());
     this.resizeObserver.observe(this.elements.screen);
+  }
+
+  private readonly onAppearanceApplied = (): void => {
+    const core = this.core;
+    if (core === undefined) return;
+    const theme = readTerminalThemeColors(this.elements.root);
+    core.setDefaultColors(theme.foreground, theme.background);
+    this.remeasureGeometry();
+  };
+
+  private remeasureGeometry(): void {
+    const core = this.core;
+    if (core === undefined) return;
+
+    const next = measureTerminal(this.elements.screen);
+    if (
+      this.geometry?.cols === next.cols &&
+      this.geometry.rows === next.rows
+    ) {
+      this.renderer?.remeasure();
+      return;
+    }
+    this.geometry = next;
+    this.input?.releaseActivePointer();
+    const previousRows = core.getRows();
+    const previousHistoryCount = core.getScrollbackCount();
+    const previousTotalHistoryCount = this.getScrollbackCount();
+    const previousCursor = core.getCursor();
+    const rowsAppendedByResize =
+      !core.usingAltScreen() && next.rows < previousRows
+        ? Math.max(0, previousCursor.row - next.rows + 1)
+        : 0;
+    const evictionCandidates = Array.from(
+      {
+        length: Math.min(rowsAppendedByResize, previousHistoryCount),
+      },
+      (_, index) =>
+        cloneScrollbackRow(core, previousHistoryCount - 1 - index),
+    );
+    core.resize(next.cols, next.rows);
+    const historyCounterDelta = Math.max(
+      0,
+      core.getScrollbackCount() - previousHistoryCount,
+    );
+    const evictedRows = Math.max(
+      0,
+      rowsAppendedByResize - historyCounterDelta,
+    );
+    if (evictedRows > 0) {
+      this.scrollback?.append(evictionCandidates.slice(0, evictedRows));
+    }
+    if (this.scrollbackOffset > 0) {
+      this.scrollbackOffset +=
+        next.rows < previousRows
+          ? rowsAppendedByResize
+          : this.getScrollbackCount() - previousTotalHistoryCount;
+    }
+    this.scrollbackOffset = clampScrollbackOffset(
+      this.scrollbackOffset,
+      this.getScrollbackCount(),
+    );
+    this.wheelRemainder = 0;
+    this.socket.resize(next.cols, next.rows);
+    this.render(null, true);
   }
 
   private write(data: Uint8Array): void {
