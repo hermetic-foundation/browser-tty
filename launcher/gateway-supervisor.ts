@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
-import { chmod, lstat, open, readFile, rename } from "node:fs/promises";
+import { chmod, lstat, open, readFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import {
   parseEndpointState,
@@ -25,6 +25,7 @@ let child: ChildProcess | undefined;
 let stopping = false;
 let replacing = false;
 let preservedEndpoint: EndpointState | undefined;
+let recoveryOperations: Promise<void> = Promise.resolve();
 
 function delay(milliseconds: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -55,20 +56,54 @@ async function writeRecoveryEndpoint(endpoint: EndpointState): Promise<void> {
     runtimeDirectory,
     `.supervisor-endpoint-${process.pid}-${randomBytes(6).toString("hex")}.tmp`,
   );
-  const handle = await open(temporaryPath, "wx", 0o600);
   try {
-    await handle.writeFile(`${JSON.stringify(endpoint)}\n`, "utf8");
-    await handle.sync();
-  } finally {
-    await handle.close();
+    const handle = await open(temporaryPath, "wx", 0o600);
+    try {
+      await handle.writeFile(`${JSON.stringify(endpoint)}\n`, "utf8");
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await chmod(temporaryPath, 0o600);
+    await rename(temporaryPath, recoveryPath);
+  } catch (error) {
+    try {
+      await rm(temporaryPath, { force: true });
+    } catch {}
+    throw error;
   }
-  await chmod(temporaryPath, 0o600);
-  await rename(temporaryPath, recoveryPath);
 }
 
-async function preserveEndpoint(endpoint: EndpointState): Promise<void> {
-  preservedEndpoint = endpoint;
-  await writeRecoveryEndpoint(endpoint);
+function serializeRecoveryOperation<T>(
+  operation: () => Promise<T>,
+): Promise<T> {
+  const result = recoveryOperations.then(operation, operation);
+  recoveryOperations = result.then(
+    () => undefined,
+    () => undefined,
+  );
+  return result;
+}
+
+function preserveEndpoint(endpoint: EndpointState): Promise<void> {
+  return serializeRecoveryOperation(async () => {
+    if (stopping) return;
+    preservedEndpoint = endpoint;
+    await writeRecoveryEndpoint(endpoint);
+  });
+}
+
+function clearRecoveryEndpoint(): Promise<void> {
+  return serializeRecoveryOperation(async () => {
+    preservedEndpoint = undefined;
+    await rm(recoveryPath, { force: true });
+  });
+}
+
+function reportSupervisorError(context: string, error: unknown): void {
+  process.stderr.write(
+    `browser-tty supervisor ${context}: ${error instanceof Error ? error.message : String(error)}\n`,
+  );
 }
 
 function processExists(pid: number): boolean {
@@ -100,6 +135,7 @@ async function recoverEndpoint(gateway: ChildProcess): Promise<void> {
 }
 
 function startGateway(): void {
+  if (stopping) return;
   const environment = { ...process.env };
   delete environment.LISTEN_FDS;
   delete environment.LISTEN_PID;
@@ -114,13 +150,28 @@ function startGateway(): void {
     stdio: "inherit",
   });
   child = gateway;
-  void rememberEndpoint(gateway);
+  let spawnError: Error | undefined;
+  void rememberEndpoint(gateway).catch((error: unknown) =>
+    reportSupervisorError("state update failed", error),
+  );
   gateway.once("error", (error) => {
-    process.stderr.write(`browser-tty gateway failed: ${error.message}\n`);
-    if (stopping) process.exit(1);
+    spawnError = error;
   });
-  gateway.once("exit", (code, signal) => {
-    void handleGatewayExit(gateway, code, signal);
+  gateway.once("close", (code, signal) => {
+    if (spawnError !== undefined) {
+      if (child === gateway) child = undefined;
+      stopping = true;
+      replacing = false;
+      reportSupervisorError("gateway failed", spawnError);
+      process.exit(1);
+      return;
+    }
+    void handleGatewayExit(gateway, code, signal).catch(
+      (error: unknown) => {
+        reportSupervisorError("gateway exit handling failed", error);
+        process.exit(1);
+      },
+    );
   });
 }
 
@@ -130,22 +181,35 @@ async function handleGatewayExit(
   signal: NodeJS.Signals | null,
 ): Promise<void> {
   if (child === gateway) child = undefined;
-  await recoverEndpoint(gateway);
   if (stopping) {
-    process.exit(code ?? (signal === null ? 1 : 0));
+    try {
+      await clearRecoveryEndpoint();
+      process.exit(code ?? (signal === null ? 1 : 0));
+    } catch (error) {
+      reportSupervisorError("cleanup failed", error);
+      process.exit(1);
+    }
     return;
   }
+  await recoverEndpoint(gateway);
   replacing = false;
   startGateway();
 }
 
 async function replaceGateway(): Promise<void> {
-  if (stopping || replacing || child === undefined) return;
+  const target = child;
+  if (stopping || replacing || target === undefined) return;
   replacing = true;
   const endpoint = await readPrivateEndpoint(endpointPath);
-  if (endpoint !== undefined && endpoint.pid === child.pid) {
-    await preserveEndpoint(endpoint);
+  if (endpoint !== undefined && endpoint.pid === target.pid) {
+    try {
+      await preserveEndpoint(endpoint);
+    } catch (error) {
+      if (child === target) replacing = false;
+      throw error;
+    }
   }
+  if (stopping || child !== target) return;
   if (preservedEndpoint === undefined) {
     process.stderr.write(
       "browser-tty supervisor: endpoint is not ready; reload deferred\n",
@@ -153,23 +217,37 @@ async function replaceGateway(): Promise<void> {
     replacing = false;
     return;
   }
-  child.kill("SIGTERM");
+  target.kill("SIGTERM");
 }
 
 function stop(signal: NodeJS.Signals): void {
   if (stopping) return;
   stopping = true;
-  if (child === undefined) process.exit(0);
-  else child.kill(signal);
+  if (child !== undefined) {
+    child.kill(signal);
+    return;
+  }
+  void clearRecoveryEndpoint().then(
+    () => process.exit(0),
+    (error: unknown) => {
+      reportSupervisorError("cleanup failed", error);
+      process.exit(1);
+    },
+  );
 }
 
-process.on("SIGHUP", () => void replaceGateway());
+process.on("SIGHUP", () => {
+  void replaceGateway().catch((error: unknown) =>
+    reportSupervisorError("reload failed", error),
+  );
+});
 process.once("SIGINT", () => stop("SIGINT"));
 process.once("SIGTERM", () => stop("SIGTERM"));
 void (async () => {
   const endpoint =
-    (await readPrivateEndpoint(recoveryPath)) ??
-    (await readPrivateEndpoint(endpointPath));
+    (await readPrivateEndpoint(endpointPath)) ??
+    (await readPrivateEndpoint(recoveryPath));
+  if (stopping) return;
   if (endpoint !== undefined && !processExists(endpoint.pid)) {
     preservedEndpoint = endpoint;
   }
