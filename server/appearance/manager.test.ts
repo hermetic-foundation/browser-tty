@@ -1,4 +1,5 @@
 import {
+  mkdir,
   mkdtemp,
   rename,
   rm,
@@ -155,5 +156,49 @@ describe("appearance manager", () => {
     await expect(
       AppearanceManager.create(value.paths, { watch: false }),
     ).rejects.toThrow(/appearance\.background\.preset.*solid/u);
+  });
+
+  it("requires a real config layer and retains last-good when it disappears", async () => {
+    const value = await fixture();
+    const configHome = join(value.root, "xdg-config");
+    const configPath = join(configHome, "browser-tty", "config.toml");
+    await mkdir(join(configHome, "browser-tty"), { recursive: true });
+    await writeTestConfig(configPath, { size: 17 });
+    const paths = resolveAppearancePaths({
+      environment: {
+        HOME: join(value.root, "home"),
+        XDG_CONFIG_HOME: configHome,
+        XDG_CONFIG_DIRS: join(value.root, "system-config"),
+        XDG_DATA_HOME: join(value.root, "user-data"),
+        XDG_DATA_DIRS: join(value.root, "system-data"),
+      },
+      explicitDataRoots: [value.dataRoot],
+    });
+    const errors: unknown[] = [];
+    const manager = await AppearanceManager.create(paths, {
+      onError: (error) => errors.push(error),
+      requireConfigLayer: true,
+      watch: false,
+    });
+    expect(manager.snapshot.font.size).toBe(17);
+    const revision = manager.snapshot.revision;
+
+    await rm(configPath);
+    expect(await manager.reload()).toBe(false);
+    expect(manager.snapshot.revision).toBe(revision);
+    expect(manager.snapshot.font.size).toBe(17);
+    expect(errors).toHaveLength(1);
+    expect((errors[0] as Error).message).toContain(
+      "requires a readable appearance configuration file",
+    );
+
+    await manager.close();
+    await symlink(join(value.root, "missing.toml"), configPath);
+    await expect(
+      AppearanceManager.create(paths, {
+        requireConfigLayer: true,
+        watch: false,
+      }),
+    ).rejects.toThrow(/requires a readable appearance configuration file/u);
   });
 });

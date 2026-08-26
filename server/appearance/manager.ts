@@ -38,6 +38,8 @@ export interface AppearanceManagerOptions {
     paths: ResolvedAppearancePaths,
   ) => Promise<AppearanceRuntimeState>;
   readonly onError?: (error: unknown) => void;
+  /** Reject an empty configuration stack instead of using compiled defaults. */
+  readonly requireConfigLayer?: boolean;
   readonly watch?: boolean;
 }
 
@@ -221,6 +223,15 @@ export async function loadAppearanceRuntimeState(
   return immutableRuntimeState(config, registry);
 }
 
+function requireLoadedConfigLayer(state: AppearanceRuntimeState): void {
+  if (state.config.provenance.layers.length === 0) {
+    throw new Error(
+      "browser-tty requires a readable appearance configuration file; " +
+        "an existing path may be dangling or may have disappeared",
+    );
+  }
+}
+
 async function nearestExistingDirectory(path: string): Promise<string | undefined> {
   let candidate = path;
   const filesystemRoot = parsePath(path).root;
@@ -337,7 +348,13 @@ export class AppearanceManager {
   ) {
     this.#state = initial;
     this.#retainedAssets = retainedAssets;
-    this.#load = options.load ?? loadAppearanceRuntimeState;
+    const load = options.load ?? loadAppearanceRuntimeState;
+    const requireConfigLayer = options.requireConfigLayer === true;
+    this.#load = async (paths) => {
+      const state = await load(paths);
+      if (requireConfigLayer) requireLoadedConfigLayer(state);
+      return state;
+    };
     this.#onError =
       options.onError ??
       ((error) => {
@@ -360,6 +377,7 @@ export class AppearanceManager {
   ): Promise<AppearanceManager> {
     const load = options.load ?? loadAppearanceRuntimeState;
     const initial = await load(paths);
+    if (options.requireConfigLayer === true) requireLoadedConfigLayer(initial);
     const retainedAssets = await RetainedAppearanceAssets.create(initial);
     try {
       const manager = new AppearanceManager(

@@ -1,5 +1,8 @@
-import { stringify } from "smol-toml";
 import { buildAppearanceAssetRegistry } from "./asset-registry.js";
+import {
+  appearanceSettingsDocument,
+  serializeAppearanceSettings,
+} from "./config-document.js";
 import {
   loadResolvedAppearanceConfig,
   type LoadedAppearanceConfig,
@@ -166,29 +169,6 @@ function parseAppearanceCli(
   };
 }
 
-function normalizedSettings(config: LoadedAppearanceConfig): object {
-  return {
-    version: config.settings.version,
-    terminal: {
-      font: {
-        preset: config.settings.terminal.font.preset,
-        size: config.settings.terminal.font.size,
-        line_height: config.settings.terminal.font.lineHeight,
-        features: [...config.settings.terminal.font.features],
-      },
-    },
-    appearance: {
-      theme: config.settings.appearance.theme,
-      background: {
-        preset: config.settings.appearance.background.preset,
-        shade: config.settings.appearance.background.shade,
-        fps: config.settings.appearance.background.fps,
-        render_scale: config.settings.appearance.background.renderScale,
-      },
-    },
-  };
-}
-
 function jsonCheck(
   config: LoadedAppearanceConfig,
   resolved: { readonly revision: string },
@@ -196,7 +176,7 @@ function jsonCheck(
 ): object {
   return {
     valid: true,
-    settings: normalizedSettings(config),
+    settings: appearanceSettingsDocument(config.settings),
     layerCount: config.provenance.layers.length,
     dataRootCount: config.dataRoots.length,
     assetCount,
@@ -278,9 +258,11 @@ export async function runAppearanceConfigCli(
     }
 
     if (parsed.json) {
-      io.stdout.write(`${JSON.stringify(normalizedSettings(config), null, 2)}\n`);
+      io.stdout.write(
+        `${JSON.stringify(appearanceSettingsDocument(config.settings), null, 2)}\n`,
+      );
     }
-    else io.stdout.write(stringify(normalizedSettings(config)));
+    else io.stdout.write(serializeAppearanceSettings(config.settings));
     return 0;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

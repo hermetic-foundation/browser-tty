@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import {
   mkdir,
   mkdtemp,
@@ -213,6 +214,26 @@ preset = "isolated-font"
       loadAppearanceConfig({ isolated: true, explicitConfigPath: config }),
     ).rejects.toMatchObject({ code: "invalid-utf8", configPath: config });
   });
+
+  it.skipIf(process.platform === "win32")(
+    "rejects a FIFO without waiting for a writer",
+    async () => {
+      const root = await temporaryDirectory();
+      const config = join(root, "config.toml");
+      const created = spawnSync("mkfifo", [config], { encoding: "utf8" });
+      expect(created).toMatchObject({ signal: null, status: 0 });
+
+      await expect(
+        loadAppearanceConfig({ isolated: true, explicitConfigPath: config }),
+      ).rejects.toMatchObject({ code: "not-regular", configPath: config });
+
+      const linked = join(root, "linked.toml");
+      await symlink(config, linked);
+      await expect(
+        loadAppearanceConfig({ isolated: true, explicitConfigPath: linked }),
+      ).rejects.toMatchObject({ code: "not-regular", configPath: linked });
+    },
+  );
 });
 
 describe("parseAppearanceConfigText", () => {

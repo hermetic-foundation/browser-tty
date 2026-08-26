@@ -1,3 +1,4 @@
+import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { TextDecoder } from "node:util";
 import { parse, TomlError } from "smol-toml";
@@ -101,7 +102,13 @@ async function readBoundedConfig(
 ): Promise<string | undefined> {
   let handle;
   try {
-    handle = await open(candidate.path, "r");
+    // Opening a FIFO for ordinary blocking reads waits indefinitely for a
+    // writer before we can inspect it. Nonblocking mode is inert for regular
+    // files and lets the subsequent fstat reject every non-regular entry.
+    handle = await open(
+      candidate.path,
+      constants.O_RDONLY | constants.O_NONBLOCK,
+    );
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT" && !candidate.required) return undefined;

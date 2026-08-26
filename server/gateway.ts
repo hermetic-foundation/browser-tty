@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { readAccessConfig } from "./access-config.js";
 import type { AccessConfig } from "./access-config.js";
 import { appearancePathOptionsFromEnvironment } from "./appearance/cli.js";
+import { ensureDefaultUserAppearanceConfig } from "./appearance/default-config.js";
 import { AppearanceManager } from "./appearance/manager.js";
 import { attachAppearanceRoutes } from "./appearance/router.js";
 import { resolveAppearancePaths } from "./appearance/xdg-paths.js";
@@ -18,11 +19,18 @@ import { attachTerminalEndpoint } from "./terminal-endpoint.js";
 
 const isDevelopment = process.argv.includes("--dev");
 const { host, port } = readListenConfig();
-const appearanceManager = await AppearanceManager.create(
-  resolveAppearancePaths(
-    appearancePathOptionsFromEnvironment(process.env),
-  ),
+const appearancePaths = resolveAppearancePaths(
+  appearancePathOptionsFromEnvironment(process.env),
 );
+const defaultConfig = await ensureDefaultUserAppearanceConfig(appearancePaths);
+if (defaultConfig.status === "created") {
+  process.stdout.write(
+    `browser-tty created default configuration at ${defaultConfig.path}\n`,
+  );
+}
+const appearanceManager = await AppearanceManager.create(appearancePaths, {
+  requireConfigLayer: defaultConfig.status !== "disabled",
+});
 const runtimeDirectory = process.env.BROWSER_TTY_RUNTIME_DIR;
 const preservesEndpoint = process.env.BROWSER_TTY_PRESERVE_ENDPOINT === "1";
 if (
