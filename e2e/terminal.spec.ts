@@ -587,12 +587,12 @@ test("loads the bundled Nerd Font and shapes terminal ligatures", async ({
 
   const fontState = await row.evaluate(async (element) => {
     await document.fonts.ready;
-    const boldItalic = await document.fonts.load(
-      'italic 700 16px "Browser TTY JetBrainsMono Nerd Font"',
-    );
     const screen = element.closest<HTMLElement>(".terminal-screen");
     if (screen === null) throw new Error("Terminal screen is missing");
     const style = getComputedStyle(screen);
+    const boldItalic = await document.fonts.load(
+      `italic 700 16px ${style.fontFamily}`,
+    );
     return {
       boldItalicLoaded: boldItalic.length > 0,
       family: style.fontFamily,
@@ -600,7 +600,7 @@ test("loads the bundled Nerd Font and shapes terminal ligatures", async ({
       ligatures: style.fontVariantLigatures,
     };
   });
-  expect(fontState.family).toContain("Browser TTY JetBrainsMono Nerd Font");
+  expect(fontState.family).toMatch(/BrowserTTY-[a-f0-9]{24}/u);
   expect(fontState.features).toContain('"liga"');
   expect(fontState.features).toContain('"calt"');
   expect(fontState.ligatures).toContain("common-ligatures");
@@ -1577,7 +1577,7 @@ test("propagates browser terminal resizes to the PTY", async ({ page }) => {
     .toBe(true);
 });
 
-test("remeasures responsive row spacing without a grid-size change", async ({
+test("keeps configured row spacing aligned across a same-grid resize", async ({
   page,
 }) => {
   const { terminal } = await openTerminal(page);
@@ -1603,7 +1603,10 @@ test("remeasures responsive row spacing without a grid-size change", async ({
     });
 
   let matching:
-    | { before: Awaited<ReturnType<typeof readMetrics>>; after: Awaited<ReturnType<typeof readMetrics>> }
+    | {
+        before: Awaited<ReturnType<typeof readMetrics>>;
+        after: Awaited<ReturnType<typeof readMetrics>>;
+      }
     | undefined;
   for (let width = 940; width < 980 && matching === undefined; width += 2) {
     await page.setViewportSize({ height: 720, width });
@@ -1612,22 +1615,27 @@ test("remeasures responsive row spacing without a grid-size change", async ({
     await page.setViewportSize({ height: 720, width: width + 1 });
     await waitForLayoutFrames(page);
     const after = await readMetrics();
-    if (
-      before.cols === after.cols &&
-      before.rows === after.rows &&
-      Math.abs(before.computedRowHeight - after.computedRowHeight) > 0.001
-    ) {
+    if (before.cols === after.cols && before.rows === after.rows) {
       matching = { after, before };
     }
   }
 
   expect(matching).toBeDefined();
+  expect(matching?.after.computedRowHeight).toBeCloseTo(
+    matching?.before.computedRowHeight ?? 0,
+    3,
+  );
+  expect(matching?.before.inlineRowHeight).toBeCloseTo(
+    matching?.before.computedRowHeight ?? 0,
+    3,
+  );
   expect(matching?.after.inlineRowHeight).toBeCloseTo(
     matching?.after.computedRowHeight ?? 0,
     3,
   );
-  expect(matching?.after.inlineRowHeight).not.toBe(
-    matching?.before.inlineRowHeight,
+  expect(matching?.before.secondRowY).toBeCloseTo(
+    matching?.before.computedRowHeight ?? 0,
+    3,
   );
   expect(matching?.after.secondRowY).toBeCloseTo(
     matching?.after.computedRowHeight ?? 0,
@@ -2707,6 +2715,11 @@ test("pages a large alternate-screen startup replay without leaking it into prim
   const primaryCount = Number(
     await terminal.getAttribute("data-scrollback-count"),
   );
+  const primaryScreenRows = await terminal
+    .locator(".terminal-rows")
+    .evaluate((rows) =>
+      Number(getComputedStyle(rows).getPropertyValue("--terminal-rows")),
+    );
   expect(primaryCount).toBeGreaterThan(50);
 
   await sendCommand(page, input, "alt-history");
@@ -2759,6 +2772,18 @@ test("pages a large alternate-screen startup replay without leaking it into prim
   await expect.poll(() => activeRowTexts(page)).toEqual(anchoredRows);
 
   await page.setViewportSize({ width: 900, height: 540 });
+  await expect
+    .poll(() =>
+      terminal.locator(".terminal-rows").evaluate((rows) =>
+        Number(getComputedStyle(rows).getPropertyValue("--terminal-rows")),
+      ),
+    )
+    .toBeLessThan(primaryScreenRows);
+  const resizedScreenRows = await terminal
+    .locator(".terminal-rows")
+    .evaluate((rows) =>
+      Number(getComputedStyle(rows).getPropertyValue("--terminal-rows")),
+    );
   await page.keyboard.down("Shift");
   await page.mouse.wheel(0, -1_000_000);
   await page.keyboard.up("Shift");
@@ -2780,8 +2805,14 @@ test("pages a large alternate-screen startup replay without leaking it into prim
   const restoredPrimaryCount = Number(
     await terminal.getAttribute("data-scrollback-count"),
   );
+  const resizeHistoryAllowance = Math.max(
+    0,
+    primaryScreenRows - resizedScreenRows,
+  );
   expect(restoredPrimaryCount).toBeGreaterThanOrEqual(primaryCount);
-  expect(restoredPrimaryCount).toBeLessThan(primaryCount + 10);
+  expect(restoredPrimaryCount).toBeLessThanOrEqual(
+    primaryCount + resizeHistoryAllowance + 1,
+  );
   await page.mouse.wheel(0, -1_000_000);
   await expect(terminal).toContainText("HISTORY_001");
   await expect(terminal).not.toContainText("ALT_HISTORY_000001");
