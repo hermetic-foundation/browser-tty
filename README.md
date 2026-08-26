@@ -21,12 +21,12 @@ history affects the active screen, and leaving the application restores the
 untouched primary screen and its scrollback. Cursor-addressed redraws are not
 recorded as history frames.
 
-The production client bundles the monospace JetBrains Mono Nerd Font in
-regular, bold, italic, and bold-italic faces. Common and contextual programming
-ligatures are shaped inside compatible terminal style runs while their total
-advance remains fixed to the terminal cell grid. No host font installation is
-required. It is the default, not a renderer requirement: custom styles can set
-`--terminal-font-family` to another monospace family.
+The packaged appearance data includes the monospace JetBrains Mono Nerd Font in
+regular, bold, italic, and bold-italic faces. It is the default font preset, not
+a renderer requirement. Common and contextual programming ligatures are shaped
+inside compatible terminal style runs while their total advance remains fixed
+to the terminal cell grid. No host font installation is required, and another
+validated XDG font bundle can replace it.
 
 Rendered `http://` and `https://` addresses are native links and open in a new
 browser tab. Link detection spans terminal color and style changes, while
@@ -120,6 +120,111 @@ installed browser-tty user service.
 | `BROWSER_TTY_TOKEN` | Unset | Shared terminal-access token, 16–8192 UTF-8 bytes when set. Required off loopback. |
 | `BROWSER_TTY_PUBLIC_DIR` | Bundled `dist/client` | Production web asset directory. The Nix package sets this automatically. |
 | `BROWSER_TTY_RUNTIME_DIR` | Unset | Enables private endpoint discovery. Requires exactly `HOST=127.0.0.1` and `PORT=0`. |
+| `BROWSER_TTY_CONFIG` | XDG discovery | Absolute configuration file applied above the ordinary XDG layers. |
+| `BROWSER_TTY_CONFIG_ISOLATED` | `0` | Set to `1` to ignore HOME and XDG discovery; explicit and packaged inputs remain. |
+| `BROWSER_TTY_DATA_DIRS` | `[]` | JSON array of absolute appearance-data roots at highest priority. |
+
+### Appearance and XDG data
+
+Preferences and reusable assets follow the XDG Base Directory split:
+
+```text
+$XDG_CONFIG_HOME/browser-tty/config.toml
+$XDG_DATA_HOME/browser-tty/
+  fonts/<preset>/font.toml
+  backgrounds/<preset>/background.toml
+  themes/<preset>/theme.toml
+```
+
+With the normal defaults these are `~/.config/browser-tty/config.toml` and
+`~/.local/share/browser-tty`. System configuration is read from
+`$XDG_CONFIG_DIRS` and system assets from `$XDG_DATA_DIRS`; user files take
+precedence, and immutable assets shipped by the package are the final fallback.
+The first registered bundle with a logical ID wins as a whole—files are never
+merged between roots. Cache, state, and runtime directories are not used to
+store these long-lived assets. Session sockets, capabilities, and clipboard
+uploads remain private and ephemeral under `$XDG_RUNTIME_DIR`.
+
+The configuration is strict, versioned TOML. Unknown keys, out-of-range values,
+missing presets, and malformed assets reject the candidate instead of being
+silently ignored:
+
+```toml
+version = 1
+
+[terminal.font]
+preset = "jetbrains-mono-nerd"
+size = 14
+line_height = 1.4
+features = ["liga", "calt"]
+
+[appearance]
+theme = "default"
+
+[appearance.background]
+preset = "aurora"
+shade = 0.55
+fps = 30
+render_scale = 0.75
+```
+
+The packaged presets are `jetbrains-mono-nerd`, `default`, `solid`, and the
+animated `aurora`. `shade` controls only the terminal-colored readability layer,
+so glyphs, the cursor, selections, and explicit ANSI cell backgrounds remain
+opaque. Procedural animation uses bounded WebGL2 with a Canvas 2D fallback,
+honors reduced-motion and page visibility, caps its backing surface, and never
+loads custom shader code. Images are decoded before an atomic swap. Videos use
+the browser's native muted, looping playback and optional poster support.
+
+A custom font preset contains four WOFF2 faces:
+
+```toml
+# $XDG_DATA_HOME/browser-tty/fonts/my-font/font.toml
+version = 1
+
+[faces]
+regular = "regular.woff2"
+bold = "bold.woff2"
+italic = "italic.woff2"
+bold_italic = "bold-italic.woff2"
+```
+
+An image or video background uses a similarly local manifest:
+
+```toml
+# $XDG_DATA_HOME/browser-tty/backgrounds/my-background/background.toml
+version = 1
+type = "image" # or "video"
+file = "background.webp" # WebM or MP4 for video
+# poster = "poster.webp"  # optional for video
+```
+
+PNG, JPEG, WebP, AVIF, and GIF images are accepted. Asset references must stay
+inside their bundle; remote URLs, HTML, JavaScript, directory traversal, and
+arbitrary shader source are not accepted. Theme manifests provide foreground,
+background, cursor, muted, and border RGB colors plus exactly 16 palette RGB
+colors; the packaged
+[`theme.toml`](nix/appearance-assets/themes/default/theme.toml) is a template.
+
+The server watches configuration and asset directories, validates and preloads
+a complete candidate, then publishes it atomically. A bad edit leaves the last
+good appearance and its verified asset bytes active. Successful font changes
+remeasure the existing terminal and send a PTY resize only when the grid really
+changes; the page, WebSocket, PTY process, focus, and scrollback stay intact.
+
+Use the built-in inspection commands before or after an edit:
+
+```sh
+browser-tty config paths
+browser-tty config check
+browser-tty config dump
+browser-tty config check --config /absolute/path/config.toml
+browser-tty config check --isolated --config /absolute/path/config.toml \
+  --data-dir /absolute/path/browser-tty
+```
+
+Each command also accepts `--json`. `--config` is an explicit highest-priority
+layer; combine it with `--isolated` when no ordinary XDG files should be read.
 
 The child process inherits the server environment after all `BROWSER_TTY_*`
 variables are removed. Its `TERM` is forced to `xterm-256color` and
@@ -241,6 +346,15 @@ shells as a system daemon or start them automatically at boot.
             command = "/run/current-system/sw/bin/zsh";
             arguments = [ "-l" ];
             workingDirectory = "%h";
+            settings = {
+              terminal.font.size = 15;
+              appearance.background = {
+                preset = "aurora";
+                shade = 0.62;
+                fps = 30;
+                render_scale = 0.75;
+              };
+            };
           };
         }
       ];
@@ -249,10 +363,14 @@ shells as a system daemon or start them automatically at boot.
 }
 ```
 
-The remaining option, `openCommand`, defaults to the flake's `xdg-open` path.
-After applying the configuration, log into a new graphical session so it has
-the configured session environment, then select the desktop entry or run
-`browser-tty-launch`.
+`settings` is a closed, typed Nix form of the same TOML schema and becomes the
+system XDG layer at `/etc/xdg/browser-tty/config.toml`; a user's configuration
+still wins. `assetPackages` accepts packages that expose bundles below
+`share/browser-tty`, and those bundles are discovered through the stable system
+profile without embedding their store paths in the service. `openCommand`
+defaults to the flake's `xdg-open` path. After applying the configuration, log
+into a new graphical session so it has the configured session environment,
+then select the desktop entry or run `browser-tty-launch`.
 
 ### Discovery and local security
 
