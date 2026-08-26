@@ -140,6 +140,27 @@ With the normal defaults these are `~/.config/browser-tty/config.toml` and
 `~/.local/share/browser-tty`. System configuration is read from
 `$XDG_CONFIG_DIRS` and system assets from `$XDG_DATA_DIRS`; user files take
 precedence, and immutable assets shipped by the package are the final fallback.
+On an ordinary gateway start, browser-tty creates the complete starter
+configuration at the user path when no user, system, or explicit configuration
+layer already exists. A newly created application directory is mode `0700` and
+the file is mode `0600`. Publication is atomic and refuses to replace any path
+that appears concurrently, so an existing configuration is never truncated or
+reset. A failure to create or validate an eligible starter is a startup error
+instead of silently continuing with settings that exist only in process memory.
+
+The `config paths`, `config check`, and `config dump` inspection commands never
+create files, including when their `--isolated` option is used. Gateway
+creation is disabled by `BROWSER_TTY_CONFIG_ISOLATED=1` or an explicit
+`BROWSER_TTY_CONFIG`. A system XDG layer also suppresses creation: in
+particular, the NixOS module supplies
+`/etc/xdg/browser-tty/config.toml`, so starting its user service does not add a
+higher-priority mutable file to the user's home. Deleting the only ordinary XDG
+configuration leaves a running gateway on its last-good settings and causes the
+starter to be recreated on the next ordinary gateway start. If neither
+`XDG_CONFIG_HOME` nor `HOME` identifies a writable user path, ordinary startup
+requires an existing readable system configuration instead of silently using
+compiled defaults.
+
 The first registered bundle with a logical ID wins as a whole—files are never
 merged between roots. Cache, state, and runtime directories are not used to
 store these long-lived assets. Session sockets, capabilities, and clipboard
@@ -162,7 +183,7 @@ features = ["liga", "calt"]
 theme = "default"
 
 [appearance.background]
-preset = "aurora"
+preset = "solid"
 shade = 0.55
 fps = 30
 render_scale = 0.75
