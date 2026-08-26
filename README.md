@@ -199,11 +199,12 @@ file = "background.webp" # WebM or MP4 for video
 # poster = "poster.webp"  # optional for video
 ```
 
-PNG, JPEG, WebP, AVIF, and GIF images are accepted. Asset references must stay
-inside their bundle; remote URLs, HTML, JavaScript, directory traversal, and
-arbitrary shader source are not accepted. Theme manifests provide foreground,
-background, cursor, muted, and border RGB colors plus exactly 16 palette RGB
-colors; the packaged
+PNG, JPEG, WebP, AVIF, and GIF images are accepted. Asset references must be
+safe relative paths inside the bundle's lexical manifest tree; symlinks may
+resolve to immutable package or Nix store files. Remote URLs, HTML, JavaScript,
+directory traversal, and arbitrary shader source are not accepted. Theme
+manifests provide foreground, background, cursor, muted, and border RGB colors
+plus exactly 16 palette RGB colors; the packaged
 [`theme.toml`](nix/appearance-assets/themes/default/theme.toml) is a template.
 
 The server watches configuration and asset directories, validates and preloads
