@@ -259,7 +259,7 @@
             export BROWSER_TTY_COMMAND=${nodejs}/bin/node
             export BROWSER_TTY_ARGS="[\"$PWD/e2e/fixtures/terminal-fixture.mjs\"]"
             export BROWSER_TTY_CWD="$PWD"
-            npm run test:e2e:only
+            npm run test:e2e
           '' [ playwrightBrowsers ];
         in {
           build = self.packages.${system}.default;
