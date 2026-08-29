@@ -44,16 +44,28 @@ sending a raw Ctrl+V byte.
 The terminal's right-click **Copy** and **Paste** actions provide the same
 clipboard operations without keyboard shortcuts.
 
-Press **Ctrl+Alt+Shift+P** to enter terminal passthrough. While the indicator is
-visible, modified keys that reach the page are encoded for the PTY, so Ctrl+C
-sends an interrupt. Press the same shortcut again or use the visible **Exit**
-button to return to browser shortcut mode. The toggle itself is always local
-and never reaches the PTY. Passthrough is page-local and starts off after every
-reload, navigation, new tab, and new terminal session.
+Press **Ctrl+Alt+Shift+P** to enter terminal passthrough. The top status bar
+changes from **Browser keys** to **Terminal passthrough active**; modified keys
+that reach the page are then encoded for the PTY, so Ctrl+C sends an interrupt.
+Press the same shortcut again or use the bar's **Exit** button to return to
+browser shortcut mode. The toggle itself is always local and never reaches the
+PTY. Passthrough is page-local and starts off after every reload, navigation,
+new tab, and new terminal session.
 
 Browser- or operating-system-reserved shortcuts that are never delivered to a
 web page cannot be forwarded even in passthrough. AltGraph remains native
 layout input rather than being treated as a Ctrl+Alt terminal shortcut.
+
+## Status bar
+
+A single fixed-height bar above the terminal keeps connection state, launch
+shell and PID, working directory, application title, transient paste feedback,
+keyboard mode, and the appearance selector in one consistent row. Status and
+control changes never float over terminal output or change the terminal grid.
+Long session details are truncated visually while their complete bounded value
+remains available to assistive technology and as a tooltip. The terminal's
+right-click menu remains contextual to the cell where it was opened and is the
+only intentional popup.
 
 ## Run
 
@@ -208,7 +220,8 @@ render_scale = 0.75
 Typography is global because changing font metrics can resize a PTY. Each of up
 to 32 named profiles instead inherits the base `appearance.theme` and
 `appearance.background` leaves and may override either one. A visible
-**Appearance** selector changes the current terminal session without replacing
+**Appearance** selector in the status bar changes the current terminal session
+without replacing
 its page, WebSocket, PTY, or scrollback; switching a profile never sends a PTY
 resize. Press `Ctrl+Alt+Shift+A` in browser-shortcut mode to focus the selector
 and `Escape` to return to terminal input. The choice is retained only as a
