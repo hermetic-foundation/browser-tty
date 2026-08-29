@@ -1,7 +1,6 @@
 import { parse, TomlError } from "smol-toml";
 
 export const APPEARANCE_BUNDLE_VERSION = 1 as const;
-export const PROCEDURAL_BACKGROUND_BUNDLE_VERSION = 2 as const;
 export const MAX_APPEARANCE_BUNDLE_ID_LENGTH = 64;
 export const MAX_APPEARANCE_ASSET_REFERENCE_LENGTH = 256;
 
@@ -40,26 +39,10 @@ export interface VideoBackgroundManifest {
   readonly poster?: string;
 }
 
-export interface ProceduralBackgroundManifest {
-  readonly version:
-    | typeof APPEARANCE_BUNDLE_VERSION
-    | typeof PROCEDURAL_BACKGROUND_BUNDLE_VERSION;
-  readonly kind: "procedural";
-  readonly preset: "aurora";
-  readonly backend: ProceduralBackgroundBackend;
-}
-
-export type ProceduralBackgroundBackend =
-  | "auto"
-  | "canvas2d"
-  | "webgl2"
-  | "webgpu";
-
 export type BackgroundBundleManifest =
   | SolidBackgroundManifest
   | ImageBackgroundManifest
-  | VideoBackgroundManifest
-  | ProceduralBackgroundManifest;
+  | VideoBackgroundManifest;
 
 export interface ThemeBundleManifest {
   readonly version: typeof APPEARANCE_BUNDLE_VERSION;
@@ -310,53 +293,8 @@ export function validateBackgroundBundleManifest(
       ...(poster === undefined ? {} : { poster }),
     });
   }
-  if (type === "procedural") {
-    if (
-      root.version !== APPEARANCE_BUNDLE_VERSION &&
-      root.version !== PROCEDURAL_BACKGROUND_BUNDLE_VERSION
-    ) {
-      throw new AppearanceBundleSchemaError(
-        `must equal ${APPEARANCE_BUNDLE_VERSION} or ${PROCEDURAL_BACKGROUND_BUNDLE_VERSION} for a procedural background`,
-        "bundle.version",
-      );
-    }
-    knownKeys(
-      root,
-      root.version === APPEARANCE_BUNDLE_VERSION
-        ? ["version", "type", "preset"]
-        : ["version", "type", "preset", "backend"],
-      "bundle",
-    );
-    if (root.preset !== "aurora") {
-      throw new AppearanceBundleSchemaError(
-        "must be the built-in preset aurora",
-        "bundle.preset",
-      );
-    }
-    const backend =
-      root.version === APPEARANCE_BUNDLE_VERSION
-        ? "auto"
-        : root.backend;
-    if (
-      backend !== "auto" &&
-      backend !== "canvas2d" &&
-      backend !== "webgl2" &&
-      backend !== "webgpu"
-    ) {
-      throw new AppearanceBundleSchemaError(
-        "must be one of auto, canvas2d, webgl2, or webgpu",
-        "bundle.backend",
-      );
-    }
-    return Object.freeze({
-      version: root.version,
-      kind: "procedural",
-      preset: "aurora",
-      backend,
-    });
-  }
   throw new AppearanceBundleSchemaError(
-    "must be one of solid, image, video, or procedural",
+    "must be one of solid, image, or video",
     "bundle.type",
   );
 }

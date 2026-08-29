@@ -54,10 +54,12 @@ export function terminalSelectionText(
 
 export interface TerminalContextMenuOptions {
   readonly clipboard?: TerminalClipboard;
+  readonly canOpenAppearanceProfileSelector?: () => boolean;
   readonly focusTerminal: () => void;
   readonly onCopyNewSessionAddress?: (
     clipboard: TerminalClipboard,
   ) => Promise<void>;
+  readonly openAppearanceProfileSelector?: () => void;
   readonly onOpenNewSession?: () => Promise<void>;
   readonly onPaste: (text: string, images: readonly Blob[]) => Promise<void> | void;
 }
@@ -66,6 +68,7 @@ export class TerminalContextMenu {
   private readonly menu: HTMLElement;
   private readonly copyButton: HTMLButtonElement;
   private readonly pasteButton: HTMLButtonElement;
+  private readonly appearanceButton: HTMLButtonElement;
   private readonly openNewSessionButton: HTMLButtonElement;
   private readonly newSessionButton: HTMLButtonElement;
   private readonly status: HTMLElement;
@@ -80,11 +83,15 @@ export class TerminalContextMenu {
     this.menu.className = "terminal-context-menu";
     this.menu.dataset.testid = "terminal-context-menu";
     this.menu.setAttribute("role", "menu");
-    this.menu.setAttribute("aria-label", "Terminal clipboard actions");
+    this.menu.setAttribute("aria-label", "Terminal actions");
     this.menu.hidden = true;
 
     this.copyButton = this.makeItem("Copy", this.copy);
     this.pasteButton = this.makeItem("Paste", this.paste);
+    this.appearanceButton = this.makeItem(
+      "Choose appearance profile…",
+      this.openAppearanceProfileSelector,
+    );
     this.openNewSessionButton = this.makeItem(
       "Open new session in new tab",
       this.openNewSession,
@@ -100,6 +107,7 @@ export class TerminalContextMenu {
     this.menu.append(
       this.copyButton,
       this.pasteButton,
+      this.appearanceButton,
       this.openNewSessionButton,
       this.newSessionButton,
       this.status,
@@ -119,6 +127,7 @@ export class TerminalContextMenu {
       this.options.clipboard === undefined ||
       terminalSelectionText(this.root, selection) === undefined;
     this.pasteButton.disabled = this.options.clipboard === undefined;
+    this.appearanceButton.disabled = !this.canOpenAppearanceProfileSelector();
     this.openNewSessionButton.disabled =
       this.options.onOpenNewSession === undefined;
     this.newSessionButton.disabled =
@@ -166,7 +175,7 @@ export class TerminalContextMenu {
 
   private makeItem(
     label: string,
-    activate: () => Promise<void>,
+    activate: () => Promise<void> | void,
   ): HTMLButtonElement {
     const button = this.root.ownerDocument.createElement("button");
     button.type = "button";
@@ -175,6 +184,34 @@ export class TerminalContextMenu {
     button.textContent = label;
     button.addEventListener("click", () => void activate());
     return button;
+  }
+
+  private readonly openAppearanceProfileSelector = (): void => {
+    const openSelector = this.options.openAppearanceProfileSelector;
+    if (openSelector === undefined || !this.canOpenAppearanceProfileSelector()) {
+      this.appearanceButton.disabled = true;
+      const nextItem = this.enabledItems()[0];
+      if (nextItem === undefined) {
+        this.close();
+        this.options.focusTerminal();
+      } else {
+        nextItem.focus({ preventScroll: true });
+      }
+      return;
+    }
+    // Keep the native picker call in the menu item's click activation. Browsers
+    // require that transient user activation for HTMLSelectElement.showPicker().
+    this.close();
+    openSelector();
+  };
+
+  private canOpenAppearanceProfileSelector(): boolean {
+    if (this.options.openAppearanceProfileSelector === undefined) return false;
+    try {
+      return this.options.canOpenAppearanceProfileSelector?.() ?? true;
+    } catch {
+      return false;
+    }
   }
 
   private readonly copy = async (): Promise<void> => {
@@ -262,6 +299,7 @@ export class TerminalContextMenu {
     return [
       this.copyButton,
       this.pasteButton,
+      this.appearanceButton,
       this.openNewSessionButton,
       this.newSessionButton,
     ].filter((item) => !item.disabled);

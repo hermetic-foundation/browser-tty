@@ -6,16 +6,21 @@ import {
   MAX_BACKGROUND_MEDIA_PIXELS,
   MAX_BACKGROUND_PIXELS,
   boundedCanvasSize,
-  type BackgroundGpu,
   type BackgroundPlatform,
   type ResolvedBackground,
 } from "./background-engine.js";
+import { PROGRAM_BACKGROUND_DISPOSE_TIMEOUT_MS } from "./program-background.js";
 
 class FakeElement extends EventTarget {
+  public parent: FakeHost | undefined;
   public className = "";
   public readonly dataset: Record<string, string> = {};
   public readonly style: Record<string, string> = {};
   public readonly attributes = new Map<string, string>();
+
+  public remove(): void {
+    this.parent?.removeChild(this);
+  }
 
   public setAttribute(name: string, value: string): void {
     this.attributes.set(name, value);
@@ -72,122 +77,114 @@ class FakeVideo extends FakeElement {
   }
 }
 
-class FakeGradient {
-  public addColorStop(): void {}
+class FakeMessagePort extends EventTarget {
+  public peer: FakeMessagePort | undefined;
+  public readonly messages: unknown[] = [];
+  public closed = false;
+
+  public postMessage(message: unknown): void {
+    if (this.closed) return;
+    this.messages.push(message);
+    const peer = this.peer;
+    if (peer === undefined || peer.closed) return;
+    queueMicrotask(() => {
+      if (!peer.closed) {
+        peer.dispatchEvent(new MessageEvent("message", { data: message }));
+      }
+    });
+  }
+
+  public close(): void {
+    this.closed = true;
+  }
+
+  public start(): void {}
 }
 
-class FakeWebGl {
-  public readonly VERTEX_SHADER = 1;
-  public readonly FRAGMENT_SHADER = 2;
-  public readonly COMPILE_STATUS = 3;
-  public readonly LINK_STATUS = 4;
-  public readonly TRIANGLES = 5;
-  public deletedPrograms = 0;
-  public draws = 0;
-  public lost = false;
-  public createShader(): WebGLShader {
-    return {} as WebGLShader;
-  }
-  public shaderSource(): void {}
-  public compileShader(): void {}
-  public getShaderParameter(): boolean {
-    return true;
-  }
-  public deleteShader(): void {}
-  public createProgram(): WebGLProgram {
-    return {} as WebGLProgram;
-  }
-  public attachShader(): void {}
-  public linkProgram(): void {}
-  public getProgramParameter(): boolean {
-    return true;
-  }
-  public deleteProgram(): void {
-    this.deletedPrograms += 1;
-  }
-  public getUniformLocation(): WebGLUniformLocation {
-    return {} as WebGLUniformLocation;
-  }
-  public viewport(): void {}
-  public useProgram(): void {}
-  public uniform2f(): void {}
-  public uniform1f(): void {}
-  public drawArrays(): void {
-    this.draws += 1;
-  }
-  public isContextLost(): boolean {
-    return this.lost;
-  }
-  public getExtension(name: string): { loseContext(): void } | null {
-    return name === "WEBGL_lose_context"
-      ? { loseContext: () => { this.lost = true; } }
-      : null;
-  }
+function fakeMessageChannel(): MessageChannel {
+  const port1 = new FakeMessagePort();
+  const port2 = new FakeMessagePort();
+  port1.peer = port2;
+  port2.peer = port1;
+  return { port1, port2 } as unknown as MessageChannel;
 }
 
-interface FakeGpuContext {
-  context: {
-    configure(descriptor: object): void;
-    unconfigure(): void;
-    getCurrentTexture(): { createView(): object };
-  };
-  configureCalls: object[];
-  unconfigures: number;
-}
+class FakeFrame extends FakeElement {
+  public inert = false;
+  public referrerPolicy = "";
+  public srcdoc = "";
+  public tabIndex = 0;
+  public initialization: Record<string, unknown> | undefined;
+  public bootstrapPort: FakeMessagePort | undefined;
+  public readonly received: unknown[] = [];
 
-function fakeGpuContext(onConfigure: () => void = () => undefined): FakeGpuContext {
-  const state: FakeGpuContext = {
-    configureCalls: [],
-    unconfigures: 0,
-    context: undefined as never,
-  };
-  state.context = {
-    configure: (descriptor: object) => {
-      state.configureCalls.push(descriptor);
-      onConfigure();
-    },
-    unconfigure: () => { state.unconfigures += 1; },
-    getCurrentTexture: () => ({ createView: () => ({}) }),
-  };
-  return state;
-}
-
-class FakeCanvas extends FakeElement {
-  public width = 300;
-  public height = 150;
-  public draws = 0;
-  public throwOnFill = false;
-  public readonly requestedContexts: string[] = [];
   public constructor(
-    private readonly canvas2d: boolean,
-    private readonly webgl?: FakeWebGl,
-    private readonly gpuContext?: FakeGpuContext,
+    private readonly automaticMessage?: Record<string, unknown>,
+    private readonly automaticDisposeAck = true,
   ) {
     super();
   }
-  public getContext(kind: string): unknown {
-    this.requestedContexts.push(kind);
-    if (kind === "webgpu") return this.gpuContext?.context ?? null;
-    if (kind === "webgl2") return this.webgl ?? null;
-    if (kind !== "2d" || !this.canvas2d) return null;
-    return {
-      globalCompositeOperation: "source-over",
-      fillStyle: "",
-      fillRect: () => {
-        if (this.throwOnFill) throw new Error("2D context lost");
-        this.draws += 1;
-      },
-      createRadialGradient: () => new FakeGradient(),
-    } as unknown as CanvasRenderingContext2D;
+
+  public readonly contentWindow = {
+    postMessage: (
+      message: unknown,
+      _targetOrigin: string,
+      ports?: readonly Transferable[],
+    ) => {
+      this.initialization = message as Record<string, unknown>;
+      this.bootstrapPort = ports?.[0] as unknown as FakeMessagePort;
+      this.bootstrapPort?.addEventListener("message", (event) => {
+        const data = (event as MessageEvent<unknown>).data;
+        this.received.push(data);
+        if (
+          this.automaticDisposeAck &&
+          typeof data === "object" &&
+          data !== null &&
+          (data as { type?: unknown }).type === "dispose"
+        ) {
+          queueMicrotask(() => this.reply({ type: "disposed" }));
+        }
+      });
+      this.bootstrapPort?.start();
+      const automaticMessage = this.automaticMessage;
+      if (automaticMessage !== undefined) {
+        queueMicrotask(() => this.reply(automaticMessage));
+      }
+    },
+  } as unknown as Window;
+
+  public reply(message: Record<string, unknown>): void {
+    this.bootstrapPort?.postMessage(message);
+  }
+
+  public load(): void {
+    this.dispatchEvent(new Event("load"));
   }
 }
 
 class FakeHost extends FakeElement {
   public clientHeight = 720;
   public clientWidth = 1_280;
-  public children: unknown[] = [];
-  public replaceChildren(...nodes: unknown[]): void {
-    this.children = nodes;
+  public children: FakeElement[] = [];
+
+  public append(...nodes: FakeElement[]): void {
+    for (const node of nodes) {
+      node.remove();
+      this.children.push(node);
+      node.parent = this;
+      if (node instanceof FakeFrame) queueMicrotask(() => node.load());
+    }
+  }
+
+  public removeChild(node: FakeElement): void {
+    this.children = this.children.filter((candidate) => candidate !== node);
+    node.parent = undefined;
+  }
+
+  public replaceChildren(...nodes: FakeElement[]): void {
+    for (const child of this.children) child.parent = undefined;
+    this.children = [];
+    this.append(...nodes);
   }
 }
 
@@ -200,6 +197,7 @@ interface PlatformState {
   readonly lifecycle: EventTarget;
   readonly motion: MotionPreference;
   readonly platform: BackgroundPlatform;
+  readonly programFrames: FakeFrame[];
   readonly timerDelays: Map<number, number>;
   readonly timers: Map<number, () => void>;
   readonly visibility: EventTarget;
@@ -213,11 +211,13 @@ function platform(overrides: Partial<BackgroundPlatform> = {}): PlatformState {
   const frames = new Map<number, FrameRequestCallback>();
   const timers = new Map<number, () => void>();
   const timerDelays = new Map<number, number>();
+  const programFrames: FakeFrame[] = [];
   let nextHandle = 1;
   const state = {
     frames,
     lifecycle,
     motion,
+    programFrames,
     timers,
     timerDelays,
     visibility,
@@ -229,7 +229,12 @@ function platform(overrides: Partial<BackgroundPlatform> = {}): PlatformState {
     motionPreference: motion,
     visibilityTarget: visibility,
     pageLifecycleTarget: lifecycle,
-    createCanvas: () => new FakeCanvas(false) as unknown as HTMLCanvasElement,
+    createMessageChannel: fakeMessageChannel,
+    createProgramFrame: () => {
+      const frame = new FakeFrame({ type: "ready" });
+      programFrames.push(frame);
+      return frame as unknown as HTMLIFrameElement;
+    },
     createImage: () => new FakeImage() as unknown as HTMLImageElement,
     createSolid: () => new FakeElement() as unknown as HTMLDivElement,
     createVideo: () => new FakeVideo() as unknown as HTMLVideoElement,
@@ -291,89 +296,35 @@ const solid: ResolvedBackground = {
   color: "#010203",
 };
 
-function procedural(
-  backend: "auto" | "canvas2d" | "webgl2" | "webgpu" = "auto",
+const theme = {
+  preset: "default",
+  foreground: "#d8dee9",
+  background: "#0b0e14",
+  cursor: "#e6edf3",
+  muted: "#738091",
+  border: "#1d2430",
+  palette: Array.from({ length: 16 }, () => "#000000"),
+} as const;
+
+function program(
+  backend: "canvas2d" | "webgl2" | "webgpu" = "canvas2d",
   fps = 30,
 ): ResolvedBackground {
   return {
-    kind: "procedural",
-    preset: `aurora-${backend}`,
-    scene: "aurora",
+    kind: "program",
+    preset: `program-${backend}`,
     backend,
+    code: "export default () => ({ frame() {} })",
     shade: 0.3,
-    seed: 42,
     fps,
     renderScale: 1,
   };
 }
 
-interface FakeGpuState {
-  gpu: BackgroundGpu;
-  readonly requestDeviceDescriptors: object[];
-  readonly requestAdapterOptions: object[];
-  readonly writes: Float32Array[];
-  bufferDestroys: number;
-  deviceDestroys: number;
-  draws: number;
-  resolveLost(): void;
-  submits: number;
-}
-
-function fakeGpu(): FakeGpuState {
-  let resolveLost: () => void = () => {};
-  const lost = new Promise<void>((resolve) => { resolveLost = resolve; });
-  const state: FakeGpuState = {
-    gpu: undefined as never,
-    requestAdapterOptions: [],
-    requestDeviceDescriptors: [],
-    writes: [],
-    bufferDestroys: 0,
-    deviceDestroys: 0,
-    draws: 0,
-    submits: 0,
-    resolveLost,
-  };
-  const buffer = { destroy: () => { state.bufferDestroys += 1; } };
-  const pipeline = { getBindGroupLayout: () => ({}) };
-  const device = {
-    lost,
-    queue: {
-      writeBuffer: (_buffer: object, _offset: number, data: Float32Array) => {
-        state.writes.push(new Float32Array(data));
-      },
-      submit: () => { state.submits += 1; },
-    },
-    createShaderModule: () => ({
-      getCompilationInfo: async () => ({ messages: [] }),
-    }),
-    createRenderPipelineAsync: async () => pipeline,
-    createBuffer: () => buffer,
-    createBindGroup: () => ({}),
-    createCommandEncoder: () => ({
-      beginRenderPass: () => ({
-        setPipeline() {},
-        setBindGroup() {},
-        draw: () => { state.draws += 1; },
-        end() {},
-      }),
-      finish: () => ({}),
-    }),
-    destroy: () => { state.deviceDestroys += 1; },
-  };
-  const adapter = {
-    requestDevice: async (descriptor: object) => {
-      state.requestDeviceDescriptors.push(descriptor);
-      return device;
-    },
-  };
-  state.gpu = {
-    getPreferredCanvasFormat: () => "bgra8unorm",
-    requestAdapter: async (options: { readonly powerPreference: "low-power" }) => {
-      state.requestAdapterOptions.push(options);
-      return adapter as never;
-    },
-  };
-  return state;
+async function flushMessages(): Promise<void> {
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
 }
 
 describe("boundedCanvasSize", () => {
@@ -386,6 +337,40 @@ describe("boundedCanvasSize", () => {
 });
 
 describe("BackgroundEngine", () => {
+  it("removes superseded solid and image layers without accumulating DOM", async () => {
+    const image = new FakeImage();
+    const state = platform({
+      createImage: () => image as unknown as HTMLImageElement,
+    });
+    const host = new FakeHost();
+    const engine = new BackgroundEngine(
+      host as unknown as HTMLElement,
+      new FakeElement() as unknown as HTMLElement,
+      state.platform,
+    );
+
+    await engine.replace(solid);
+    await engine.replace({ ...solid, preset: "second", color: "#112233" });
+    expect(host.children).toHaveLength(1);
+    expect(host.children[0]?.style.backgroundColor).toBe("#112233");
+
+    await engine.replace({
+      kind: "image",
+      preset: "wallpaper",
+      shade: 0.2,
+      url: "/api/v1/appearance/assets/a/asset",
+      fit: "cover",
+      position: "center",
+    });
+    expect(host.children).toEqual([image]);
+
+    await engine.replace(solid);
+    expect(host.children).toHaveLength(1);
+    expect(host.children[0]?.dataset.backgroundBackend).toBe("solid");
+    expect(image.src).toBe("");
+    expect(image.parent).toBeUndefined();
+  });
+
   it("keeps the live background while stale image preparation is cancelled", async () => {
     let resolveDecode: () => void = () => {};
     const image = new FakeImage();
@@ -715,37 +700,228 @@ describe("BackgroundEngine", () => {
     expect(video.src).toBe("");
   });
 
-  it("honors an explicit Canvas2D backend and uses the theme solid fallback", async () => {
-    const canvas = new FakeCanvas(true);
-    const unavailable = new FakeCanvas(false);
-    const canvases = [canvas, unavailable];
+  it("stages an opaque program frame and commits only after first-frame readiness", async () => {
+    const frame = new FakeFrame();
     const state = platform({
-      createCanvas: () => canvases.shift() as unknown as HTMLCanvasElement,
+      createProgramFrame: () => frame as unknown as HTMLIFrameElement,
     });
-    state.motion.matches = true;
     const host = new FakeHost();
     const engine = new BackgroundEngine(
       host as unknown as HTMLElement,
       new FakeElement() as unknown as HTMLElement,
       state.platform,
     );
-    await engine.replace(procedural("canvas2d"), "#123456");
-    expect(host.dataset.backgroundBackend).toBe("canvas2d");
-    expect(canvas.requestedContexts).toEqual(["2d"]);
-    expect(canvas.draws).toBeGreaterThan(0);
+    await engine.replace(solid);
+    const previous = host.children[0];
 
-    await engine.replace(procedural("canvas2d"), "#123456");
-    expect(host.dataset.backgroundBackend).toBe("solid");
-    expect((host.children[0] as FakeElement).style.backgroundColor).toBe("#123456");
+    const pending = engine.replace(program("canvas2d"), theme);
+    expect(host.children).toEqual([previous, frame]);
+    expect(frame.dataset.backgroundStage).toBe("preparing");
+    expect(frame.attributes).toMatchObject(new Map([
+      ["allow", "webgpu"],
+      ["aria-hidden", "true"],
+      ["sandbox", "allow-scripts"],
+    ]));
+    await flushMessages();
+    expect(frame.initialization).toMatchObject({
+      type: "browser-tty-program-init",
+      backend: "canvas2d",
+      code: "export default () => ({ frame() {} })",
+      motionAllowed: true,
+      theme,
+      size: {
+        width: 1_280,
+        height: 720,
+        cssWidth: 1_280,
+        cssHeight: 720,
+        devicePixelRatio: 1,
+        renderScale: 1,
+      },
+    });
+    expect(host.children[0]).toBe(previous);
+
+    frame.reply({ type: "ready" });
+    await expect(pending).resolves.toBe(true);
+    expect(host.children).toEqual([frame]);
+    expect(frame.dataset.backgroundStage).toBeUndefined();
+    expect(host.dataset).toMatchObject({
+      backgroundKind: "program",
+      backgroundBackend: "canvas2d",
+    });
+    await flushMessages();
+    expect(frame.received).not.toContainEqual({ type: "motion", allowed: true });
   });
 
-  it("creates a bounded low-power WebGPU surface without optional features", async () => {
-    const gpu = fakeGpu();
-    const context = fakeGpuContext();
-    const canvas = new FakeCanvas(false, undefined, context);
+  it("aborts and removes a staged program without disturbing the newer layer", async () => {
+    const frame = new FakeFrame();
     const state = platform({
-      gpu: gpu.gpu,
-      createCanvas: () => canvas as unknown as HTMLCanvasElement,
+      createProgramFrame: () => frame as unknown as HTMLIFrameElement,
+    });
+    const host = new FakeHost();
+    const engine = new BackgroundEngine(
+      host as unknown as HTMLElement,
+      new FakeElement() as unknown as HTMLElement,
+      state.platform,
+    );
+    await engine.replace(solid);
+
+    const pending = engine.replace(program(), theme);
+    await flushMessages();
+    const replacement = engine.replace({
+      ...solid,
+      preset: "replacement",
+      color: "#112233",
+    });
+
+    await expect(replacement).resolves.toBe(true);
+    await expect(pending).resolves.toBe(false);
+    expect(host.children).toHaveLength(1);
+    expect(host.children[0]?.style.backgroundColor).toBe("#112233");
+    expect(frame.parent).toBeUndefined();
+  });
+
+  it("keeps a disposed program connected and hidden until its hook acknowledges", async () => {
+    const frame = new FakeFrame(undefined, false);
+    const state = platform({
+      createProgramFrame: () => frame as unknown as HTMLIFrameElement,
+    });
+    const host = new FakeHost();
+    const engine = new BackgroundEngine(
+      host as unknown as HTMLElement,
+      new FakeElement() as unknown as HTMLElement,
+      state.platform,
+    );
+    const activation = engine.replace(program(), theme);
+    await flushMessages();
+    frame.reply({ type: "ready" });
+    await expect(activation).resolves.toBe(true);
+
+    await expect(engine.replace(solid)).resolves.toBe(true);
+    await flushMessages();
+    expect(frame.received).toContainEqual({ type: "dispose" });
+    expect(frame.dataset.backgroundStage).toBe("disposing");
+    expect(frame.parent).toBe(host);
+    expect(host.children).toHaveLength(2);
+    expect([...state.timerDelays.values()]).toContain(
+      PROGRAM_BACKGROUND_DISPOSE_TIMEOUT_MS,
+    );
+
+    frame.reply({ type: "disposed" });
+    await flushMessages();
+    expect(frame.parent).toBeUndefined();
+    expect(host.children).toHaveLength(1);
+    expect(state.timerDelays.size).toBe(0);
+  });
+
+  it("forcibly removes a program whose dispose hook misses the bound", async () => {
+    const frame = new FakeFrame(undefined, false);
+    const state = platform({
+      createProgramFrame: () => frame as unknown as HTMLIFrameElement,
+    });
+    const host = new FakeHost();
+    const engine = new BackgroundEngine(
+      host as unknown as HTMLElement,
+      new FakeElement() as unknown as HTMLElement,
+      state.platform,
+    );
+    const activation = engine.replace(program(), theme);
+    await flushMessages();
+    frame.reply({ type: "ready" });
+    await activation;
+
+    await engine.replace(solid);
+    expect(frame.parent).toBe(host);
+    expect(runTimer(state)).toBe(PROGRAM_BACKGROUND_DISPOSE_TIMEOUT_MS);
+    expect(frame.parent).toBeUndefined();
+    expect(host.children).toHaveLength(1);
+  });
+
+  it("keeps last-good on preparation errors and falls to theme solid on active errors", async () => {
+    const first = new FakeFrame();
+    const second = new FakeFrame();
+    const frames = [first, second];
+    const state = platform({
+      createProgramFrame: () => frames.shift() as unknown as HTMLIFrameElement,
+    });
+    const host = new FakeHost();
+    const runtimeErrors: Error[] = [];
+    const engine = new BackgroundEngine(
+      host as unknown as HTMLElement,
+      new FakeElement() as unknown as HTMLElement,
+      state.platform,
+      (error) => runtimeErrors.push(error),
+    );
+    await engine.replace(solid);
+    const previous = host.children[0];
+
+    const rejected = engine.replace(program(), theme);
+    await flushMessages();
+    first.reply({ type: "error", message: "factory failed" });
+    await expect(rejected).rejects.toThrow(/factory failed/u);
+    expect(host.children).toEqual([previous]);
+    expect(runtimeErrors).toEqual([]);
+
+    const accepted = engine.replace(program("webgl2"), theme);
+    await flushMessages();
+    second.reply({ type: "ready" });
+    await expect(accepted).resolves.toBe(true);
+    second.reply({ type: "error", message: "context lost" });
+    second.reply({ type: "error", message: "duplicate error" });
+    await flushMessages();
+
+    expect(host.dataset.backgroundBackend).toBe("solid");
+    expect(host.children[0]?.style.backgroundColor).toBe(theme.background);
+    expect(second.parent).toBeUndefined();
+    expect(runtimeErrors).toHaveLength(1);
+    expect(runtimeErrors[0]?.message).toBe("context lost");
+  });
+
+  it("preserves a newer staged program when the active program falls back", async () => {
+    const active = new FakeFrame();
+    const staged = new FakeFrame();
+    const frames = [active, staged];
+    const state = platform({
+      createProgramFrame: () => frames.shift() as unknown as HTMLIFrameElement,
+    });
+    const host = new FakeHost();
+    const engine = new BackgroundEngine(
+      host as unknown as HTMLElement,
+      new FakeElement() as unknown as HTMLElement,
+      state.platform,
+    );
+    const first = engine.replace(program("canvas2d"), theme);
+    await flushMessages();
+    active.reply({ type: "ready" });
+    await first;
+
+    const next = engine.replace({
+      ...program("webgpu"),
+      preset: "newer-program",
+    }, theme);
+    await flushMessages();
+    expect(staged.dataset.backgroundStage).toBe("preparing");
+
+    active.reply({ type: "error", message: "active context lost" });
+    await flushMessages();
+    expect(host.dataset.backgroundBackend).toBe("solid");
+    expect(staged.parent).toBe(host);
+    expect(staged.dataset.backgroundStage).toBe("preparing");
+
+    staged.reply({ type: "ready" });
+    await expect(next).resolves.toBe(true);
+    await flushMessages();
+    expect(host.dataset.backgroundBackend).toBe("webgpu");
+    expect(staged.dataset.backgroundStage).toBeUndefined();
+    expect(host.children).toEqual([staged]);
+  });
+
+  it("bounds program dimensions, repaints resize, and throttles parent-owned FPS", async () => {
+    let resize: ResizeObserverCallback = () => undefined;
+    const state = platform({
+      createResizeObserver: (callback) => {
+        resize = callback;
+        return { observe() {}, disconnect() {} };
+      },
       devicePixelRatio: () => 4,
     });
     state.motion.matches = true;
@@ -757,245 +933,53 @@ describe("BackgroundEngine", () => {
       new FakeElement() as unknown as HTMLElement,
       state.platform,
     );
-    await engine.replace(procedural("webgpu"));
-    expect(host.dataset.backgroundBackend).toBe("webgpu");
-    expect(gpu.requestAdapterOptions).toEqual([{ powerPreference: "low-power" }]);
-    expect(gpu.requestDeviceDescriptors).toEqual([{
-      requiredFeatures: [],
-      requiredLimits: {},
-    }]);
-    expect(canvas.width * canvas.height).toBeLessThanOrEqual(MAX_BACKGROUND_PIXELS);
-    expect(canvas.width).toBeLessThanOrEqual(4_096);
-    expect(canvas.height).toBeLessThanOrEqual(4_096);
-    expect(gpu.draws).toBeGreaterThan(0);
-    expect(context.configureCalls.length).toBeGreaterThan(0);
-    engine.destroy();
-    expect(gpu.bufferDestroys).toBe(1);
-    expect(gpu.deviceDestroys).toBe(1);
-    expect(context.unconfigures).toBe(1);
-  });
-
-  it("falls from unavailable WebGPU through WebGL2 to Canvas2D", async () => {
-    const gl = new FakeWebGl();
-    const webglCanvas = new FakeCanvas(false, gl);
-    const canvasFallback = new FakeCanvas(true);
-    const canvases = [new FakeCanvas(false), webglCanvas, canvasFallback];
-    const state = platform({
-      gpu: {
-        getPreferredCanvasFormat: () => "bgra8unorm",
-        requestAdapter: async () => null,
-      },
-      createCanvas: () => canvases.shift() as unknown as HTMLCanvasElement,
-    });
-    const host = new FakeHost();
-    const engine = new BackgroundEngine(
-      host as unknown as HTMLElement,
-      new FakeElement() as unknown as HTMLElement,
-      state.platform,
-    );
-    await engine.replace(procedural("auto"));
-    expect(host.dataset.backgroundBackend).toBe("webgl2");
-
-    const contextLost = new Event("webglcontextlost", { cancelable: true });
-    webglCanvas.dispatchEvent(contextLost);
-    expect(contextLost.defaultPrevented).toBe(false);
-    await Promise.resolve();
-    expect(host.dataset.backgroundBackend).toBe("canvas2d");
-    expect(gl.deletedPrograms).toBe(1);
-    expect(canvasFallback.draws).toBeGreaterThan(0);
-  });
-
-  it("treats a legacy procedural snapshot as automatic backend selection", async () => {
-    const canvasFallback = new FakeCanvas(true);
-    const canvases = [
-      new FakeCanvas(false),
-      new FakeCanvas(false),
-      canvasFallback,
-    ];
-    const state = platform({
-      createCanvas: () => canvases.shift() as unknown as HTMLCanvasElement,
-    });
-    state.motion.matches = true;
-    const host = new FakeHost();
-    const engine = new BackgroundEngine(
-      host as unknown as HTMLElement,
-      new FakeElement() as unknown as HTMLElement,
-      state.platform,
-    );
-    await engine.replace({
-      kind: "procedural",
-      preset: "aurora",
-      shade: 0.3,
-      seed: 7,
-      fps: 30,
-      renderScale: 0.5,
-    });
-    expect(host.dataset.backgroundBackend).toBe("canvas2d");
-    expect(canvasFallback.draws).toBeGreaterThan(0);
-  });
-
-  it("chains device and context loss through WebGL2 to Canvas2D", async () => {
-    const gpu = fakeGpu();
-    const gpuContext = fakeGpuContext();
-    const gl = new FakeWebGl();
-    const webglCanvas = new FakeCanvas(false, gl);
-    const canvasFallback = new FakeCanvas(true);
-    const canvases = [
-      new FakeCanvas(false, undefined, gpuContext),
-      webglCanvas,
-      canvasFallback,
-    ];
-    const state = platform({
-      gpu: gpu.gpu,
-      createCanvas: () => canvases.shift() as unknown as HTMLCanvasElement,
-    });
-    const host = new FakeHost();
-    const engine = new BackgroundEngine(
-      host as unknown as HTMLElement,
-      new FakeElement() as unknown as HTMLElement,
-      state.platform,
-    );
-    await engine.replace(procedural("webgpu"));
-    expect(host.dataset.backgroundBackend).toBe("webgpu");
-    gpu.resolveLost();
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(host.dataset.backgroundBackend).toBe("webgl2");
-    expect(gpu.bufferDestroys).toBe(1);
-    expect(gpu.deviceDestroys).toBe(1);
-    expect(gpuContext.unconfigures).toBe(1);
-
-    const contextLost = new Event("webglcontextlost", { cancelable: true });
-    webglCanvas.dispatchEvent(contextLost);
-    expect(contextLost.defaultPrevented).toBe(false);
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(host.dataset.backgroundBackend).toBe("canvas2d");
-    expect(gl.deletedPrograms).toBe(1);
-    expect(canvasFallback.draws).toBeGreaterThan(0);
-  });
-
-  it("never activates a WebGPU device lost during the activation handoff", async () => {
-    const gpu = fakeGpu();
-    let lossQueued = false;
-    const gpuContext = fakeGpuContext(() => {
-      if (lossQueued) return;
-      lossQueued = true;
-      queueMicrotask(() => gpu.resolveLost());
-    });
-    const canvasFallback = new FakeCanvas(true);
-    const canvases = [
-      new FakeCanvas(false, undefined, gpuContext),
-      new FakeCanvas(false),
-      canvasFallback,
-    ];
-    const state = platform({
-      gpu: gpu.gpu,
-      createCanvas: () => canvases.shift() as unknown as HTMLCanvasElement,
-    });
-    state.motion.matches = true;
-    const host = new FakeHost();
-    const engine = new BackgroundEngine(
-      host as unknown as HTMLElement,
-      new FakeElement() as unknown as HTMLElement,
-      state.platform,
-    );
-
-    await expect(engine.replace(procedural("webgpu"))).resolves.toBe(true);
-
-    expect(host.dataset.backgroundBackend).toBe("canvas2d");
-    expect((host.children[0] as FakeElement).dataset.backgroundBackend).toBe(
-      "canvas2d",
-    );
-    expect(canvasFallback.draws).toBeGreaterThan(0);
-    expect(gpu.bufferDestroys).toBe(1);
-    expect(gpu.deviceDestroys).toBe(1);
-    expect(gpuContext.unconfigures).toBe(1);
-  });
-
-  it("throttles low-FPS animation without polling every display frame", async () => {
-    const canvas = new FakeCanvas(true);
-    const state = platform({
-      createCanvas: () => canvas as unknown as HTMLCanvasElement,
-    });
-    const host = new FakeHost();
-    const engine = new BackgroundEngine(
-      host as unknown as HTMLElement,
-      new FakeElement() as unknown as HTMLElement,
-      state.platform,
-    );
-    await engine.replace(procedural("canvas2d", 5));
-    const initialDraws = canvas.draws;
-    expect(state.frames.size).toBe(1);
-    runFrame(state, 1_000);
-    expect(canvas.draws).toBe(initialDraws);
+    await engine.replace(program("webgpu", 5), theme);
+    const frame = state.programFrames[0];
+    if (frame === undefined) throw new Error("program frame was not created");
+    const width = Number(frame.dataset.backgroundWidth);
+    const height = Number(frame.dataset.backgroundHeight);
+    expect(width).toBeLessThanOrEqual(4_096);
+    expect(height).toBeLessThanOrEqual(4_096);
+    expect(width * height).toBeLessThanOrEqual(MAX_BACKGROUND_PIXELS);
     expect(state.frames.size).toBe(0);
-    expect(runTimer(state)).toBeGreaterThanOrEqual(180);
+    await flushMessages();
+    expect(frame.initialization).toMatchObject({ motionAllowed: false });
+    expect(frame.received).not.toContainEqual({ type: "motion", allowed: false });
+
+    host.clientWidth = 960;
+    host.clientHeight = 540;
+    resize([], {} as ResizeObserver);
+    const resizedWidth = Number(frame.dataset.backgroundWidth);
+    const resizedHeight = Number(frame.dataset.backgroundHeight);
+    expect(resizedWidth).toBeLessThanOrEqual(4_096);
+    expect(resizedHeight).toBeLessThanOrEqual(4_096);
+    expect(resizedWidth * resizedHeight).toBeLessThanOrEqual(MAX_BACKGROUND_PIXELS);
+    expect(frame.dataset).toMatchObject({
+      backgroundFrame: "1",
+    });
+    await flushMessages();
+    expect(frame.received).toContainEqual({
+      type: "resize",
+      size: expect.objectContaining({ width: resizedWidth, height: resizedHeight }),
+    });
+
+    state.motion.matches = false;
+    state.motion.dispatchEvent(new Event("change"));
     expect(state.frames.size).toBe(1);
+    await flushMessages();
+    expect(frame.received).toContainEqual({ type: "motion", allowed: true });
+    runFrame(state, 1_000);
+    expect(frame.dataset.backgroundFrame).toBe("1");
+    expect(runTimer(state)).toBeGreaterThanOrEqual(180);
     runFrame(state, 1_200);
-    expect(canvas.draws).toBeGreaterThan(initialDraws);
+    expect(frame.dataset.backgroundFrame).toBe("2");
 
     state.visible = false;
     state.visibility.dispatchEvent(new Event("visibilitychange"));
     expect(state.frames.size).toBe(0);
     expect(state.timers.size).toBe(0);
-    state.visible = true;
-    state.motion.matches = true;
-    state.visibility.dispatchEvent(new Event("visibilitychange"));
-    expect(state.frames.size).toBe(0);
-  });
-
-  it("repaints a resized procedural canvas while motion stays reduced", async () => {
-    const canvas = new FakeCanvas(true);
-    let resize: ResizeObserverCallback = () => undefined;
-    const state = platform({
-      createCanvas: () => canvas as unknown as HTMLCanvasElement,
-      createResizeObserver: (callback) => {
-        resize = callback;
-        return { observe() {}, disconnect() {} };
-      },
-    });
-    state.motion.matches = true;
-    const host = new FakeHost();
-    const engine = new BackgroundEngine(
-      host as unknown as HTMLElement,
-      new FakeElement() as unknown as HTMLElement,
-      state.platform,
-    );
-    await engine.replace(procedural("canvas2d"));
-    const initialDraws = canvas.draws;
-
-    host.clientWidth = 960;
-    host.clientHeight = 540;
-    resize([], {} as ResizeObserver);
-
-    expect(canvas.draws).toBeGreaterThan(initialDraws);
-    expect(state.frames.size).toBe(0);
-    engine.destroy();
-  });
-
-  it("falls from a runtime Canvas2D draw failure to the theme solid", async () => {
-    const canvas = new FakeCanvas(true);
-    const state = platform({
-      createCanvas: () => canvas as unknown as HTMLCanvasElement,
-    });
-    const host = new FakeHost();
-    const engine = new BackgroundEngine(
-      host as unknown as HTMLElement,
-      new FakeElement() as unknown as HTMLElement,
-      state.platform,
-    );
-    await engine.replace(procedural("canvas2d", 60), "#123456");
-    expect(host.dataset.backgroundBackend).toBe("canvas2d");
-
-    canvas.throwOnFill = true;
-    runFrame(state, 1_000);
-    runFrame(state, 1_020);
-    await Promise.resolve();
-    await Promise.resolve();
-
-    expect(host.dataset.backgroundBackend).toBe("solid");
-    expect((host.children[0] as FakeElement).style.backgroundColor).toBe("#123456");
+    await flushMessages();
+    expect(frame.received).toContainEqual({ type: "motion", allowed: false });
   });
 
   it("destroys every active resource on a non-persisted pagehide", async () => {

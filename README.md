@@ -42,7 +42,9 @@ output instead of sending an interrupt. Ctrl/Meta+V invokes the browser's paste
 command and sends its text or images through the terminal paste path instead of
 sending a raw Ctrl+V byte.
 The terminal's right-click **Copy** and **Paste** actions provide the same
-clipboard operations without keyboard shortcuts.
+clipboard operations without keyboard shortcuts. When multiple appearance
+profiles are configured, **Choose appearance profile…** opens the same live
+profile picker from that menu.
 
 Press **Ctrl+Alt+Shift+P** to enter terminal passthrough. The top status bar
 changes from **Browser keys** to **Terminal passthrough active**; modified keys
@@ -166,12 +168,15 @@ instead of silently continuing with settings that exist only in process memory.
 The `config paths`, `config check`, and `config dump` inspection commands never
 create files, including when their `--isolated` option is used. Gateway
 creation is disabled by `BROWSER_TTY_CONFIG_ISOLATED=1` or an explicit
-`BROWSER_TTY_CONFIG`. A system XDG layer also suppresses creation: in
-particular, the NixOS module supplies
-`/etc/xdg/browser-tty/config.toml`, so starting its user service does not add a
-higher-priority mutable file to the user's home. Deleting the only ordinary XDG
-configuration leaves a running gateway on its last-good settings and causes the
-starter to be recreated on the next ordinary gateway start. If neither
+`BROWSER_TTY_CONFIG`. A system XDG layer also suppresses creation. The NixOS
+module supplies `/etc/xdg/browser-tty/config.toml` only when
+`services.browser-tty.settings` is explicitly set; when it is omitted, the
+first user-service start creates the ordinary user starter instead. An explicit
+`settings = { };` selects the canonical defaults as a declarative system layer
+and therefore suppresses user-file creation. Deleting
+the only ordinary XDG configuration leaves a running gateway on its last-good
+settings and causes the starter to be recreated on the next ordinary gateway
+start. If neither
 `XDG_CONFIG_HOME` nor `HOME` identifies a writable user path, ordinary startup
 requires an existing readable system configuration instead of silently using
 compiled defaults.
@@ -186,7 +191,7 @@ missing presets, and malformed assets reject the candidate instead of being
 silently ignored:
 
 ```toml
-version = 2
+version = 3
 
 [terminal.font]
 preset = "jetbrains-mono-nerd"
@@ -195,7 +200,7 @@ line_height = 1.4
 features = ["liga", "calt"]
 
 [appearance]
-default_profile = "default"
+default_profile = "waves"
 theme = "default"
 
 [appearance.background]
@@ -204,17 +209,39 @@ shade = 0.55
 fps = 30
 render_scale = 0.75
 
-[appearance.profiles.default]
-label = "Default"
+[appearance.profiles.waves]
+label = "Canvas waves"
 
-[appearance.profiles.gpu]
-label = "GPU Aurora"
-
-[appearance.profiles.gpu.background]
-preset = "aurora-webgpu"
+[appearance.profiles.waves.background]
 shade = 0.62
 fps = 30
 render_scale = 0.75
+
+[appearance.profiles.waves.background.program]
+backend = "canvas2d"
+code = '''
+export default ({ canvas, context, backend, theme }) => {
+  let motionAllowed = true;
+
+  return {
+    resize({ width, height }) {
+      // canvas.width and canvas.height have already been updated.
+    },
+    frame({ time, delta, frame }) {
+      const phase = motionAllowed ? time : 0;
+      const gradient = context.createLinearGradient(0, 0, canvas.width, canvas.height);
+      gradient.addColorStop(0, theme.background);
+      gradient.addColorStop(1, theme.palette[Math.floor(phase) % 16]);
+      context.fillStyle = gradient;
+      context.fillRect(0, 0, canvas.width, canvas.height);
+    },
+    motion({ allowed }) {
+      motionAllowed = allowed;
+    },
+    dispose() {},
+  };
+};
+'''
 ```
 
 Typography is global because changing font metrics can resize a PTY. Each of up
@@ -223,31 +250,41 @@ to 32 named profiles instead inherits the base `appearance.theme` and
 **Appearance** selector in the status bar changes the current terminal session
 without replacing
 its page, WebSocket, PTY, or scrollback; switching a profile never sends a PTY
-resize. Press `Ctrl+Alt+Shift+A` in browser-shortcut mode to focus the selector
-and `Escape` to return to terminal input. The choice is retained only as a
+resize. Press `Ctrl+Alt+Shift+A` in browser-shortcut mode to open the selector
+or choose **Choose appearance profile…** from the terminal's right-click menu;
+`Escape` returns to terminal input. The choice is retained only as a
 bounded `{ sessionId, profileId }` record in `sessionStorage`: gateway
 reconnections and a reload of that same PTY restore it, while copied or newly
 opened sessions start from `default_profile`. Removing the active profile on a
 hot reload falls back to the newly configured default. Version 1 configuration
-files remain supported as one implicit `default` profile; `config dump` emits
-the canonical version 2 form.
+files remain supported as one implicit, static `default` profile, and version 2
+files remain supported for named static profiles. `config dump` emits the
+canonical version 3 form. To migrate a version 1 or 2 configuration that
+selected an Aurora/procedural background, replace that preset with profile-local
+version 3 program source. Remove any old user or system procedural background
+manifest directories as well; executable background manifests are deliberately
+rejected, and those former renderer presets and their baked-in scene are no
+longer packaged.
 
-The packaged presets are `jetbrains-mono-nerd`, theme `default`, background
-`solid`, and the animated `aurora`, `aurora-canvas2d`, `aurora-webgl2`, and
-`aurora-webgpu`. `shade` controls only the terminal-colored readability layer,
-so glyphs, the cursor, selections, and explicit ANSI cell backgrounds remain
-opaque. Selection colors invert the selected theme's own foreground and
-background, retaining the theme's text contrast over moving media.
+The only packaged presets are font `jetbrains-mono-nerd`, theme `default`, and
+background `solid`. Image and video bundles remain available as user or system
+XDG data. No executable appearance profile or scene is built in: when no
+profiles are configured, the single implicit `default` profile uses the solid
+background.
 
-Procedural `auto` rendering falls through WebGPU, WebGL2, Canvas 2D, and finally
-the selected theme's solid background. A backend-specific preset starts at its
-named tier and falls only downward. All paths use a fixed built-in Aurora scene:
-custom JavaScript, WGSL, GLSL, and HTML are never loaded. GPU surfaces are
-low-power and bounded to 4096 pixels per dimension and 4,194,304 total pixels;
-`fps` is capped at 60 and `render_scale` at 1. Reduced-motion freezes one
-deterministic frame, hidden/BFCache pages suspend animation and video, and every
-switch/navigation tears down superseded timers, media, canvas contexts, and GPU
-resources. Images and posters are decoded before an atomic swap and limited to
+`shade` controls the opacity of the terminal-colored readability layer over any
+background; glyphs, the cursor, selections, and explicit ANSI cell backgrounds
+remain opaque. Selection colors invert the selected theme's own foreground and
+background, retaining its text contrast over moving media. `fps` limits the
+host-issued `frame` callbacks to 1–60 per second, and `render_scale` sets the
+host-managed backing resolution from 0.25–1 times the bounded device resolution.
+Browser-tty sizes that canvas to at most 4096 pixels per dimension and 4,194,304
+total pixels. Each profile may override those inherited base values. Reduced
+motion reports the disabled state and leaves the host scheduler at its initial
+time-zero frame; hidden or BFCache pages suspend host-issued callbacks and
+native video. Profile switches and replacements release superseded
+timers, media, realms, and rendering contexts. Images and posters are decoded
+before an atomic swap and limited to
 8192 pixels per dimension and 16,777,216 decoded pixels. The server inspects
 image dimensions before publishing an asset, bounds compressed images to 32
 MiB, and rejects animated raster variants; use native video when motion is
@@ -256,6 +293,51 @@ metadata before decoded playback, recheck adaptive dimension changes at runtime,
 and support an optional poster. Preparation
 is cancelled when a newer choice wins and times out after ten seconds without
 disturbing the last-good appearance.
+
+#### Programmable backgrounds
+
+A version 3 profile can select exactly one inline program instead of a
+background `preset`. `backend` is explicit—`canvas2d`, `webgl2`, or `webgpu`—so
+code can rely on receiving the corresponding rendering `context`; browser-tty
+does not rewrite shaders or silently choose another API. `code` is a
+self-contained ES module whose default export is a factory. The factory
+receives `{ canvas, context, backend, theme }`, where `theme` is a frozen color
+snapshot, and may return `resize`, `frame`, `motion`, and `dispose` hooks. The
+resize payload includes backing and CSS dimensions, device-pixel ratio, and
+render scale; frame timing is in seconds. Hooks may be synchronous or async,
+but slow work is coalesced rather than queued without bound.
+
+Each program body is limited to 128 KiB of UTF-8 source, each complete
+configuration file is limited to 256 KiB, and the normalized catalog delivered
+to a browser is limited to 512 KiB across all profiles. Source edits participate
+in the same validated hot reload as the rest of the appearance configuration:
+a candidate is prepared before an atomic swap, and a syntax, initialization, or
+rendering failure during preparation leaves the last-good appearance active; a
+later active-program failure falls back to the selected theme's solid
+background.
+Switching profiles from the status bar replaces only the theme and background
+for that terminal session; it keeps the page, PTY, transport, focus, and
+scrollback. On replacement, browser-tty requests the program's `dispose` hook
+and keeps its hidden iframe connected for up to 250 ms so asynchronous cleanup
+can acknowledge before the realm is removed. Disposal during page unload or a
+browser crash is necessarily best-effort.
+
+Program source is trusted local configuration, and the catalog delivers that
+source to every client authorized to open the terminal, so it must never contain
+secrets. It does not execute in the terminal page: each program runs in a
+script-only sandboxed iframe with an opaque origin and restrictive child and
+parent Content Security Policies. That prevents it from reading the terminal
+DOM or capability, accessing parent cookies or storage, loading ordinary
+external or relative modules and resources, creating workers, or navigating
+itself or the parent. Common outbound browser APIs are also disabled in the
+bootstrap.
+
+This isolation is defense-in-depth for trusted appearance code, not a network
+or resource-confinement boundary. Browser features can evolve or bypass CSP,
+and a module can self-schedule work, resize or create rendering resources, and
+consume excessive CPU or GPU time. The `fps`, motion, and size controls govern
+browser-tty's own callbacks and canvas sizing; they cannot police deliberately
+hostile code.
 
 A custom font preset contains four WOFF2 faces:
 
@@ -270,7 +352,7 @@ italic = "italic.woff2"
 bold_italic = "bold-italic.woff2"
 ```
 
-An image or video background uses a similarly local manifest:
+An image or video background uses a similarly local bundle manifest:
 
 ```toml
 # $XDG_DATA_HOME/browser-tty/backgrounds/my-background/background.toml
@@ -280,17 +362,6 @@ file = "background.webp" # WebM or MP4 for video
 # poster = "poster.webp"  # optional for video
 ```
 
-A procedural bundle selects only a built-in scene and renderer policy; it
-cannot provide executable shader or script source:
-
-```toml
-# $XDG_DATA_HOME/browser-tty/backgrounds/my-aurora/background.toml
-version = 2
-type = "procedural"
-preset = "aurora"
-backend = "auto" # or "webgpu", "webgl2", or "canvas2d"
-```
-
 Static PNG, JPEG, WebP, and GIF images are accepted. Animated PNG, WebP, and
 multi-frame GIF files are rejected so reduced-motion and suspended pages cannot
 keep hidden image animation alive. AVIF is currently rejected because bounding
@@ -298,17 +369,19 @@ its coded intermediate surfaces requires a complete AV1 item parser; use PNG,
 JPEG, WebP, or a video instead. Asset references must be safe
 relative paths inside the bundle's lexical manifest tree; symlinks may resolve
 to immutable package or Nix store files. Remote URLs, HTML, JavaScript,
-directory traversal, and arbitrary shader source are not accepted. Theme
-manifests provide foreground, background, cursor, muted, and border RGB colors
-plus exactly 16 palette RGB colors; the packaged
+directory traversal, and shader source are not accepted by asset manifests;
+executable source belongs only in a version 3 profile's inline `program` table.
+Theme manifests provide foreground, background, cursor, muted, and border RGB
+colors plus exactly 16 palette RGB colors; the packaged
 [`theme.toml`](nix/appearance-assets/themes/default/theme.toml) is a template.
 
 The server watches configuration and asset directories, validates and preloads
 a complete candidate, then publishes it atomically. A bad edit leaves the last
 good appearance and its verified asset bytes active. Successful font changes
 remeasure the existing terminal and send a PTY resize only when the grid really
-changes. Profile changes update only the theme and background and never resize
-the PTY; the page, WebSocket, PTY process, focus, and scrollback stay intact.
+changes. Static and programmable profile changes update only the theme and
+background and never resize the PTY; the page, WebSocket, PTY process, focus,
+and scrollback stay intact.
 
 Use the built-in inspection commands before or after an edit:
 
@@ -448,19 +521,19 @@ shells as a system daemon or start them automatically at boot.
             arguments = [ "-l" ];
             workingDirectory = "%h";
             settings = {
-              version = 2;
+              version = 3;
               terminal.font.size = 15;
               appearance = {
-                default_profile = "default";
-                profiles = {
-                  default.label = "Default";
-                  gpu = {
-                    label = "GPU Aurora";
-                    background = {
-                      preset = "aurora-webgpu";
-                      shade = 0.62;
-                      fps = 30;
-                      render_scale = 0.75;
+                default_profile = "canvas";
+                profiles.canvas = {
+                  label = "My canvas background";
+                  background = {
+                    shade = 0.62;
+                    fps = 30;
+                    render_scale = 0.75;
+                    program = {
+                      backend = "canvas2d";
+                      code = builtins.readFile ./background.js;
                     };
                   };
                 };
@@ -474,10 +547,18 @@ shells as a system daemon or start them automatically at boot.
 }
 ```
 
-`settings` is a closed, typed Nix form of the same TOML schema and becomes the
-system XDG layer at `/etc/xdg/browser-tty/config.toml`; a user's configuration
-still wins. `assetPackages` accepts packages that expose bundles below
-`share/browser-tty`, and those bundles are discovered through the stable system
+When set, `settings` is a closed, typed Nix form of the same TOML schema and
+becomes the system XDG layer at `/etc/xdg/browser-tty/config.toml`; a user's
+configuration still wins. Leave `settings` unset to have the first service
+start create `~/.config/browser-tty/config.toml` instead. If you later move from
+the generated user file to declarative module settings, remove that user file
+so it does not override the new system layer. Setting `settings = { };`
+explicitly installs the canonical defaults as that system layer.
+`builtins.readFile` embeds the self-contained ES module into the generated TOML
+configuration; changing `background.js` and rebuilding activates it through the
+normal hot-reload path. Custom image/video media, themes, and fonts remain
+available through `assetPackages`, whose packages expose bundles below
+`share/browser-tty`; those bundles are discovered through the stable system
 profile without embedding their store paths in the service. `openCommand`
 defaults to the flake's `xdg-open` path. After applying the configuration, log
 into a new graphical session so it has the configured session environment,

@@ -4,17 +4,26 @@ let
   cfg = config.services.browser-tty;
   appearanceFormat = pkgs.formats.toml { };
   appearanceSettingsType = import ./appearance-options.nix { inherit lib; };
-  configuredProfiles = cfg.settings.appearance.profiles;
+  configuredProfiles =
+    if cfg.settings == null
+    then null
+    else cfg.settings.appearance.profiles;
   canonicalDefaultProfile =
-    if cfg.settings.appearance.default_profile == null
+    if cfg.settings == null
+    then null
+    else if cfg.settings.appearance.default_profile == null
     then "default"
     else cfg.settings.appearance.default_profile;
   canonicalProfiles =
-    if configuredProfiles == null
+    if cfg.settings == null
+    then null
+    else if configuredProfiles == null
     then { default.label = "Default"; }
     else configuredProfiles;
   canonicalAppearanceSettings =
-    if cfg.settings.version == 2
+    if cfg.settings == null
+    then null
+    else if builtins.elem cfg.settings.version [ 2 3 ]
     then cfg.settings // {
       appearance = cfg.settings.appearance // {
         default_profile = canonicalDefaultProfile;
@@ -22,12 +31,45 @@ let
       };
     }
     else cfg.settings;
-  serializedAppearanceSettings = lib.filterAttrsRecursive
-    (_name: value: value != null)
-    canonicalAppearanceSettings;
-  appearanceConfig = appearanceFormat.generate
-    "browser-tty-config.toml"
-    serializedAppearanceSettings;
+  explicitProfiles =
+    if configuredProfiles == null
+    then { }
+    else configuredProfiles;
+  profilesWithPrograms = lib.filterAttrs
+    (_name: profile:
+      profile.background != null
+      && profile.background.program != null)
+    explicitProfiles;
+  profilesWithConflictingBackgrounds = lib.filterAttrs
+    (_name: profile:
+      profile.background != null
+      && profile.background.program != null
+      && profile.background.preset != null)
+    explicitProfiles;
+  serializedAppearanceSettings =
+    if canonicalAppearanceSettings == null
+    then null
+    else lib.filterAttrsRecursive
+      (_name: value: value != null)
+      canonicalAppearanceSettings;
+  generatedAppearanceConfig =
+    if serializedAppearanceSettings == null
+    then null
+    else appearanceFormat.generate
+      "browser-tty-config.toml"
+      serializedAppearanceSettings;
+  maxAppearanceConfigBytes = 256 * 1024;
+  appearanceConfig =
+    if generatedAppearanceConfig == null
+    then null
+    else pkgs.runCommand "browser-tty-config.toml" { } ''
+      bytes=$(${pkgs.coreutils}/bin/stat --format=%s ${generatedAppearanceConfig})
+      if [ "$bytes" -gt ${toString maxAppearanceConfigBytes} ]; then
+        echo "browser-tty's generated configuration is $bytes bytes; the limit is ${toString maxAppearanceConfigBytes} bytes" >&2
+        exit 1
+      fi
+      ${pkgs.coreutils}/bin/install -m 0444 ${generatedAppearanceConfig} "$out"
+    '';
 in
 {
   options.services.browser-tty = {
@@ -64,11 +106,15 @@ in
     };
 
     settings = lib.mkOption {
-      type = appearanceSettingsType;
-      default = { };
+      type = lib.types.nullOr appearanceSettingsType;
+      default = null;
       description = ''
-        Typed appearance settings serialized as the system XDG configuration
-        layer. A user's config.toml retains higher precedence.
+        Optional typed appearance settings serialized as the system XDG
+        configuration layer. When unset, the module installs no system layer,
+        allowing the service to create a starter config.toml in the user's XDG
+        configuration directory on first start. Setting this to an explicit
+        empty attribute set installs the canonical defaults as a system layer.
+        A user's config.toml retains higher precedence when settings are set.
       '';
     };
 
@@ -88,22 +134,40 @@ in
   config = lib.mkIf cfg.enable {
     assertions = [
       {
-        assertion = cfg.settings.version == 2
+        assertion = cfg.settings == null
+          || builtins.elem cfg.settings.version [ 2 3 ]
           || (
             cfg.settings.appearance.default_profile == null
             && configuredProfiles == null
           );
         message = ''
           services.browser-tty.settings appearance.default_profile and
-          appearance.profiles require configuration version 2.
+          appearance.profiles require configuration version 2 or 3.
         '';
       }
       {
-        assertion = cfg.settings.version == 1
+        assertion = cfg.settings == null
+          || cfg.settings.version == 1
           || builtins.hasAttr canonicalDefaultProfile canonicalProfiles;
         message = ''
           services.browser-tty.settings.appearance.default_profile must name
           one of the configured appearance.profiles.
+        '';
+      }
+      {
+        assertion = cfg.settings == null
+          || cfg.settings.version == 3
+          || builtins.attrNames profilesWithPrograms == [ ];
+        message = ''
+          services.browser-tty.settings appearance profile background.program
+          requires configuration version 3.
+        '';
+      }
+      {
+        assertion = builtins.attrNames profilesWithConflictingBackgrounds == [ ];
+        message = ''
+          services.browser-tty.settings appearance profile backgrounds cannot
+          define both preset and program.
         '';
       }
     ];
@@ -114,7 +178,9 @@ in
     # avoids putting asset-package store paths into the user service unit.
     environment.pathsToLink = [ "/share/browser-tty" ];
     environment.sessionVariables.BROWSER_TTY_OPEN_COMMAND = cfg.openCommand;
-    environment.etc."xdg/browser-tty/config.toml".source = appearanceConfig;
+    environment.etc = lib.mkIf (cfg.settings != null) {
+      "xdg/browser-tty/config.toml".source = appearanceConfig;
+    };
 
     systemd.user.targets.browser-tty-sessions = {
       description = "Live browser-tty terminal sessions";
@@ -126,6 +192,13 @@ in
       after = [ "graphical-session-pre.target" ];
       restartIfChanged = false;
       reloadIfChanged = true;
+      # The stable /etc/xdg path is watched for ordinary declarative edits, but
+      # switching between an absent user-starter policy and a system layer must
+      # also replace the gateway so first-start initialization runs. This
+      # inert unit marker makes that policy transition visible to NixOS without
+      # leaking another environment variable into terminal sessions.
+      unitConfig.X-BrowserTTY-ConfigMode =
+        if cfg.settings == null then "user-starter" else "system-layer";
       # NixOS otherwise gives user services only its minimal default utility
       # path. The PTY must see the same declarative system packages as a local
       # login shell, while user-profile and direnv additions remain the shell's

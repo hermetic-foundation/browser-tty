@@ -811,6 +811,8 @@ export interface TerminalInputOptions {
     clipboard: TerminalClipboard,
   ) => Promise<void>;
   readonly openNewSession?: () => Promise<void>;
+  readonly canOpenAppearanceProfileSelector?: () => boolean;
+  readonly openAppearanceProfileSelector?: () => void;
 }
 
 type TerminalInputCore = TerminalCore & {
@@ -897,6 +899,12 @@ export class TerminalInput {
       const clipboard = root.ownerDocument.defaultView?.navigator.clipboard;
       this.contextMenu = new TerminalContextMenu(root, {
         ...(clipboard === undefined ? {} : { clipboard }),
+        ...(options.canOpenAppearanceProfileSelector === undefined
+          ? {}
+          : {
+              canOpenAppearanceProfileSelector:
+                options.canOpenAppearanceProfileSelector,
+            }),
         focusTerminal: () => this.focus(),
         ...(options.copyNewSessionAddress === undefined
           ? {}
@@ -904,6 +912,12 @@ export class TerminalInput {
         ...(options.openNewSession === undefined
           ? {}
           : { onOpenNewSession: options.openNewSession }),
+        ...(options.openAppearanceProfileSelector === undefined
+          ? {}
+          : {
+              openAppearanceProfileSelector:
+                options.openAppearanceProfileSelector,
+            }),
         onPaste: this.paste,
       });
     }
@@ -1026,6 +1040,20 @@ export class TerminalInput {
     // Focusing the hidden textarea here can collapse a Shift selection before
     // Chromium completes its native selection default action.
     if (event.button !== 0 || event.shiftKey || event.metaKey) return;
+    const target = event.target;
+    if (target !== null) {
+      const closest = (
+        target as unknown as {
+          closest?: (selectors: string) => unknown;
+        }
+      ).closest;
+      if (
+        typeof closest === "function" &&
+        closest.call(target, ".terminal-context-menu") !== null
+      ) {
+        return;
+      }
+    }
     if (shouldFocusAfterPointerUp(window.getSelection())) this.focus();
   };
 

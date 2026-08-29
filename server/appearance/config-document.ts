@@ -16,6 +16,14 @@ export function appearanceSettingsDocument(settings: AppearanceSettings): object
                 ...(profile.background.preset === undefined
                   ? {}
                   : { preset: profile.background.preset }),
+                ...(profile.background.program === undefined
+                  ? {}
+                  : {
+                      program: {
+                        backend: profile.background.program.backend,
+                        code: profile.background.program.code,
+                      },
+                    }),
                 ...(profile.background.shade === undefined
                   ? {}
                   : { shade: profile.background.shade }),

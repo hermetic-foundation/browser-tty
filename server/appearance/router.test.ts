@@ -4,9 +4,13 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import express from "express";
 import { afterEach, describe, expect, it } from "vitest";
-import type {
-  PublicAppearanceCatalog,
-  PublicAppearanceSnapshot,
+import {
+  MAX_PUBLIC_APPEARANCE_CATALOG_BYTES,
+  parsePublicAppearanceCatalog,
+  projectLegacyPublicAppearanceCatalog,
+  type LegacyPublicAppearanceCatalog,
+  type PublicAppearanceCatalog,
+  type PublicAppearanceSnapshot,
 } from "../../shared/appearance-protocol.js";
 import { AppearanceManager } from "./manager.js";
 import { attachAppearanceRoutes } from "./router.js";
@@ -106,6 +110,7 @@ describe("appearance HTTP routes", () => {
     const { baseUrl, manager } = await runtimeServer(token);
     expect((await fetch(`${baseUrl}/api/v1/appearance`)).status).toBe(200);
     expect((await fetch(`${baseUrl}/api/v1/appearance/catalog`)).status).toBe(403);
+    expect((await fetch(`${baseUrl}/api/v2/appearance/catalog`)).status).toBe(403);
     expect((await fetch(
       `${baseUrl}${manager.snapshot.font.faces[0]!.url}`,
     )).status).toBe(403);
@@ -121,16 +126,20 @@ describe("appearance HTTP routes", () => {
     expect(authentication.status).toBe(204);
     const setCookie = authentication.headers.get("set-cookie") ?? "";
     expect(setCookie).toContain("Path=/api/v1/appearance");
+    expect(setCookie).toContain("Path=/api/v2/appearance");
     expect(setCookie).toContain("HttpOnly");
     expect(setCookie).toContain("SameSite=Strict");
     expect(setCookie).not.toContain("Secure");
     expect(setCookie).not.toContain(token);
     const cookie = setCookie.split(";", 1)[0] ?? "";
 
-    const catalog = await fetch(`${baseUrl}/api/v1/appearance/catalog`, {
-      headers: { Cookie: cookie },
-    });
-    expect(catalog.status).toBe(200);
+    for (const version of ["v1", "v2"]) {
+      const catalog = await fetch(
+        `${baseUrl}/api/${version}/appearance/catalog`,
+        { headers: { Cookie: cookie } },
+      );
+      expect(catalog.status).toBe(200);
+    }
     const asset = await fetch(
       `${baseUrl}${manager.snapshot.font.faces[0]!.url}`,
       { headers: { Authorization: `Bearer ${token}` } },
@@ -172,7 +181,7 @@ describe("appearance HTTP routes", () => {
     });
     expect(authentication.status).toBe(204);
     expect(authentication.headers.get("set-cookie")).not.toContain(token);
-    expect((await fetch(`${baseUrl}/api/v1/appearance/catalog`, {
+    expect((await fetch(`${baseUrl}/api/v2/appearance/catalog`, {
       headers: { Authorization: authorization },
     })).status).toBe(200);
     expect((await fetch(
@@ -191,8 +200,16 @@ describe("appearance HTTP routes", () => {
     const snapshot = (await response.json()) as PublicAppearanceSnapshot;
     expect(JSON.stringify(snapshot)).not.toContain(fixture.root);
 
-    const catalogResponse = await fetch(
+    const legacyCatalogResponse = await fetch(
       `${baseUrl}/api/v1/appearance/catalog`,
+    );
+    expect(legacyCatalogResponse.status).toBe(200);
+    const legacyCatalog =
+      (await legacyCatalogResponse.json()) as LegacyPublicAppearanceCatalog;
+    expect(legacyCatalog.version).toBe(1);
+
+    const catalogResponse = await fetch(
+      `${baseUrl}/api/v2/appearance/catalog`,
     );
     expect(catalogResponse.status).toBe(200);
     expect(catalogResponse.headers.get("cache-control")).toBe("no-store");
@@ -206,9 +223,11 @@ describe("appearance HTTP routes", () => {
       `"${manager.catalog.revision}"`,
     );
     const catalog = (await catalogResponse.json()) as PublicAppearanceCatalog;
+    expect(catalog.version).toBe(2);
     expect(catalog.revision).toBe(snapshot.revision);
     expect(catalog.defaultProfile).toBe("default");
     expect(catalog.profiles).toHaveLength(1);
+    expect(legacyCatalog.profiles).toEqual(catalog.profiles);
     expect(JSON.stringify(catalog)).not.toContain(fixture.root);
 
     const conditional = await fetch(`${baseUrl}/api/v1/appearance`, {
@@ -217,11 +236,16 @@ describe("appearance HTTP routes", () => {
     expect(conditional.status).toBe(304);
     expect(conditional.headers.get("cache-control")).toBe("no-store");
     const conditionalCatalog = await fetch(
-      `${baseUrl}/api/v1/appearance/catalog`,
+      `${baseUrl}/api/v2/appearance/catalog`,
       { headers: { "If-None-Match": `"${catalog.revision}"` } },
     );
     expect(conditionalCatalog.status).toBe(304);
     expect(conditionalCatalog.headers.get("cache-control")).toBe("no-store");
+    const conditionalLegacyCatalog = await fetch(
+      `${baseUrl}/api/v1/appearance/catalog`,
+      { headers: { "If-None-Match": `"${catalog.revision}"` } },
+    );
+    expect(conditionalLegacyCatalog.status).toBe(304);
 
     const fontResponse = await fetch(`${baseUrl}${snapshot.font.faces[0]!.url}`);
     expect(fontResponse.status).toBe(200);
@@ -279,6 +303,150 @@ preset = "motion"
     const response = await fetch(`${baseUrl}${motion.background.url}`);
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toBe("video/webm");
+  });
+
+  it("publishes programs only on v2 and projects them to solids on v1 GET and SSE", async () => {
+    const { baseUrl, fixture, manager } = await runtimeServer();
+    const code = "export default () => ({ frame() {} });\n";
+    await writeFile(
+      fixture.configPath,
+      `version = 3
+[appearance]
+default_profile = "code"
+
+[appearance.profiles.code]
+label = "Code"
+
+[appearance.profiles.code.background]
+shade = 0.4
+fps = 24
+render_scale = 0.5
+
+[appearance.profiles.code.background.program]
+backend = "canvas2d"
+code = ${JSON.stringify(code)}
+`,
+    );
+    expect(await manager.reload()).toBe(true);
+
+    const current = (await (
+      await fetch(`${baseUrl}/api/v2/appearance/catalog`)
+    ).json()) as PublicAppearanceCatalog;
+    const legacy = (await (
+      await fetch(`${baseUrl}/api/v1/appearance/catalog`)
+    ).json()) as LegacyPublicAppearanceCatalog;
+    expect(current.version).toBe(2);
+    expect(current.profiles[0]?.background).toEqual({
+      kind: "program",
+      preset: "code",
+      backend: "canvas2d",
+      code,
+      shade: 0.4,
+      fps: 24,
+      renderScale: 0.5,
+    });
+    expect(legacy.version).toBe(1);
+    expect(legacy.profiles[0]?.background).toEqual({
+      kind: "solid",
+      preset: "solid",
+      shade: 0.4,
+      color: current.profiles[0]?.theme.background,
+    });
+    expect(JSON.stringify(legacy)).not.toContain(code);
+
+    for (const [endpoint, expected] of [
+      ["/api/v1/appearance/catalog/events", legacy],
+      ["/api/v2/appearance/catalog/events", current],
+    ] as const) {
+      const abort = new AbortController();
+      const response = await fetch(`${baseUrl}${endpoint}`, {
+        signal: abort.signal,
+      });
+      const reader = response.body!.getReader();
+      const event = await readSseEvent(reader);
+      const data = event.event
+        .split("\n")
+        .find((line) => line.startsWith("data: "))!;
+      expect(JSON.parse(data.slice(6))).toEqual(expected);
+      await reader.cancel();
+      abort.abort();
+    }
+  });
+
+  it("delivers a near-limit v2 catalog on a fresh SSE connection", async () => {
+    const { manager } = await runtimeServer();
+    const template = manager.catalog.profiles[0]!;
+    const candidate = {
+      ...manager.catalog,
+      defaultProfile: "p0",
+      profiles: Array.from({ length: 4 }, (_, index) => {
+        const id = `p${index}`;
+        return {
+          ...template,
+          id,
+          label: `Program ${index}`,
+          background: {
+            kind: "program",
+            preset: id,
+            backend: "canvas2d",
+            code: "x".repeat(120_000),
+            shade: 0.5,
+            fps: 30,
+            renderScale: 0.75,
+          },
+        };
+      }),
+    };
+    const catalog = parsePublicAppearanceCatalog(
+      candidate,
+      "http://127.0.0.1/",
+    );
+    const bytes = Buffer.byteLength(JSON.stringify(catalog), "utf8");
+    expect(bytes).toBeGreaterThan(480_000);
+    expect(bytes).toBeLessThanOrEqual(MAX_PUBLIC_APPEARANCE_CATALOG_BYTES);
+
+    const fakeManager = {
+      catalog,
+      subscribeCatalog: (
+        listener: (value: PublicAppearanceCatalog) => void,
+        emitCurrent: boolean,
+      ) => {
+        if (emitCurrent) listener(catalog);
+        return () => undefined;
+      },
+      onClose: () => () => undefined,
+    } as unknown as AppearanceManager;
+    const app = express();
+    attachAppearanceRoutes(app, fakeManager, () => ({
+      allowedOrigins: [],
+      loopback: true,
+      token: undefined,
+    }));
+    const server = createServer(app);
+    servers.push(server);
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => {
+        server.off("error", reject);
+        resolve();
+      });
+    });
+    const address = server.address() as AddressInfo;
+    const abort = new AbortController();
+    const response = await fetch(
+      `http://127.0.0.1:${address.port}/api/v2/appearance/catalog/events`,
+      { signal: abort.signal },
+    );
+    expect(response.status).toBe(200);
+    const reader = response.body!.getReader();
+    const event = await readSseEvent(reader);
+    const data = event.event
+      .split("\n")
+      .find((line) => line.startsWith("data: "))!;
+    expect(Buffer.byteLength(data.slice(6), "utf8")).toBe(bytes);
+    expect(JSON.parse(data.slice(6))).toEqual(catalog);
+    await reader.cancel();
+    abort.abort();
   });
 
   it("supports single byte ranges for video without broadening other asset access", async () => {
@@ -401,13 +569,19 @@ preset = "motion"
     abort.abort();
   });
 
-  it("streams an immediate catalog and subsequent atomic catalog revisions over SSE", async () => {
+  it.each([
+    ["legacy", "/api/v1/appearance/catalog/events", 1],
+    ["current", "/api/v2/appearance/catalog/events", 2],
+  ] as const)("streams the immediate $0 catalog and later revisions over SSE", async (
+    _generation,
+    endpoint,
+    version,
+  ) => {
     const { baseUrl, fixture, manager } = await runtimeServer();
     const abort = new AbortController();
-    const response = await fetch(
-      `${baseUrl}/api/v1/appearance/catalog/events`,
-      { signal: abort.signal },
-    );
+    const response = await fetch(`${baseUrl}${endpoint}`, {
+      signal: abort.signal,
+    });
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toContain("text/event-stream");
     const reader = response.body!.getReader();
@@ -417,7 +591,14 @@ preset = "motion"
     const firstData = first.event
       .split("\n")
       .find((line) => line.startsWith("data: "))!;
-    expect(JSON.parse(firstData.slice(6))).toEqual(manager.catalog);
+    const expected = version === 2
+      ? manager.catalog
+      : projectLegacyPublicAppearanceCatalog(
+          manager.catalog,
+          "http://127.0.0.1/",
+        );
+    expect(JSON.parse(firstData.slice(6))).toEqual(expected);
+    expect(JSON.parse(firstData.slice(6))).toHaveProperty("version", version);
 
     await writeTestConfig(fixture.configPath, {
       background: "motion",

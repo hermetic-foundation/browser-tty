@@ -1,13 +1,17 @@
 import {
   MAX_PUBLIC_APPEARANCE_PROFILE_LABEL_BYTES,
   MAX_PUBLIC_APPEARANCE_PROFILES,
+  MAX_PUBLIC_APPEARANCE_PROGRAM_CODE_BYTES,
 } from "../../shared/appearance-protocol.js";
 
 export const LEGACY_APPEARANCE_CONFIG_VERSION = 1 as const;
-export const APPEARANCE_CONFIG_VERSION = 2 as const;
+export const PROFILE_APPEARANCE_CONFIG_VERSION = 2 as const;
+export const APPEARANCE_CONFIG_VERSION = 3 as const;
 export const MAX_APPEARANCE_PROFILES = MAX_PUBLIC_APPEARANCE_PROFILES;
 export const MAX_APPEARANCE_PROFILE_LABEL_BYTES =
   MAX_PUBLIC_APPEARANCE_PROFILE_LABEL_BYTES;
+export const MAX_APPEARANCE_PROGRAM_CODE_BYTES =
+  MAX_PUBLIC_APPEARANCE_PROGRAM_CODE_BYTES;
 
 const PRESET_ID = /^[a-z0-9](?:[a-z0-9._-]{0,63})$/;
 const FEATURE_TAG = /^[A-Za-z0-9 ]{4}$/;
@@ -30,10 +34,25 @@ export interface BackgroundSettings {
   readonly renderScale: number;
 }
 
+export type AppearanceProgramBackend = "canvas2d" | "webgl2" | "webgpu";
+
+export interface AppearanceProgramSettings {
+  readonly backend: AppearanceProgramBackend;
+  readonly code: string;
+}
+
+export interface AppearanceProfileBackgroundSettings {
+  readonly preset?: string;
+  readonly program?: AppearanceProgramSettings;
+  readonly shade?: number;
+  readonly fps?: number;
+  readonly renderScale?: number;
+}
+
 export interface AppearanceProfileSettings {
   readonly label?: string;
   readonly theme?: string;
-  readonly background?: Partial<BackgroundSettings>;
+  readonly background?: AppearanceProfileBackgroundSettings;
 }
 
 export interface AppearanceSettings {
@@ -47,7 +66,7 @@ export interface AppearanceSettings {
     readonly background: BackgroundSettings;
     readonly defaultProfile: string;
     readonly profiles: Readonly<Record<string, AppearanceProfileSettings>>;
-    /** Whether a version 2 layer has replaced the compiled implicit catalog. */
+    /** Whether a version 2 or 3 layer has replaced the implicit catalog. */
     readonly profilesExplicit: boolean;
   };
 }
@@ -59,15 +78,20 @@ interface BackgroundConfigLayer {
   readonly renderScale?: number;
 }
 
+interface AppearanceProfileBackgroundConfigLayer extends BackgroundConfigLayer {
+  readonly program?: AppearanceProgramSettings;
+}
+
 export interface AppearanceProfileConfigLayer {
   readonly label?: string;
   readonly theme?: string;
-  readonly background?: BackgroundConfigLayer;
+  readonly background?: AppearanceProfileBackgroundConfigLayer;
 }
 
 export interface AppearanceConfigLayer {
   readonly version:
     | typeof LEGACY_APPEARANCE_CONFIG_VERSION
+    | typeof PROFILE_APPEARANCE_CONFIG_VERSION
     | typeof APPEARANCE_CONFIG_VERSION;
   readonly terminal?: {
     readonly font?: {
@@ -101,6 +125,8 @@ export type AppearanceSettingPath =
   | `appearance.profiles.${string}.label`
   | `appearance.profiles.${string}.theme`
   | `appearance.profiles.${string}.background.preset`
+  | `appearance.profiles.${string}.background.program.backend`
+  | `appearance.profiles.${string}.background.program.code`
   | `appearance.profiles.${string}.background.shade`
   | `appearance.profiles.${string}.background.fps`
   | `appearance.profiles.${string}.background.render_scale`;
@@ -138,7 +164,12 @@ function immutableProfile(
   const background =
     profile.background === undefined
       ? undefined
-      : Object.freeze({ ...profile.background });
+      : Object.freeze({
+          ...profile.background,
+          ...(profile.background.program === undefined
+            ? {}
+            : { program: Object.freeze({ ...profile.background.program }) }),
+        });
   return Object.freeze({
     ...(profile.label === undefined ? {} : { label: profile.label }),
     ...(profile.theme === undefined ? {} : { theme: profile.theme }),
@@ -275,6 +306,51 @@ function profileLabel(value: unknown, path: string): string {
   return value;
 }
 
+function programBackend(
+  value: unknown,
+  path: string,
+): AppearanceProgramBackend {
+  if (value !== "canvas2d" && value !== "webgl2" && value !== "webgpu") {
+    throw new AppearanceSchemaError(
+      "must be one of canvas2d, webgl2, or webgpu",
+      path,
+    );
+  }
+  return value;
+}
+
+function programCode(value: unknown, path: string): string {
+  if (
+    typeof value !== "string" ||
+    value.trim().length === 0 ||
+    textEncoder.encode(value).byteLength > MAX_APPEARANCE_PROGRAM_CODE_BYTES
+  ) {
+    throw new AppearanceSchemaError(
+      `must be a nonblank UTF-8 string of at most ${MAX_APPEARANCE_PROGRAM_CODE_BYTES} bytes`,
+      path,
+    );
+  }
+  return value;
+}
+
+function parseProgram(
+  input: unknown,
+  path: string,
+): AppearanceProgramSettings {
+  const program = table(input, path);
+  knownKeys(program, ["backend", "code"], path);
+  if (!Object.hasOwn(program, "backend")) {
+    throw new AppearanceSchemaError("is required", `${path}.backend`);
+  }
+  if (!Object.hasOwn(program, "code")) {
+    throw new AppearanceSchemaError("is required", `${path}.code`);
+  }
+  return Object.freeze({
+    backend: programBackend(program.backend, `${path}.backend`),
+    code: programCode(program.code, `${path}.code`),
+  });
+}
+
 function fontFeatures(value: unknown, path: string): readonly string[] {
   if (!Array.isArray(value) || value.length > MAX_FONT_FEATURES) {
     throw new AppearanceSchemaError(
@@ -311,14 +387,27 @@ function optional<T>(
 function parseBackground(
   input: unknown,
   path: string,
-): BackgroundConfigLayer {
+  allowProgram = false,
+): AppearanceProfileBackgroundConfigLayer {
   const background = table(input, path);
   knownKeys(
     background,
-    ["preset", "shade", "fps", "render_scale"],
+    allowProgram
+      ? ["preset", "program", "shade", "fps", "render_scale"]
+      : ["preset", "shade", "fps", "render_scale"],
     path,
   );
   const preset = optional(background, "preset", presetId, path);
+  const program =
+    allowProgram && Object.hasOwn(background, "program")
+      ? parseProgram(background.program, `${path}.program`)
+      : undefined;
+  if (preset !== undefined && program !== undefined) {
+    throw new AppearanceSchemaError(
+      "must select either preset or program, not both",
+      path,
+    );
+  }
   const shade = optional(
     background,
     "shade",
@@ -339,6 +428,7 @@ function parseBackground(
   );
   return Object.freeze({
     ...(preset === undefined ? {} : { preset }),
+    ...(program === undefined ? {} : { program }),
     ...(shade === undefined ? {} : { shade }),
     ...(fps === undefined ? {} : { fps }),
     ...(renderScale === undefined ? {} : { renderScale }),
@@ -348,6 +438,7 @@ function parseBackground(
 function parseProfiles(
   input: unknown,
   path: string,
+  allowProgram: boolean,
 ): Readonly<Record<string, AppearanceProfileConfigLayer>> {
   const profiles = table(input, path);
   const entries = Object.entries(profiles);
@@ -366,7 +457,11 @@ function parseProfiles(
     const label = optional(profile, "label", profileLabel, profilePath);
     const theme = optional(profile, "theme", presetId, profilePath);
     const background = Object.hasOwn(profile, "background")
-      ? parseBackground(profile.background, `${profilePath}.background`)
+      ? parseBackground(
+          profile.background,
+          `${profilePath}.background`,
+          allowProgram,
+        )
       : undefined;
     parsed[id] = Object.freeze({
       ...(label === undefined ? {} : { label }),
@@ -385,10 +480,11 @@ export function validateAppearanceConfigLayer(
   knownKeys(root, ["version", "terminal", "appearance"], "config");
   if (
     root.version !== LEGACY_APPEARANCE_CONFIG_VERSION &&
+    root.version !== PROFILE_APPEARANCE_CONFIG_VERSION &&
     root.version !== APPEARANCE_CONFIG_VERSION
   ) {
     throw new AppearanceSchemaError(
-      `must equal supported schema version ${LEGACY_APPEARANCE_CONFIG_VERSION} or ${APPEARANCE_CONFIG_VERSION}`,
+      `must equal supported schema version ${LEGACY_APPEARANCE_CONFIG_VERSION}, ${PROFILE_APPEARANCE_CONFIG_VERSION}, or ${APPEARANCE_CONFIG_VERSION}`,
       "config.version",
     );
   }
@@ -455,7 +551,7 @@ export function validateAppearanceConfigLayer(
         )
       : undefined;
     const defaultProfile =
-      version === APPEARANCE_CONFIG_VERSION
+      version !== LEGACY_APPEARANCE_CONFIG_VERSION
         ? optional(
             appearance,
             "default_profile",
@@ -464,9 +560,13 @@ export function validateAppearanceConfigLayer(
           )
         : undefined;
     const profiles =
-      version === APPEARANCE_CONFIG_VERSION &&
+      version !== LEGACY_APPEARANCE_CONFIG_VERSION &&
       Object.hasOwn(appearance, "profiles")
-        ? parseProfiles(appearance.profiles, "config.appearance.profiles")
+        ? parseProfiles(
+            appearance.profiles,
+            "config.appearance.profiles",
+            version === APPEARANCE_CONFIG_VERSION,
+          )
         : undefined;
     appearanceLayer = Object.freeze({
       ...(theme === undefined ? {} : { theme }),
@@ -495,10 +595,34 @@ export function mergeAppearanceConfigLayer(
   };
   for (const [id, profile] of Object.entries(incomingProfiles ?? {})) {
     const previous = profiles[id] ?? {};
-    const background =
-      previous.background === undefined && profile.background === undefined
-        ? undefined
-        : { ...previous.background, ...profile.background };
+    let background: AppearanceProfileBackgroundSettings | undefined;
+    if (previous.background !== undefined || profile.background !== undefined) {
+      const incomingBackground = profile.background;
+      background = { ...previous.background, ...incomingBackground };
+      // A background source is an atomic choice. Higher-priority layers may
+      // continue to override numeric presentation leaves independently, but a
+      // complete incoming program or preset can never be combined with the
+      // prior layer's other source kind.
+      if (incomingBackground?.program !== undefined) {
+        background = {
+          program: incomingBackground.program,
+          ...(background.shade === undefined ? {} : { shade: background.shade }),
+          ...(background.fps === undefined ? {} : { fps: background.fps }),
+          ...(background.renderScale === undefined
+            ? {}
+            : { renderScale: background.renderScale }),
+        };
+      } else if (incomingBackground?.preset !== undefined) {
+        background = {
+          preset: incomingBackground.preset,
+          ...(background.shade === undefined ? {} : { shade: background.shade }),
+          ...(background.fps === undefined ? {} : { fps: background.fps }),
+          ...(background.renderScale === undefined
+            ? {}
+            : { renderScale: background.renderScale }),
+        };
+      }
+    }
     profiles[id] = {
       ...(previous.label === undefined && profile.label === undefined
         ? {}
@@ -591,6 +715,10 @@ export function appearanceLayerSettingPaths(
     }
     if (profile.background?.preset !== undefined) {
       paths.push(`appearance.profiles.${id}.background.preset`);
+    }
+    if (profile.background?.program !== undefined) {
+      paths.push(`appearance.profiles.${id}.background.program.backend`);
+      paths.push(`appearance.profiles.${id}.background.program.code`);
     }
     if (profile.background?.shade !== undefined) {
       paths.push(`appearance.profiles.${id}.background.shade`);

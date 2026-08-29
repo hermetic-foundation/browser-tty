@@ -116,6 +116,14 @@ textarea {
   pointer-events: none;
 }
 
+.terminal-background-program {
+  overflow: hidden;
+}
+
+.terminal-background-program[data-background-stage] {
+  visibility: hidden;
+}
+
 .terminal-background-shade {
   z-index: 1;
   background: var(--terminal-bg);

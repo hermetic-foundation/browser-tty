@@ -14,31 +14,13 @@ const ids = (bundles: readonly { readonly id: string }[]): string[] =>
 assert.deepEqual(ids(snapshot.fonts), ["jetbrains-mono-nerd"]);
 assert.deepEqual(
   ids(snapshot.backgrounds),
-  [
-    "aurora",
-    "aurora-canvas2d",
-    "aurora-webgl2",
-    "aurora-webgpu",
-    "solid",
-    ...additionalBackgrounds,
-  ].toSorted(),
+  ["solid", ...additionalBackgrounds].toSorted(),
 );
 assert.deepEqual(ids(snapshot.themes), ["default"]);
 
-const proceduralBackends = new Map([
-  ["aurora", "auto"],
-  ["aurora-canvas2d", "canvas2d"],
-  ["aurora-webgl2", "webgl2"],
-  ["aurora-webgpu", "webgpu"],
-] as const);
-for (const [id, backend] of proceduralBackends) {
-  const background = snapshot.backgrounds.find((candidate) => candidate.id === id);
-  assert(background !== undefined, `${id} is missing`);
-  assert.equal(background.type, "procedural");
-  if (background.type !== "procedural") continue;
-  assert.equal(background.preset, "aurora");
-  assert.equal(background.backend, backend);
-}
+const solid = snapshot.backgrounds.find(({ id }) => id === "solid");
+assert(solid !== undefined, "the packaged default background is missing");
+assert.equal(solid.type, "solid");
 
 const font = snapshot.fonts[0];
 assert(font !== undefined, "the packaged default font is missing");

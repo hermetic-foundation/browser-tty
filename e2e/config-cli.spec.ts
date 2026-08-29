@@ -115,7 +115,7 @@ test("config check and dump expose normalized isolated settings", async () => {
   expect(checked).toEqual({
     valid: true,
     settings: {
-      version: 2,
+      version: 3,
       terminal: {
         font: {
           preset: "jetbrains-mono-nerd",
@@ -248,7 +248,7 @@ shade = 0.8
     valid: true,
     layerCount: 4,
     settings: {
-      version: 2,
+      version: 3,
       terminal: {
         font: {
           preset: "jetbrains-mono-nerd",

@@ -1,7 +1,9 @@
-import { mkdir, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { rm, writeFile } from "node:fs/promises";
 import { afterEach, describe, expect, it } from "vitest";
-import { parsePublicAppearanceSnapshot } from "../../shared/appearance-protocol.js";
+import {
+  MAX_PUBLIC_APPEARANCE_PROGRAM_CODE_BYTES,
+  parsePublicAppearanceSnapshot,
+} from "../../shared/appearance-protocol.js";
 import { buildAppearanceAssetRegistry } from "./asset-registry.js";
 import { loadResolvedAppearanceConfig } from "./config-loader.js";
 import {
@@ -10,6 +12,11 @@ import {
   resolveAppearanceCatalog,
   resolveLoadedAppearance,
 } from "./resolver.js";
+import {
+  DEFAULT_APPEARANCE_SETTINGS,
+  mergeAppearanceConfigLayer,
+  validateAppearanceConfigLayer,
+} from "./schema.js";
 import {
   createAppearanceRuntimeFixture,
   writeTestConfig,
@@ -79,7 +86,7 @@ describe("appearance resolver", () => {
     ).not.toThrow();
   });
 
-  it("resolves a muted video and built-in procedural background", async () => {
+  it("resolves a muted video background", async () => {
     const value = await fixture();
     await writeVideoBackground(value.dataRoot);
     await writeTestConfig(value.configPath, { background: "motion" });
@@ -95,40 +102,15 @@ describe("appearance resolver", () => {
     expect(video.background.url).toContain(`/${video.revision}/`);
     expect(video.background.posterUrl).toContain(`/${video.revision}/`);
 
-    const procedural = join(value.dataRoot, "backgrounds", "aurora");
-    await mkdir(procedural, { recursive: true });
-    await writeFile(
-      join(procedural, "background.toml"),
-      'version = 1\ntype = "procedural"\npreset = "aurora"\n',
-    );
-    await writeTestConfig(value.configPath, {
-      background: "aurora",
-      fps: 24,
-      renderScale: 0.5,
-    });
-    const aurora = await resolveFixture(value);
-    expect(aurora.background).toMatchObject({
-      kind: "procedural",
-      preset: "aurora",
-      fps: 24,
-      renderScale: 0.5,
-    });
-    expect(aurora.background).not.toHaveProperty("scene");
-    expect(aurora.background).not.toHaveProperty("backend");
   });
 
   it("resolves inherited named profiles into a catalog while preserving the legacy default projection", async () => {
     const value = await fixture();
     await writeTestTheme(value.dataRoot, "work", "#abcdef");
-    const procedural = join(value.dataRoot, "backgrounds", "aurora-webgpu");
-    await mkdir(procedural, { recursive: true });
-    await writeFile(
-      join(procedural, "background.toml"),
-      'version = 2\ntype = "procedural"\npreset = "aurora"\nbackend = "webgpu"\n',
-    );
+    const code = "export default () => ({ frame() {} });\n";
     await writeFile(
       value.configPath,
-      `version = 2
+      `version = 3
 [terminal.font]
 preset = "jetbrains-mono-nerd"
 size = 14
@@ -152,9 +134,11 @@ label = "GPU"
 theme = "work"
 
 [appearance.profiles.gpu.background]
-preset = "aurora-webgpu"
 shade = 0.4
 render_scale = 0.5
+[appearance.profiles.gpu.background.program]
+backend = "webgpu"
+code = ${JSON.stringify(code)}
 `,
     );
     const config = await loadResolvedAppearanceConfig(value.paths);
@@ -162,7 +146,7 @@ render_scale = 0.5
     const catalog = resolveAppearanceCatalog(config.settings, registry);
 
     expect(catalog).toMatchObject({
-      version: 1,
+      version: 2,
       defaultProfile: "default",
       font: { preset: "jetbrains-mono-nerd" },
       profiles: [
@@ -177,10 +161,10 @@ render_scale = 0.5
           label: "GPU",
           theme: { preset: "work" },
           background: {
-            kind: "procedural",
-            preset: "aurora-webgpu",
-            scene: "aurora",
+            kind: "program",
+            preset: "gpu",
             backend: "webgpu",
+            code,
             shade: 0.4,
             fps: 20,
             renderScale: 0.5,
@@ -202,15 +186,12 @@ render_scale = 0.5
       ...catalog,
       defaultProfile: "gpu",
     });
-    expect(legacyGpu.background).toMatchObject({
-      kind: "procedural",
-      preset: "aurora",
+    expect(legacyGpu.background).toEqual({
+      kind: "solid",
+      preset: "solid",
       shade: 0.4,
-      fps: 20,
-      renderScale: 0.5,
+      color: "#0b0e14",
     });
-    expect(legacyGpu.background).not.toHaveProperty("scene");
-    expect(legacyGpu.background).not.toHaveProperty("backend");
   });
 
   it.each([
@@ -237,6 +218,76 @@ render_scale = 0.5
     expect(thrown).toBeInstanceOf(AppearanceResolutionError);
     expect((thrown as Error).message).toContain(keyPath);
     expect((thrown as AppearanceResolutionError).preset).toContain("missing-");
+  });
+
+  it("includes exact program code in the catalog revision without registering an asset", async () => {
+    const value = await fixture();
+    const writeProgram = (code: string) =>
+      writeFile(
+        value.configPath,
+        `version = 3
+[appearance]
+default_profile = "code"
+[appearance.profiles.code]
+label = "Code"
+[appearance.profiles.code.background.program]
+backend = "canvas2d"
+code = ${JSON.stringify(code)}
+`,
+      );
+    const firstCode =
+      "export default () => ({ frame() { return 1; } });\n";
+    await writeProgram(firstCode);
+    const firstConfig = await loadResolvedAppearanceConfig(value.paths);
+    const firstRegistry = await buildAppearanceAssetRegistry(firstConfig.dataRoots);
+    const first = resolveAppearanceCatalog(firstConfig.settings, firstRegistry);
+    expect(firstRegistry.assetCount).toBe(4);
+    expect(first.profiles[0]?.background).toMatchObject({
+      kind: "program",
+      preset: "code",
+      code: firstCode,
+    });
+
+    const secondCode = firstCode.replace("return 1", "return 2");
+    await writeProgram(secondCode);
+    const secondConfig = await loadResolvedAppearanceConfig(value.paths);
+    const secondRegistry = await buildAppearanceAssetRegistry(secondConfig.dataRoots);
+    const second = resolveAppearanceCatalog(secondConfig.settings, secondRegistry);
+    expect(second.revision).not.toBe(first.revision);
+    expect(second.profiles[0]?.background).toMatchObject({ code: secondCode });
+  });
+
+  it("refuses to publish a catalog above the aggregate wire-size bound", async () => {
+    const value = await fixture();
+    const registry = await buildAppearanceAssetRegistry(value.paths.dataRoots);
+    const profiles = Object.fromEntries(
+      Array.from({ length: 4 }, (_, index) => {
+        const id = `p${index}`;
+        return [
+          id,
+          {
+            label: `Program ${index}`,
+            background: {
+              program: {
+                backend: "canvas2d",
+                code: "x".repeat(MAX_PUBLIC_APPEARANCE_PROGRAM_CODE_BYTES),
+              },
+            },
+          },
+        ];
+      }),
+    );
+    const settings = mergeAppearanceConfigLayer(
+      DEFAULT_APPEARANCE_SETTINGS,
+      validateAppearanceConfigLayer({
+        version: 3,
+        appearance: { default_profile: "p0", profiles },
+      }),
+    );
+
+    expect(() => resolveAppearanceCatalog(settings, registry)).toThrow(
+      /serialized normalized catalog/u,
+    );
   });
 
   it("changes the revision for settings/assets but only changes family for font content", async () => {

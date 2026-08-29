@@ -1,14 +1,16 @@
 import { timingSafeEqual } from "node:crypto";
 import type { Application, Request, Response } from "express";
-import type {
-  PublicAppearanceCatalog,
-  PublicAppearanceSnapshot,
+import {
+  projectLegacyPublicAppearanceCatalog,
+  type LegacyPublicAppearanceCatalog,
+  type PublicAppearanceCatalog,
+  type PublicAppearanceSnapshot,
 } from "../../shared/appearance-protocol.js";
 import type { RegisteredAppearanceAsset } from "./asset-registry.js";
 import { encodeTokenProtocol } from "../websocket-policy.js";
 import {
   appearanceCookie,
-  appearanceCookieHeader,
+  appearanceCookieHeaders,
 } from "./auth-cookie.js";
 import type {
   AppearanceAssetLease,
@@ -20,6 +22,8 @@ const ASSET_ID = /^[a-f0-9]{64}$/u;
 const SSE_HEARTBEAT_MILLISECONDS = 20_000;
 const MAX_SSE_BUFFER_BYTES = 1024 * 1024;
 const APPEARANCE_AUTH_ENDPOINT = "/api/v1/appearance/auth";
+const LEGACY_APPEARANCE_CATALOG_ENDPOINT = "/api/v1/appearance/catalog";
+const APPEARANCE_CATALOG_ENDPOINT = "/api/v2/appearance/catalog";
 
 export interface AppearanceRouteAccess {
   readonly allowedOrigins: readonly string[];
@@ -230,7 +234,7 @@ function writeAppearanceEvent(
 
 function writeAppearanceCatalogEvent(
   response: Response,
-  catalog: PublicAppearanceCatalog,
+  catalog: PublicAppearanceCatalog | LegacyPublicAppearanceCatalog,
 ): void {
   response.write(`id: ${catalog.revision}\n`);
   response.write("event: appearance-catalog\n");
@@ -253,6 +257,54 @@ export function attachAppearanceRoutes(
   manager: AppearanceManager,
   accessProvider: AppearanceAccessProvider,
 ): void {
+  const attachCatalogRoutes = (
+    endpoint: string,
+    project: (
+      catalog: PublicAppearanceCatalog,
+    ) => PublicAppearanceCatalog | LegacyPublicAppearanceCatalog,
+  ): void => {
+    app.get(endpoint, (request, response) => {
+      if (!authorizeAppearanceRequest(request, response, accessProvider)) {
+        return;
+      }
+      const catalog = project(manager.catalog);
+      response.setHeader("X-Content-Type-Options", "nosniff");
+      response.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+      response.setHeader("Cache-Control", "no-store");
+      response.setHeader("ETag", `"${catalog.revision}"`);
+      if (request.header("if-none-match") === `"${catalog.revision}"`) {
+        response.status(304).end();
+        return;
+      }
+      response.type("application/json").send(catalog);
+    });
+
+    app.get(`${endpoint}/events`, (request, response) => {
+      if (!authorizeAppearanceRequest(request, response, accessProvider)) {
+        return;
+      }
+      initializeEventStream(response);
+      const unsubscribe = manager.subscribeCatalog(
+        (catalog) => writeAppearanceCatalogEvent(response, project(catalog)),
+        true,
+      );
+      const unsubscribeClose = manager.onClose(() => response.end());
+      const heartbeat = setInterval(() => {
+        if (!response.destroyed) response.write(": keepalive\n\n");
+      }, SSE_HEARTBEAT_MILLISECONDS);
+      heartbeat.unref?.();
+      let finished = false;
+      const finish = () => {
+        if (finished) return;
+        finished = true;
+        clearInterval(heartbeat);
+        unsubscribe();
+        unsubscribeClose();
+      };
+      response.once("close", finish);
+    });
+  };
+
   app.post(APPEARANCE_AUTH_ENDPOINT, (request, response) => {
     response.setHeader("Cache-Control", "no-store");
     const access = accessProvider();
@@ -272,13 +324,11 @@ export function attachAppearanceRoutes(
       response.status(403).type("text/plain").send("forbidden");
       return;
     }
-    response.append(
-      "Set-Cookie",
-      appearanceCookieHeader(
-        access.token,
-        requestUsesSecureOrigin(request, access),
-      ),
+    const cookies = appearanceCookieHeaders(
+      access.token,
+      requestUsesSecureOrigin(request, access),
     );
+    response.append("Set-Cookie", [...cookies]);
     response.status(204).end();
   });
 
@@ -336,41 +386,10 @@ export function attachAppearanceRoutes(
     response.once("close", finish);
   });
 
-  app.get("/api/v1/appearance/catalog", (request, response) => {
-    if (!authorizeAppearanceRequest(request, response, accessProvider)) return;
-    response.setHeader("X-Content-Type-Options", "nosniff");
-    response.setHeader("Cross-Origin-Resource-Policy", "same-origin");
-    response.setHeader("Cache-Control", "no-store");
-    response.setHeader("ETag", `"${manager.catalog.revision}"`);
-    if (request.header("if-none-match") === `"${manager.catalog.revision}"`) {
-      response.status(304).end();
-      return;
-    }
-    response.type("application/json").send(manager.catalog);
-  });
-
-  app.get("/api/v1/appearance/catalog/events", (request, response) => {
-    if (!authorizeAppearanceRequest(request, response, accessProvider)) return;
-    initializeEventStream(response);
-    const unsubscribe = manager.subscribeCatalog(
-      (catalog) => writeAppearanceCatalogEvent(response, catalog),
-      true,
-    );
-    const unsubscribeClose = manager.onClose(() => response.end());
-    const heartbeat = setInterval(() => {
-      if (!response.destroyed) response.write(": keepalive\n\n");
-    }, SSE_HEARTBEAT_MILLISECONDS);
-    heartbeat.unref?.();
-    let finished = false;
-    const finish = () => {
-      if (finished) return;
-      finished = true;
-      clearInterval(heartbeat);
-      unsubscribe();
-      unsubscribeClose();
-    };
-    response.once("close", finish);
-  });
+  attachCatalogRoutes(LEGACY_APPEARANCE_CATALOG_ENDPOINT, (catalog) =>
+    projectLegacyPublicAppearanceCatalog(catalog, "http://127.0.0.1/"),
+  );
+  attachCatalogRoutes(APPEARANCE_CATALOG_ENDPOINT, (catalog) => catalog);
 
   app.get(
     "/api/v1/appearance/assets/:revision/:assetId",

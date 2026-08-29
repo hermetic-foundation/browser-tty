@@ -113,15 +113,18 @@ export class AppearanceController {
     private readonly onApplied: (appearance: AppliedAppearance) => void,
     dependencies: AppearanceControllerDependencies = {},
   ) {
+    this.reportError =
+      dependencies.onError ??
+      ((error) => console.error("Appearance update failed", error));
     this.backgrounds = new BackgroundEngine(
       elements.backgroundSource,
       elements.backgroundShade,
       dependencies.background,
+      (error) => {
+        if (!this.destroyed) this.reportError(error);
+      },
     );
     this.fonts = new FontManager(elements.root.ownerDocument, dependencies.font);
-    this.reportError =
-      dependencies.onError ??
-      ((error) => console.error("Appearance update failed", error));
     this.onProfileControlHidden = dependencies.onProfileControlHidden;
     this.storage =
       dependencies.profileStorage === null
@@ -299,7 +302,7 @@ export class AppearanceController {
         attemptedProfileId = selected.id;
         const replaced = await this.backgrounds.replace(
           selected.background,
-          selected.theme.background,
+          selected.theme,
         );
         if (this.destroyed || generation !== this.generation) return false;
         if (choiceGeneration !== this.catalogChoiceGeneration) continue;
@@ -398,7 +401,7 @@ export class AppearanceController {
       if (
         !(await this.backgrounds.replace(
           profile.background,
-          profile.theme.background,
+          profile.theme,
         ))
       ) {
         return false;

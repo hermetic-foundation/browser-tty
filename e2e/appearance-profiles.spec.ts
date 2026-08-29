@@ -10,10 +10,7 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { PublicAppearanceCatalog } from "../shared/appearance-protocol.js";
 import { SEQUENCE_HEADER_BYTES } from "../shared/session-protocol.js";
-import {
-  MAX_BACKGROUND_MEDIA_DIMENSION,
-  WEBGPU_AURORA_SHADER,
-} from "../src/appearance/background-engine.js";
+import { MAX_BACKGROUND_MEDIA_DIMENSION } from "../src/appearance/background-engine.js";
 import {
   E2E_BACKGROUND_PNG,
   E2E_BACKGROUND_WEBM,
@@ -48,11 +45,6 @@ interface StoredAppearanceProfile {
   readonly profileId: string;
 }
 
-interface CanvasDrawDebug {
-  readonly draws: number[];
-  readonly visibilityStates: DocumentVisibilityState[];
-}
-
 interface ShortcutObservation {
   readonly altKey: boolean;
   readonly code: string;
@@ -61,21 +53,11 @@ interface ShortcutObservation {
   readonly shiftKey: boolean;
 }
 
-interface WebGpuProbeResult {
-  readonly adapter: boolean;
-  readonly compilationErrors: readonly string[];
-  readonly device: boolean;
-  readonly deviceLost: boolean;
-  readonly failure?: string;
-  readonly gpu: boolean;
-  readonly pipeline: boolean;
-  readonly submitted: boolean;
-}
-
 declare global {
   interface Window {
-    __profileCanvasDrawDebug?: CanvasDrawDebug;
     __profileShortcutObservations?: ShortcutObservation[];
+    __profileProgramDisposals?: number;
+    __profileProgramMotion?: boolean[];
     __profileTestVisibility?: DocumentVisibilityState;
     __setProfileTestVisibility?: (state: DocumentVisibilityState) => void;
   }
@@ -110,7 +92,7 @@ async function writeConfig(contents: string): Promise<void> {
 async function readCatalog(
   request: APIRequestContext,
 ): Promise<PublicAppearanceCatalog> {
-  const response = await request.get("/api/v1/appearance/catalog", {
+  const response = await request.get("/api/v2/appearance/catalog", {
     headers: { Accept: "application/json" },
   });
   expect(response.ok()).toBe(true);
@@ -284,8 +266,183 @@ shade = 0.18
 ${image}`;
 }
 
+const CANVAS_PROGRAM = `
+globalThis.__browserTtyProgramRealm = "sandbox";
+
+export default function ({ canvas, context, backend, theme }) {
+  if (backend !== "canvas2d" || typeof context.fillRect !== "function") {
+    throw new Error("Canvas2D was not supplied to the profile program.");
+  }
+  if (!Object.isFrozen(theme) || !Object.isFrozen(theme.palette)) {
+    throw new Error("Theme input must be immutable.");
+  }
+  let motionAllowed;
+  return {
+    resize(size) {
+      if (canvas.width !== size.width || canvas.height !== size.height) {
+        throw new Error("The bounded canvas size was not applied first.");
+      }
+    },
+    frame({ time }) {
+      if (motionAllowed === undefined) {
+        throw new Error("The initial motion state was not supplied before frame zero.");
+      }
+      context.fillStyle = theme.background;
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      context.fillStyle = theme.palette[4];
+      context.fillRect(
+        Math.floor((Math.sin(motionAllowed ? time : 0) + 1) * canvas.width / 4),
+        0,
+        Math.max(1, Math.floor(canvas.width / 8)),
+        canvas.height,
+      );
+    },
+    motion({ allowed }) {
+      if (typeof allowed !== "boolean") throw new Error("Invalid motion state.");
+      motionAllowed = allowed;
+      parent.postMessage({ type: "browser-tty-e2e-motion", allowed }, "*");
+    },
+    async dispose() {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      parent.postMessage({ type: "browser-tty-e2e-dispose" }, "*");
+    },
+  };
+}
+`;
+
+const WEBGL_PROGRAM = `
+export default function ({ canvas, context, backend, theme }) {
+  if (backend !== "webgl2" || typeof context.clear !== "function") {
+    throw new Error("WebGL2 was not supplied to the profile program.");
+  }
+  return {
+    frame({ time }) {
+      context.viewport(0, 0, canvas.width, canvas.height);
+      context.clearColor((Math.sin(time) + 1) / 4, 0.12, 0.3, 1);
+      context.clear(context.COLOR_BUFFER_BIT);
+    },
+  };
+}
+`;
+
+const WEBGPU_PROGRAM = `
+export default async function ({ canvas, context, backend }) {
+  if (backend !== "webgpu" || navigator.gpu === undefined) {
+    throw new Error("WebGPU is unavailable in the profile sandbox.");
+  }
+  const adapter = await navigator.gpu.requestAdapter({ powerPreference: "low-power" });
+  if (adapter === null) throw new Error("A WebGPU adapter is unavailable.");
+  const device = await adapter.requestDevice({ requiredFeatures: [], requiredLimits: {} });
+  const format = navigator.gpu.getPreferredCanvasFormat();
+  const configure = () => context.configure({
+    alphaMode: "opaque",
+    device,
+    format,
+  });
+  configure();
+  return {
+    resize() {
+      configure();
+    },
+    frame({ time }) {
+      const encoder = device.createCommandEncoder();
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [{
+          clearValue: { r: 0.04, g: (Math.sin(time) + 1) / 8, b: 0.2, a: 1 },
+          loadOp: "clear",
+          storeOp: "store",
+          view: context.getCurrentTexture().createView(),
+        }],
+      });
+      pass.end();
+      device.queue.submit([encoder.finish()]);
+    },
+    dispose() {
+      context.unconfigure?.();
+      device.destroy();
+    },
+  };
+}
+`;
+
+const SANDBOX_PROBE_PROGRAM = `
+export default async function ({ canvas, context }) {
+  if (location.origin !== "null") {
+    throw new Error("The program did not receive an opaque origin.");
+  }
+  const outboundGlobals = [
+    "fetch",
+    "WebSocket",
+    "EventSource",
+    "XMLHttpRequest",
+    "WebTransport",
+    "Worker",
+    "SharedWorker",
+    "RTCPeerConnection",
+    "webkitRTCPeerConnection",
+  ];
+  if (outboundGlobals.some((name) => globalThis[name] !== undefined)) {
+    throw new Error("A common outbound browser API was left enabled.");
+  }
+  let parentBlocked = false;
+  try {
+    void parent.document.body;
+  } catch {
+    parentBlocked = true;
+  }
+  let storageBlocked = false;
+  try {
+    void sessionStorage.length;
+  } catch {
+    storageBlocked = true;
+  }
+  let networkBlocked = false;
+  try {
+    await fetch("/");
+  } catch {
+    networkBlocked = true;
+  }
+  if (!parentBlocked || !storageBlocked || !networkBlocked) {
+    throw new Error("The programmable background escaped its sandbox policy.");
+  }
+  return {
+    frame() {
+      context.fillStyle = "#123456";
+      context.fillRect(0, 0, canvas.width, canvas.height);
+    },
+  };
+}
+`;
+
+const NAVIGATION_PROBE_PROGRAM = `
+export default function ({ canvas, context }) {
+  let navigationScheduled = false;
+  return {
+    frame() {
+      context.fillStyle = "#234567";
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      if (navigationScheduled) return;
+      navigationScheduled = true;
+      setTimeout(() => {
+        location.href = "https://example.invalid/browser-tty-program-navigation";
+      }, 500);
+    },
+  };
+}
+`;
+
+function programTable(
+  profile: string,
+  backend: "canvas2d" | "webgl2" | "webgpu",
+  code: string,
+): string {
+  return `[appearance.profiles.${profile}.background.program]
+backend = "${backend}"
+code = ${JSON.stringify(code)}`;
+}
+
 function rendererProfilesConfig(): string {
-  return `version = 2
+  return `version = 3
 
 [appearance]
 default_profile = "solid"
@@ -301,17 +458,19 @@ render_scale = 1.0
 label = "Canvas 2D"
 
 [appearance.profiles.canvas.background]
-preset = "aurora-canvas2d"
 fps = 8
 render_scale = 1.0
+
+${programTable("canvas", "canvas2d", CANVAS_PROGRAM)}
 
 [appearance.profiles.gpu]
 label = "WebGPU"
 
 [appearance.profiles.gpu.background]
-preset = "aurora-webgpu"
 fps = 8
 render_scale = 1.0
+
+${programTable("gpu", "webgpu", WEBGPU_PROGRAM)}
 
 [appearance.profiles.image]
 label = "Image"
@@ -319,6 +478,24 @@ label = "Image"
 [appearance.profiles.image.background]
 preset = "e2e-profiles-image"
 shade = 0.22
+
+[appearance.profiles.navigation]
+label = "Navigation Probe"
+
+[appearance.profiles.navigation.background]
+fps = 8
+render_scale = 1.0
+
+${programTable("navigation", "canvas2d", NAVIGATION_PROBE_PROGRAM)}
+
+[appearance.profiles.sandbox]
+label = "Sandbox Probe"
+
+[appearance.profiles.sandbox.background]
+fps = 8
+render_scale = 1.0
+
+${programTable("sandbox", "canvas2d", SANDBOX_PROBE_PROGRAM)}
 
 [appearance.profiles.solid]
 label = "Solid"
@@ -337,9 +514,36 @@ shade = 0.16
 label = "WebGL 2"
 
 [appearance.profiles.webgl.background]
-preset = "aurora-webgl2"
 fps = 8
 render_scale = 1.0
+
+${programTable("webgl", "webgl2", WEBGL_PROGRAM)}
+`;
+}
+
+function singleProgramConfig(
+  code: string,
+  backend: "canvas2d" | "webgl2" | "webgpu" = "canvas2d",
+): string {
+  return `version = 3
+
+[appearance]
+default_profile = "program"
+theme = "default"
+
+[appearance.background]
+preset = "solid"
+shade = 0.4
+fps = 12
+render_scale = 0.75
+
+[appearance.profiles.program]
+label = "Program"
+
+[appearance.profiles.program.background]
+shade = 0.2
+
+${programTable("program", backend, code)}
 `;
 }
 
@@ -476,13 +680,27 @@ async function terminalTextStyle(row: Locator, marker: string): Promise<{
   }, marker);
 }
 
-async function installCanvasInstrumentation(page: Page): Promise<void> {
+async function installProfileVisibilityEmulation(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const nativeVisibility = Object.getOwnPropertyDescriptor(
       Document.prototype,
       "visibilityState",
     );
     window.__profileTestVisibility = "visible";
+    window.__profileProgramDisposals = 0;
+    window.__profileProgramMotion = [];
+    window.addEventListener("message", (event) => {
+      if (event.origin !== "null" || typeof event.data !== "object") return;
+      if (event.data?.type === "browser-tty-e2e-dispose") {
+        window.__profileProgramDisposals =
+          (window.__profileProgramDisposals ?? 0) + 1;
+      } else if (
+        event.data?.type === "browser-tty-e2e-motion" &&
+        typeof event.data.allowed === "boolean"
+      ) {
+        window.__profileProgramMotion?.push(event.data.allowed);
+      }
+    });
     Object.defineProperty(Document.prototype, "visibilityState", {
       configurable: true,
       get: function (this: Document): DocumentVisibilityState {
@@ -499,36 +717,6 @@ async function installCanvasInstrumentation(page: Page): Promise<void> {
       window.__profileTestVisibility = state;
       document.dispatchEvent(new Event("visibilitychange"));
     };
-    window.__profileCanvasDrawDebug = {
-      draws: [],
-      visibilityStates: [document.visibilityState],
-    };
-    document.addEventListener("visibilitychange", () => {
-      window.__profileCanvasDrawDebug?.visibilityStates.push(
-        document.visibilityState,
-      );
-    });
-    const contextPrototype = CanvasRenderingContext2D.prototype;
-    const originalFillRect = contextPrototype.fillRect;
-    Object.defineProperty(contextPrototype, "fillRect", {
-      configurable: true,
-      value: function (
-        this: CanvasRenderingContext2D,
-        x: number,
-        y: number,
-        width: number,
-        height: number,
-      ): void {
-        if (
-          this.canvas.dataset.backgroundBackend === "canvas2d" &&
-          this.globalCompositeOperation === "source-over"
-        ) {
-          window.__profileCanvasDrawDebug?.draws.push(performance.now());
-        }
-        Reflect.apply(originalFillRect, this, [x, y, width, height]);
-      },
-      writable: true,
-    });
   });
 }
 
@@ -565,199 +753,6 @@ async function newPageWithStalePreference(
     { key: PROFILE_STORAGE_KEY, value: JSON.stringify(preference) },
   );
   return page;
-}
-
-async function probeBuiltInWebGpu(page: Page): Promise<WebGpuProbeResult> {
-  return page.evaluate(async (shader) => {
-    interface ProbeCompilationInfo {
-      readonly messages: readonly {
-        readonly message: string;
-        readonly type: string;
-      }[];
-    }
-    interface ProbeShaderModule {
-      getCompilationInfo(): Promise<ProbeCompilationInfo>;
-    }
-    interface ProbeRenderPass {
-      draw(vertexCount: number): void;
-      end(): void;
-      setPipeline(pipeline: unknown): void;
-    }
-    interface ProbeCommandEncoder {
-      beginRenderPass(descriptor: object): ProbeRenderPass;
-      finish(): unknown;
-    }
-    interface ProbeDevice {
-      readonly lost: Promise<{ readonly message: string; readonly reason: string }>;
-      readonly queue: { submit(commands: readonly unknown[]): void };
-      createCommandEncoder(): ProbeCommandEncoder;
-      createRenderPipelineAsync(descriptor: object): Promise<unknown>;
-      createShaderModule(descriptor: { readonly code: string }): ProbeShaderModule;
-      destroy(): void;
-    }
-    interface ProbeAdapter {
-      requestDevice(descriptor: {
-        readonly requiredFeatures: readonly never[];
-        readonly requiredLimits: Readonly<Record<string, never>>;
-      }): Promise<ProbeDevice>;
-    }
-    interface ProbeGpu {
-      getPreferredCanvasFormat(): string;
-      requestAdapter(options: {
-        readonly powerPreference: "low-power";
-      }): Promise<ProbeAdapter | null>;
-    }
-    interface ProbeCanvasContext {
-      configure(descriptor: {
-        readonly alphaMode: "opaque";
-        readonly device: ProbeDevice;
-        readonly format: string;
-      }): void;
-      getCurrentTexture(): { createView(): unknown };
-      unconfigure?(): void;
-    }
-
-    const gpu = (navigator as Navigator & { readonly gpu?: ProbeGpu }).gpu;
-    if (gpu === undefined) {
-      return {
-        adapter: false,
-        compilationErrors: [],
-        device: false,
-        deviceLost: false,
-        gpu: false,
-        pipeline: false,
-        submitted: false,
-      };
-    }
-    const adapter = await gpu.requestAdapter({ powerPreference: "low-power" });
-    if (adapter === null) {
-      return {
-        adapter: false,
-        compilationErrors: [],
-        device: false,
-        deviceLost: false,
-        gpu: true,
-        pipeline: false,
-        submitted: false,
-      };
-    }
-    const device = await adapter.requestDevice({
-      requiredFeatures: [],
-      requiredLimits: {},
-    });
-    const lost = device.lost.then(() => true);
-    let context: ProbeCanvasContext | undefined;
-    let compilationErrors: string[] = [];
-    let failure: string | undefined;
-    let pipeline = false;
-    let submitted = false;
-    try {
-      const module = device.createShaderModule({ code: shader });
-      const information = await module.getCompilationInfo();
-      compilationErrors = information.messages
-        .filter(({ type }) => type === "error")
-        .map(({ message }) => message);
-      if (compilationErrors.length === 0) {
-        const format = gpu.getPreferredCanvasFormat();
-        const compiled = await device.createRenderPipelineAsync({
-          layout: "auto",
-          vertex: { module, entryPoint: "vertexMain" },
-          fragment: {
-            module,
-            entryPoint: "fragmentMain",
-            targets: [{ format }],
-          },
-          primitive: { topology: "triangle-list" },
-        });
-        pipeline = true;
-        const canvas = document.createElement("canvas");
-        canvas.width = 16;
-        canvas.height = 16;
-        context = (
-          canvas.getContext as unknown as (kind: string) =>
-            | ProbeCanvasContext
-            | undefined
-        ).call(canvas, "webgpu");
-        if (context === undefined || context === null) {
-          throw new Error("Chromium did not expose a WebGPU canvas context");
-        }
-        context.configure({ alphaMode: "opaque", device, format });
-        const encoder = device.createCommandEncoder();
-        const pass = encoder.beginRenderPass({
-          colorAttachments: [
-            {
-              clearValue: { r: 0, g: 0, b: 0, a: 1 },
-              loadOp: "clear",
-              storeOp: "store",
-              view: context.getCurrentTexture().createView(),
-            },
-          ],
-        });
-        pass.setPipeline(compiled);
-        pass.draw(3);
-        pass.end();
-        device.queue.submit([encoder.finish()]);
-        submitted = true;
-      }
-    } catch (error) {
-      failure = error instanceof Error ? error.message : String(error);
-    }
-    const deviceLost = await Promise.race([
-      lost,
-      new Promise<false>((resolve) => setTimeout(() => resolve(false), 500)),
-    ]);
-    context?.unconfigure?.();
-    if (!deviceLost) device.destroy();
-    return {
-      adapter: true,
-      compilationErrors,
-      device: true,
-      deviceLost,
-      ...(failure === undefined ? {} : { failure }),
-      gpu: true,
-      pipeline,
-      submitted,
-    };
-  }, WEBGPU_AURORA_SHADER);
-}
-
-async function destroyNextWebGpuDevice(page: Page): Promise<void> {
-  await page.evaluate(async () => {
-    interface LossProbeDevice {
-      destroy(): void;
-    }
-    interface LossProbeAdapter {
-      requestDevice(descriptor?: object): Promise<LossProbeDevice>;
-    }
-    interface LossProbeGpu {
-      requestAdapter(options: {
-        readonly powerPreference: "low-power";
-      }): Promise<LossProbeAdapter | null>;
-    }
-    const gpu = (navigator as Navigator & { readonly gpu?: LossProbeGpu }).gpu;
-    if (gpu === undefined) throw new Error("WebGPU is unavailable");
-    const adapter = await gpu.requestAdapter({ powerPreference: "low-power" });
-    if (adapter === null) throw new Error("A WebGPU adapter is unavailable");
-    const prototype = Object.getPrototypeOf(adapter) as {
-      requestDevice(descriptor?: object): Promise<LossProbeDevice>;
-    };
-    const requestDevice = prototype.requestDevice;
-    Object.defineProperty(prototype, "requestDevice", {
-      configurable: true,
-      value: async function (
-        this: LossProbeAdapter,
-        descriptor?: object,
-      ): Promise<LossProbeDevice> {
-        const device = await Reflect.apply(requestDevice, this, [descriptor]);
-        // Lose the application's next real device after it has had a chance
-        // to compile/commit. Loss during preparation is also valid and must
-        // select the same downward fallback chain.
-        window.setTimeout(() => device.destroy(), 50);
-        return device;
-      },
-      writable: true,
-    });
-  });
 }
 
 function recordPtyInputFrames(page: Page): string[] {
@@ -814,8 +809,21 @@ test.describe("named appearance profiles", () => {
     const inputFrames = recordPtyInputFrames(page);
     const terminal = await openTerminal(page);
     const control = page.getByTestId("appearance-profile-control");
+    const contextMenu = page.getByTestId("terminal-context-menu");
+    const contextMenuProfilePicker = contextMenu.getByRole("menuitem", {
+      name: "Choose appearance profile…",
+    });
     await expect(control).toBeHidden();
     await expect(terminal.profileSelect).toBeDisabled();
+    await terminal.terminal.click({
+      button: "right",
+      position: { x: 80, y: 80 },
+    });
+    await expect(contextMenu).toBeVisible();
+    await expect(contextMenu).toHaveAttribute("aria-label", "Terminal actions");
+    await expect(contextMenuProfilePicker).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await expect(contextMenu).toBeHidden();
     const initialRevision = await terminal.shell.getAttribute(
       "data-appearance-revision",
     );
@@ -832,7 +840,7 @@ test.describe("named appearance profiles", () => {
     ]);
 
     expect(catalog).toMatchObject({
-      version: 1,
+      version: 2,
       defaultProfile: "default",
       profiles: [
         { id: "default", label: "Default" },
@@ -870,11 +878,68 @@ test.describe("named appearance profiles", () => {
       "default",
     );
 
+    await terminal.profileSelect.evaluate((element) => {
+      const select = element as HTMLSelectElement & { showPicker?: () => void };
+      Object.defineProperty(select, "showPicker", {
+        configurable: true,
+        value: () => {
+          select.dataset.testPickerOpened = String(
+            Number(select.dataset.testPickerOpened ?? "0") + 1,
+          );
+          select.dataset.testPickerFocused = String(
+            document.activeElement === select,
+          );
+        },
+      });
+    });
+    await terminal.input.focus();
+    const beforeContextMenuPicker = inputFrames.length;
+    await terminal.terminal.click({
+      button: "right",
+      position: { x: 80, y: 80 },
+    });
+    await expect(contextMenuProfilePicker).toBeEnabled();
+    await contextMenuProfilePicker.click();
+    await expect(contextMenu).toBeHidden();
+    await expect(terminal.profileSelect).toBeFocused();
+    await expect(terminal.profileSelect).toHaveAttribute(
+      "data-test-picker-opened",
+      "1",
+    );
+    await expect(terminal.profileSelect).toHaveAttribute(
+      "data-test-picker-focused",
+      "true",
+    );
+    await page.waitForTimeout(50);
+    expect(inputFrames.slice(beforeContextMenuPicker)).toEqual([]);
+    await page.keyboard.press("Escape");
+    await expect(terminal.input).toBeFocused();
+
+    const beforeKeyboardContextMenuPicker = inputFrames.length;
+    await page.keyboard.press("Shift+F10");
+    await expect(contextMenu).toBeVisible();
+    await contextMenuProfilePicker.focus();
+    await page.keyboard.press("Enter");
+    await expect(contextMenu).toBeHidden();
+    await expect(terminal.profileSelect).toBeFocused();
+    await expect(terminal.profileSelect).toHaveAttribute(
+      "data-test-picker-opened",
+      "2",
+    );
+    await page.waitForTimeout(50);
+    expect(inputFrames.slice(beforeKeyboardContextMenuPicker)).toEqual([]);
+    await page.keyboard.press("Escape");
+    await expect(terminal.input).toBeFocused();
+
     await observeProfileShortcut(page);
     await terminal.input.focus();
     const beforeBrowserShortcut = inputFrames.length;
     await page.keyboard.press("Control+Alt+Shift+A");
     await expect(terminal.profileSelect).toBeFocused();
+    await expect(terminal.profileSelect).toHaveAttribute(
+      "data-test-picker-opened",
+      "3",
+    );
     await expect
       .poll(() =>
         page.evaluate(
@@ -904,6 +969,38 @@ test.describe("named appearance profiles", () => {
       .toBeGreaterThan(beforePassthroughShortcut);
     await page.keyboard.press("Control+Alt+Shift+P");
     await expect(page.getByTestId("passthrough-indicator")).toBeHidden();
+
+    const profileRevision = await terminal.shell.getAttribute(
+      "data-appearance-revision",
+    );
+    if (profileRevision === null) {
+      throw new Error("The multi-profile revision was not applied");
+    }
+    await terminal.terminal.click({
+      button: "right",
+      position: { x: 80, y: 80 },
+    });
+    await expect(contextMenuProfilePicker).toBeEnabled();
+    await writeConfig(DEFAULT_CONFIG);
+    await waitForCatalogProfiles(request, ["default"]);
+    await waitForNewRevision(terminal.shell, profileRevision);
+    await expect(control).toBeHidden();
+    const beforeStaleContextMenuPicker = inputFrames.length;
+    await contextMenuProfilePicker.click();
+    await expect(contextMenu).toBeVisible();
+    await expect(contextMenuProfilePicker).toBeDisabled();
+    await expect(
+      contextMenu.getByRole("menuitem", { name: "Paste" }),
+    ).toBeFocused();
+    await expect(terminal.profileSelect).toHaveAttribute(
+      "data-test-picker-opened",
+      "3",
+    );
+    await page.waitForTimeout(50);
+    expect(inputFrames.slice(beforeStaleContextMenuPicker)).toEqual([]);
+    await page.keyboard.press("Escape");
+    await expect(contextMenu).toBeHidden();
+    await expect(terminal.input).toBeFocused();
   });
 
   test("matches native controls to light themes and returns focus when the picker disappears", async ({
@@ -1187,320 +1284,324 @@ test.describe("named appearance profiles", () => {
     await expect(terminal.terminal).toContainText("PTY_RESPONSE:pong");
   });
 
-  test("switches among native and bounded procedural renderers with deterministic fallback and lifecycle behavior", async ({
+  test("executes configured Canvas2D, WebGL2, and WebGPU modules in an opaque bounded sandbox", async ({
     page,
     request,
   }) => {
     await installProfileFixtures();
     await writeConfig(rendererProfilesConfig());
+    let sandboxNavigationRequested = false;
+    await page.route("https://example.invalid/**", async (route) => {
+      sandboxNavigationRequested = true;
+      await route.abort();
+    });
+    const documentResponse = await request.get("/", {
+      headers: { Accept: "text/html" },
+    });
+    expect(documentResponse.headers()["content-security-policy"]).toBe(
+      "frame-src 'none'",
+    );
     const catalog = await waitForCatalogProfiles(request, [
       "canvas",
       "gpu",
       "image",
+      "navigation",
+      "sandbox",
       "solid",
       "video",
       "webgl",
     ]);
+    expect(catalog.version).toBe(2);
+    const legacyResponse = await request.get("/api/v1/appearance/catalog", {
+      headers: { Accept: "application/json" },
+    });
+    expect(legacyResponse.ok()).toBe(true);
+    const legacyCatalog = (await legacyResponse.json()) as {
+      readonly version: number;
+      readonly profiles: readonly {
+        readonly id: string;
+        readonly background: { readonly kind: string; readonly code?: string };
+      }[];
+    };
+    expect(legacyCatalog.version).toBe(1);
+    expect(
+      legacyCatalog.profiles.find(({ id }) => id === "canvas")?.background,
+    ).toMatchObject({ kind: "solid" });
+    expect(JSON.stringify(legacyCatalog)).not.toContain(CANVAS_PROGRAM);
     expect(
       Object.fromEntries(
         catalog.profiles.map(({ id, background }) => [
           id,
-          background.kind === "procedural"
-            ? { backend: background.backend, preset: background.preset }
+          background.kind === "program"
+            ? {
+                backend: background.backend,
+                code: background.code,
+                fps: background.fps,
+                kind: background.kind,
+                preset: background.preset,
+                renderScale: background.renderScale,
+              }
             : { kind: background.kind },
         ]),
       ),
     ).toMatchObject({
-      canvas: { backend: "canvas2d", preset: "aurora-canvas2d" },
-      gpu: { backend: "webgpu", preset: "aurora-webgpu" },
+      canvas: {
+        backend: "canvas2d",
+        code: CANVAS_PROGRAM,
+        fps: 8,
+        kind: "program",
+        preset: "canvas",
+        renderScale: 1,
+      },
+      gpu: {
+        backend: "webgpu",
+        code: WEBGPU_PROGRAM,
+        kind: "program",
+        preset: "gpu",
+      },
       image: { kind: "image" },
+      navigation: {
+        backend: "canvas2d",
+        code: NAVIGATION_PROBE_PROGRAM,
+        kind: "program",
+        preset: "navigation",
+      },
+      sandbox: {
+        backend: "canvas2d",
+        code: SANDBOX_PROBE_PROGRAM,
+        kind: "program",
+        preset: "sandbox",
+      },
       solid: { kind: "solid" },
       video: { kind: "video" },
-      webgl: { backend: "webgl2", preset: "aurora-webgl2" },
-    });
-
-    const imageBackground = catalog.profiles.find(({ id }) => id === "image")
-      ?.background;
-    if (imageBackground?.kind !== "image") {
-      throw new Error("The renderer catalog has no image profile");
-    }
-    let imageRequested = false;
-    let releaseImage!: () => void;
-    const imageGate = new Promise<void>((resolve) => {
-      releaseImage = resolve;
-    });
-    await page.route(
-      (url) => url.pathname === imageBackground.url,
-      async (route) => {
-        imageRequested = true;
-        await imageGate;
-        await route.continue().catch(() => undefined);
+      webgl: {
+        backend: "webgl2",
+        code: WEBGL_PROGRAM,
+        kind: "program",
+        preset: "webgl",
       },
-    );
+    });
 
-    await installCanvasInstrumentation(page);
+    await installProfileVisibilityEmulation(page);
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.setViewportSize({ width: 2_500, height: 1_800 });
     const terminal = await openTerminal(page);
     await expect(terminal.source).toHaveAttribute("data-background-backend", "solid");
 
-    try {
-      await terminal.profileSelect.focus();
-      await terminal.profileSelect.selectOption("image");
-      await expect.poll(() => imageRequested).toBe(true);
-      await expect(terminal.profileSelect).toBeFocused();
-      await expect(terminal.profileSelect).toBeEnabled();
-      await expect(terminal.profileSelect).toHaveAttribute("aria-busy", "true");
-      await terminal.profileSelect.selectOption("canvas");
-      await expect(terminal.profileSelect).toBeFocused();
-      await expect(terminal.shell).toHaveAttribute(
-        "data-appearance-profile",
-        "canvas",
-      );
-      await expect(terminal.source).toHaveAttribute(
-        "data-background-backend",
-        "canvas2d",
-      );
-      await expect(terminal.source).toHaveJSProperty("childElementCount", 1);
-    } finally {
-      releaseImage();
-      await page.unrouteAll({ behavior: "wait" });
-    }
-
-    await selectProfile(terminal, "image");
-    await expect(terminal.source).toHaveAttribute("data-background-backend", "image");
-    await expect(terminal.source.locator("img")).toHaveCount(1);
-    await expect
-      .poll(() =>
-        terminal.source
-          .locator("img")
-          .evaluate((image: HTMLImageElement) => image.naturalWidth),
-      )
-      .toBe(8);
-
-    await selectProfile(terminal, "video");
-    await expect(terminal.source).toHaveAttribute("data-background-backend", "video");
-    await expect(terminal.source.locator("video")).toHaveCount(1);
-    await expect
-      .poll(() =>
-        terminal.source
-          .locator("video")
-          .evaluate((video: HTMLVideoElement) => video.paused),
-      )
-      .toBe(true);
-
-    const liveVideo = terminal.source.locator("video");
-    await liveVideo.evaluate((video, oversizedDimension) => {
-      Object.defineProperty(video, "videoWidth", {
-        configurable: true,
-        value: oversizedDimension,
-      });
-      video.dispatchEvent(new Event("resize"));
-    }, MAX_BACKGROUND_MEDIA_DIMENSION + 1);
-    await expect(terminal.source).toHaveAttribute("data-background-backend", "solid");
-    await expect(terminal.source).toHaveJSProperty("childElementCount", 1);
-    await expect(terminal.source.locator(".terminal-background-solid")).toHaveCSS(
-      "background-color",
-      "rgb(16, 36, 56)",
-    );
-    await sendCommand(page, terminal.input, "echo VIDEO_DIMENSION_FALLBACK_OK");
-    await expect(terminal.terminal).toContainText(
-      "PTY_ECHO:VIDEO_DIMENSION_FALLBACK_OK",
-    );
-
-    await selectProfile(terminal, "solid");
-    await selectProfile(terminal, "video");
-    await expect(terminal.source).toHaveAttribute("data-background-backend", "video");
-    await expect(terminal.source.locator("video")).toHaveCount(1);
-    await terminal.source.locator("video").dispatchEvent("error");
-    await expect(terminal.source).toHaveAttribute("data-background-backend", "solid");
-    await expect(terminal.source).toHaveJSProperty("childElementCount", 1);
-    await expect(terminal.source.locator(".terminal-background-solid")).toHaveCSS(
-      "background-color",
-      "rgb(16, 36, 56)",
-    );
-    await sendCommand(page, terminal.input, "echo VIDEO_ERROR_FALLBACK_OK");
-    await expect(terminal.terminal).toContainText(
-      "PTY_ECHO:VIDEO_ERROR_FALLBACK_OK",
-    );
-
     await selectProfile(terminal, "canvas");
-    await expect(terminal.source).toHaveAttribute("data-background-backend", "canvas2d");
-    const canvas = terminal.source.locator("canvas");
-    const canvasSize = await canvas.evaluate((element) => ({
-      height: element.height,
-      pixels: element.width * element.height,
-      width: element.width,
-    }));
-    expect(canvasSize.pixels).toBeLessThanOrEqual(MAX_BACKGROUND_PIXELS);
-    expect(canvasSize.width).toBeLessThanOrEqual(4_096);
-    expect(canvasSize.height).toBeLessThanOrEqual(4_096);
+    await expect(terminal.source).toHaveAttribute(
+      "data-background-backend",
+      "canvas2d",
+    );
+    const frame = terminal.source.locator("iframe.terminal-background-program");
+    await expect(frame).toHaveCount(1);
+    await expect(frame).toHaveAttribute("sandbox", "allow-scripts");
+    await expect(frame).toHaveAttribute("allow", "webgpu");
+    await expect(frame).toHaveAttribute("referrerpolicy", "no-referrer");
+    await expect(frame).not.toHaveAttribute("data-background-stage", /.+/u);
+    await expect
+      .poll(() => page.evaluate(() => window.__profileProgramMotion ?? []))
+      .toContain(false);
+    expect(
+      await page.evaluate(() =>
+        Reflect.has(globalThis, "__browserTtyProgramRealm"),
+      ),
+    ).toBe(false);
+
+    const initialSize = await frame.evaluate((element) => {
+      const width = Number((element as HTMLElement).dataset.backgroundWidth);
+      const height = Number((element as HTMLElement).dataset.backgroundHeight);
+      return { height, pixels: width * height, width };
+    });
+    expect(initialSize.width).toBeLessThanOrEqual(4_096);
+    expect(initialSize.height).toBeLessThanOrEqual(4_096);
+    expect(initialSize.pixels).toBeLessThanOrEqual(MAX_BACKGROUND_PIXELS);
 
     await page.waitForTimeout(250);
-    const reducedDraws = await page.evaluate(
-      () => window.__profileCanvasDrawDebug?.draws.length ?? 0,
+    const reducedFrame = Number(
+      await frame.getAttribute("data-background-frame"),
     );
     await page.waitForTimeout(500);
-    expect(
-      await page.evaluate(
-        (baseline) =>
-          (window.__profileCanvasDrawDebug?.draws.length ?? 0) - baseline,
-        reducedDraws,
-      ),
-    ).toBe(0);
+    expect(Number(await frame.getAttribute("data-background-frame"))).toBe(
+      reducedFrame,
+    );
 
     await page.emulateMedia({ reducedMotion: "no-preference" });
-    const movingStart = await page.evaluate(
-      () => window.__profileCanvasDrawDebug?.draws.length ?? 0,
+    await expect
+      .poll(async () =>
+        Number(await frame.getAttribute("data-background-frame")),
+      )
+      .toBeGreaterThan(reducedFrame);
+    const movingFrame = Number(
+      await frame.getAttribute("data-background-frame"),
     );
-    await page.waitForTimeout(650);
-    expect(
-      await page.evaluate(
-        (baseline) =>
-          (window.__profileCanvasDrawDebug?.draws.length ?? 0) - baseline,
-        movingStart,
-      ),
-    ).toBeGreaterThanOrEqual(2);
 
     await setTestVisibility(page, "hidden");
     await page.waitForTimeout(200);
-    const hiddenStart = await page.evaluate(
-      () => window.__profileCanvasDrawDebug?.draws.length ?? 0,
+    const hiddenFrame = Number(
+      await frame.getAttribute("data-background-frame"),
     );
     await page.waitForTimeout(500);
-    expect(
-      await page.evaluate(
-        (baseline) =>
-          (window.__profileCanvasDrawDebug?.draws.length ?? 0) - baseline,
-        hiddenStart,
-      ),
-    ).toBe(0);
+    expect(Number(await frame.getAttribute("data-background-frame"))).toBe(
+      hiddenFrame,
+    );
     await setTestVisibility(page, "visible");
+    await expect
+      .poll(async () =>
+        Number(await frame.getAttribute("data-background-frame")),
+      )
+      .toBeGreaterThan(Math.max(movingFrame, hiddenFrame));
 
     await dispatchPageTransition(page, "pagehide", true);
     await page.waitForTimeout(200);
-    const frozenStart = await page.evaluate(
-      () => window.__profileCanvasDrawDebug?.draws.length ?? 0,
+    const frozenFrame = Number(
+      await frame.getAttribute("data-background-frame"),
     );
     await page.waitForTimeout(500);
-    expect(
-      await page.evaluate(
-        (baseline) =>
-          (window.__profileCanvasDrawDebug?.draws.length ?? 0) - baseline,
-        frozenStart,
-      ),
-    ).toBe(0);
+    expect(Number(await frame.getAttribute("data-background-frame"))).toBe(
+      frozenFrame,
+    );
     await dispatchPageTransition(page, "pageshow", true);
     await expect
-      .poll(() =>
-        page.evaluate(
-          (baseline) =>
-            (window.__profileCanvasDrawDebug?.draws.length ?? 0) > baseline,
-          frozenStart,
-        ),
+      .poll(async () =>
+        Number(await frame.getAttribute("data-background-frame")),
       )
-      .toBe(true);
+      .toBeGreaterThan(frozenFrame);
+
+    await selectProfile(terminal, "sandbox");
+    await expect(terminal.source).toHaveAttribute(
+      "data-background-backend",
+      "canvas2d",
+    );
+    await expect(
+      terminal.source.locator("iframe.terminal-background-program"),
+    ).toHaveCount(1);
+    await expect
+      .poll(() => page.evaluate(() => window.__profileProgramDisposals ?? 0))
+      .toBeGreaterThanOrEqual(1);
+
+    await selectProfile(terminal, "navigation");
+    await expect(terminal.source).toHaveAttribute(
+      "data-background-backend",
+      "solid",
+    );
+    await expect(
+      terminal.source.locator("iframe.terminal-background-program"),
+    ).toHaveCount(0);
+    await expect(terminal.shell).toHaveAttribute(
+      "data-appearance-profile",
+      "navigation",
+    );
+    expect(sandboxNavigationRequested).toBe(false);
 
     await selectProfile(terminal, "webgl");
     await expect(terminal.source).toHaveAttribute(
       "data-background-backend",
-      /^(?:webgl2|canvas2d)$/u,
+      "webgl2",
     );
-    if (
-      (await terminal.source.getAttribute("data-background-backend")) ===
-      "webgl2"
-    ) {
-      const retainedCanvas = await terminal.source.locator("canvas").elementHandle();
-      if (retainedCanvas === null) {
-        throw new Error("The active WebGL2 profile has no canvas");
-      }
-      const loss = await retainedCanvas.evaluate(async (canvas) => {
-        const context = canvas.getContext("webgl2");
-        const extension = context?.getExtension("WEBGL_lose_context");
-        if (extension === null || extension === undefined) {
-          return { defaultPrevented: false, requested: false };
-        }
-        const defaultPrevented = new Promise<boolean>((resolve) => {
-          canvas.addEventListener(
-            "webglcontextlost",
-            (event) => resolve(event.defaultPrevented),
-            { once: true },
-          );
-        });
-        extension.loseContext();
-        return {
-          defaultPrevented: await defaultPrevented,
-          requested: true,
-        };
-      });
-      expect(loss).toEqual({ defaultPrevented: false, requested: true });
-      await expect
-        .poll(() => terminal.source.getAttribute("data-background-backend"))
-        .toMatch(/^(?:canvas2d|solid)$/u);
-      await expect(terminal.source).toHaveJSProperty("childElementCount", 1);
-      expect(await retainedCanvas.evaluate((canvas) => canvas.isConnected)).toBe(
-        false,
-      );
 
-      const restorationExposed = await retainedCanvas.evaluate((canvas) => {
-        const context = canvas.getContext("webgl2");
-        const extension = context?.getExtension("WEBGL_lose_context");
-        if (extension === null || extension === undefined) return false;
-        extension.restoreContext();
-        return true;
-      });
-      if (restorationExposed) await page.waitForTimeout(250);
-      expect(await retainedCanvas.evaluate((canvas) => canvas.isConnected)).toBe(
-        false,
-      );
-      await expect(terminal.source).toHaveAttribute(
-        "data-background-backend",
-        /^(?:canvas2d|solid)$/u,
-      );
-      await expect(terminal.source).toHaveJSProperty("childElementCount", 1);
-      await sendCommand(page, terminal.input, "echo WEBGL_LOSS_FALLBACK_OK");
-      await expect(terminal.terminal).toContainText(
-        "PTY_ECHO:WEBGL_LOSS_FALLBACK_OK",
-      );
-    }
     await selectProfile(terminal, "gpu");
     await expect(terminal.source).toHaveAttribute(
       "data-background-backend",
-      /^(?:webgpu|webgl2|canvas2d|solid)$/u,
+      "webgpu",
     );
 
+    await selectProfile(terminal, "image");
+    await expect(terminal.source).toHaveAttribute("data-background-backend", "image");
+    await selectProfile(terminal, "video");
+    await expect(terminal.source).toHaveAttribute("data-background-backend", "video");
+
+    await selectProfile(terminal, "canvas");
     await dispatchPageTransition(page, "pagehide", false);
     await expect(terminal.source).toHaveJSProperty("childElementCount", 0);
   });
 
-  test("compiles and submits the exact built-in WebGPU pipeline, then follows device-loss fallback", async ({
+  test("keeps the last-good module on preparation failure and falls back after an active program error", async ({
     page,
+    request,
   }) => {
-    await installProfileFixtures();
-    await writeConfig(rendererProfilesConfig());
+    await writeConfig(singleProgramConfig(CANVAS_PROGRAM));
     const terminal = await openTerminal(page);
-    const probe = await probeBuiltInWebGpu(page);
+    await expect(terminal.source).toHaveAttribute(
+      "data-background-backend",
+      "canvas2d",
+    );
+    const firstRevision = await terminal.shell.getAttribute(
+      "data-appearance-revision",
+    );
+    if (firstRevision === null) {
+      throw new Error("The initial program revision was not applied.");
+    }
+    const retainedFrame = await terminal.source
+      .locator("iframe.terminal-background-program")
+      .elementHandle();
+    if (retainedFrame === null) {
+      throw new Error("The initial program frame was not committed.");
+    }
 
-    expect(probe).toMatchObject({
-      adapter: true,
-      compilationErrors: [],
-      device: true,
-      gpu: true,
-    });
-    // SwiftShader-backed Nix Chromium versions vary: some create and submit
-    // the pipeline, while others lose the device during that same operation.
-    // A device loss is acceptable only because the application must then
-    // descend through its renderer fallback chain.
-    expect(probe.pipeline || probe.deviceLost).toBe(true);
-    expect(probe.submitted || probe.deviceLost).toBe(true);
-
-    await destroyNextWebGpuDevice(page);
-    await selectProfile(terminal, "gpu");
+    await writeConfig(
+      singleProgramConfig("export default function malformed( {"),
+    );
     await expect
-      .poll(() => terminal.source.getAttribute("data-background-backend"))
-      .toMatch(/^(?:webgl2|canvas2d|solid)$/u);
-    await expect(terminal.source).toHaveJSProperty("childElementCount", 1);
+      .poll(async () => (await readCatalog(request)).revision)
+      .not.toBe(firstRevision);
+    const rejectedRevision = (await readCatalog(request)).revision;
+    await expect(terminal.profileStatus).toContainText(
+      "The previous appearance remains active.",
+    );
+    await expect(terminal.shell).toHaveAttribute(
+      "data-appearance-revision",
+      firstRevision,
+    );
+    expect(
+      await retainedFrame.evaluate((element) => element.isConnected),
+    ).toBe(true);
+    await expect(
+      terminal.source.locator("iframe.terminal-background-program"),
+    ).toHaveCount(1);
+
+    const failAfterReady = `
+export default function ({ canvas, context }) {
+  return {
+    frame({ frame }) {
+      if (frame > 0) throw new Error("configured active failure");
+      context.fillStyle = "#abcdef";
+      context.fillRect(0, 0, canvas.width, canvas.height);
+    },
+  };
+}
+`;
+    await writeConfig(singleProgramConfig(failAfterReady));
+    await expect
+      .poll(async () => (await readCatalog(request)).revision)
+      .not.toBe(rejectedRevision);
+    const activeFailureRevision = (await readCatalog(request)).revision;
+    await expect(terminal.shell).toHaveAttribute(
+      "data-appearance-revision",
+      activeFailureRevision,
+    );
+    await expect(terminal.shell).toHaveAttribute(
+      "data-appearance-profile",
+      "program",
+    );
+    await expect(terminal.source).toHaveAttribute("data-background-kind", "program");
+    await expect(terminal.source).toHaveAttribute(
+      "data-background-backend",
+      "solid",
+    );
+    await expect(
+      terminal.source.locator("iframe.terminal-background-program"),
+    ).toHaveCount(0);
+    await expect(terminal.source.locator(".terminal-background-solid")).toHaveCSS(
+      "background-color",
+      "rgb(11, 14, 20)",
+    );
+    expect(
+      await retainedFrame.evaluate((element) => element.isConnected),
+    ).toBe(false);
+
     await sendCommand(page, terminal.input, "ping");
     await expect(terminal.terminal).toContainText("PTY_RESPONSE:pong");
   });
+
 });

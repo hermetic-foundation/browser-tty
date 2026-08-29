@@ -81,7 +81,7 @@ export function isAppearanceProfileShortcut(event: KeyboardEvent): boolean {
   return (
     !event.repeat &&
     !event.defaultPrevented &&
-    event.code === "KeyA" &&
+    event.key.toLowerCase() === "a" &&
     event.ctrlKey &&
     event.altKey &&
     event.shiftKey &&
@@ -111,7 +111,7 @@ function createTerminalElements(container: HTMLElement): TerminalElements {
     <section class="terminal-shell" aria-labelledby="terminal-title">
       <h1 class="sr-only" id="terminal-title">browser-tty</h1>
       <p class="sr-only" id="terminal-keyboard-help">
-        Ctrl, Alt, and Super shortcuts stay with the browser. Ctrl+C copies selected terminal text, and Ctrl or Meta plus V pastes clipboard content. Press Ctrl+Alt+Shift+P to toggle terminal passthrough. Press Ctrl+Alt+Shift+A to focus the appearance profile control.
+        Ctrl, Alt, and Super shortcuts stay with the browser. Ctrl+C copies selected terminal text, and Ctrl or Meta plus V pastes clipboard content. Press Ctrl+Alt+Shift+P to toggle terminal passthrough. Press Ctrl+Alt+Shift+A to open the appearance profile picker.
       </p>
       <header
         class="terminal-status-bar"
@@ -546,6 +546,13 @@ export class BrowserTerminal {
                 source,
               ).then(() => undefined),
             ),
+          canOpenAppearanceProfileSelector: () =>
+            !this.elements.profileControl.hidden &&
+            !this.elements.profileSelect.disabled &&
+            Array.from(this.elements.profileSelect.options).filter(
+              (option) => !option.disabled,
+            ).length > 1,
+          openAppearanceProfileSelector: this.openAppearanceProfileSelector,
         },
       );
       this.input = input;
@@ -674,7 +681,22 @@ export class BrowserTerminal {
     }
     event.preventDefault();
     event.stopPropagation();
-    this.elements.profileSelect.focus({ preventScroll: true });
+    this.openAppearanceProfileSelector();
+  };
+
+  private readonly openAppearanceProfileSelector = (): void => {
+    const select = this.elements.profileSelect;
+    select.focus({ preventScroll: true });
+    const showPicker = (
+      select as HTMLSelectElement & { showPicker?: () => void }
+    ).showPicker;
+    if (typeof showPicker !== "function") return;
+    try {
+      showPicker.call(select);
+    } catch {
+      // Focus is a usable keyboard fallback when the browser does not expose
+      // or permit programmatic opening of its native picker.
+    }
   };
 
   private readonly onAppearanceSelectKeyDown = (event: KeyboardEvent): void => {
@@ -700,7 +722,7 @@ export class BrowserTerminal {
     this.elements.passthroughIndicator.hidden = !active;
     this.elements.keyboardHelp.textContent = active
       ? "Terminal passthrough is active. Ctrl, Alt, and Super shortcuts are sent to the terminal. Press Ctrl+Alt+Shift+P or use the Exit button to return to browser shortcut mode."
-      : "Ctrl, Alt, and Super shortcuts stay with the browser. Ctrl+C copies selected terminal text, and Ctrl or Meta plus V pastes clipboard content. Press Ctrl+Alt+Shift+P to toggle terminal passthrough. Press Ctrl+Alt+Shift+A to focus the appearance profile control.";
+      : "Ctrl, Alt, and Super shortcuts stay with the browser. Ctrl+C copies selected terminal text, and Ctrl or Meta plus V pastes clipboard content. Press Ctrl+Alt+Shift+P to toggle terminal passthrough. Press Ctrl+Alt+Shift+A to open the appearance profile picker.";
     this.elements.passthroughAnnouncement.textContent = active
       ? "Terminal passthrough mode active."
       : "Browser shortcut mode active.";

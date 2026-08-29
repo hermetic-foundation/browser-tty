@@ -1,7 +1,10 @@
 export const APPEARANCE_PROTOCOL_VERSION = 1 as const;
-export const APPEARANCE_CATALOG_PROTOCOL_VERSION = 1 as const;
+export const LEGACY_APPEARANCE_CATALOG_PROTOCOL_VERSION = 1 as const;
+export const APPEARANCE_CATALOG_PROTOCOL_VERSION = 2 as const;
 export const MAX_PUBLIC_APPEARANCE_PROFILES = 32;
 export const MAX_PUBLIC_APPEARANCE_PROFILE_LABEL_BYTES = 128;
+export const MAX_PUBLIC_APPEARANCE_PROGRAM_CODE_BYTES = 128 * 1024;
+export const MAX_PUBLIC_APPEARANCE_CATALOG_BYTES = 512 * 1024;
 
 export type AppearanceFontWeight = 400 | 700;
 export type AppearanceFontStyle = "normal" | "italic";
@@ -69,34 +72,19 @@ export interface PublicVideoBackground extends PublicBackgroundBase {
   readonly muted: true;
 }
 
-export interface PublicProceduralBackground extends PublicBackgroundBase {
-  readonly kind: "procedural";
-  readonly preset: "aurora";
-  readonly seed: number;
-  readonly fps: number;
-  readonly renderScale: number;
-}
-
 export type PublicBackground =
   | PublicSolidBackground
   | PublicImageBackground
-  | PublicVideoBackground
-  | PublicProceduralBackground;
+  | PublicVideoBackground;
 
-export type ProceduralBackgroundBackend =
-  | "auto"
-  | "canvas2d"
-  | "webgl2"
-  | "webgpu";
+export type AppearanceProgramBackend = "canvas2d" | "webgl2" | "webgpu";
 
-export interface PublicProfileProceduralBackground
-  extends PublicBackgroundBase {
-  readonly kind: "procedural";
-  /** Logical bundle ID selected by the profile. */
+export interface PublicProgramBackground extends PublicBackgroundBase {
+  readonly kind: "program";
+  /** Profile ID used as a stable logical identity for profile-local code. */
   readonly preset: string;
-  readonly scene: "aurora";
-  readonly backend: ProceduralBackgroundBackend;
-  readonly seed: number;
+  readonly backend: AppearanceProgramBackend;
+  readonly code: string;
   readonly fps: number;
   readonly renderScale: number;
 }
@@ -105,13 +93,28 @@ export type PublicProfileBackground =
   | PublicSolidBackground
   | PublicImageBackground
   | PublicVideoBackground
-  | PublicProfileProceduralBackground;
+  | PublicProgramBackground;
 
 export interface PublicAppearanceProfile {
   readonly id: string;
   readonly label: string;
   readonly theme: PublicTheme;
   readonly background: PublicProfileBackground;
+}
+
+export interface LegacyPublicAppearanceProfile {
+  readonly id: string;
+  readonly label: string;
+  readonly theme: PublicTheme;
+  readonly background: PublicBackground;
+}
+
+export interface LegacyPublicAppearanceCatalog {
+  readonly version: typeof LEGACY_APPEARANCE_CATALOG_PROTOCOL_VERSION;
+  readonly revision: string;
+  readonly defaultProfile: string;
+  readonly font: PublicFont;
+  readonly profiles: readonly LegacyPublicAppearanceProfile[];
 }
 
 export interface PublicAppearanceCatalog {
@@ -482,36 +485,37 @@ function background(
       muted: true,
     });
   }
-  if (value.kind === "procedural") {
-    knownKeys(
-      value,
-      ["kind", "preset", "shade", "seed", "fps", "renderScale"],
-      path,
-    );
-    if (common.preset !== "aurora") {
-      throw new AppearanceProtocolError(
-        "must be the built-in aurora preset",
-        `${path}.preset`,
-      );
-    }
-    return Object.freeze({
-      kind: "procedural",
-      preset: "aurora",
-      shade: common.shade,
-      seed: numberInRange(value.seed, 0, 0xffff_ffff, `${path}.seed`, true),
-      fps: numberInRange(value.fps, 1, 60, `${path}.fps`, true),
-      renderScale: numberInRange(
-        value.renderScale,
-        0.25,
-        1,
-        `${path}.renderScale`,
-      ),
-    });
-  }
   throw new AppearanceProtocolError(
-    "must be solid, image, video, or procedural",
+    "must be solid, image, or video",
     `${path}.kind`,
   );
+}
+
+function programBackend(
+  value: unknown,
+  path: string,
+): AppearanceProgramBackend {
+  if (value !== "canvas2d" && value !== "webgl2" && value !== "webgpu") {
+    throw new AppearanceProtocolError(
+      "must be canvas2d, webgl2, or webgpu",
+      path,
+    );
+  }
+  return value;
+}
+
+function programCode(value: unknown, path: string): string {
+  if (
+    typeof value !== "string" ||
+    value.trim().length === 0 ||
+    encoder.encode(value).byteLength > MAX_PUBLIC_APPEARANCE_PROGRAM_CODE_BYTES
+  ) {
+    throw new AppearanceProtocolError(
+      `must be a nonblank UTF-8 string of at most ${MAX_PUBLIC_APPEARANCE_PROGRAM_CODE_BYTES} bytes`,
+      path,
+    );
+  }
+  return value;
 }
 
 function profileBackground(
@@ -519,12 +523,13 @@ function profileBackground(
   revision: string,
   baseUrl: string,
   path: string,
+  profileId: string,
 ): PublicProfileBackground {
   const value = table(input, path);
-  if (value.kind !== "procedural") {
+  if (value.kind !== "program") {
     return background(input, revision, baseUrl, path) as Exclude<
       PublicProfileBackground,
-      PublicProfileProceduralBackground
+      PublicProgramBackground
     >;
   }
   knownKeys(
@@ -532,39 +537,27 @@ function profileBackground(
     [
       "kind",
       "preset",
-      "scene",
       "backend",
+      "code",
       "shade",
-      "seed",
       "fps",
       "renderScale",
     ],
     path,
   );
-  if (value.scene !== "aurora") {
+  const programPreset = preset(value.preset, `${path}.preset`);
+  if (programPreset !== profileId) {
     throw new AppearanceProtocolError(
-      "must be the built-in aurora scene",
-      `${path}.scene`,
-    );
-  }
-  if (
-    value.backend !== "auto" &&
-    value.backend !== "canvas2d" &&
-    value.backend !== "webgl2" &&
-    value.backend !== "webgpu"
-  ) {
-    throw new AppearanceProtocolError(
-      "must be auto, canvas2d, webgl2, or webgpu",
-      `${path}.backend`,
+      `must match the containing profile ID ${profileId}`,
+      `${path}.preset`,
     );
   }
   return Object.freeze({
-    kind: "procedural",
-    preset: preset(value.preset, `${path}.preset`),
-    scene: "aurora",
-    backend: value.backend,
+    kind: "program",
+    preset: programPreset,
+    backend: programBackend(value.backend, `${path}.backend`),
+    code: programCode(value.code, `${path}.code`),
     shade: numberInRange(value.shade, 0, 1, `${path}.shade`),
-    seed: numberInRange(value.seed, 0, 0xffff_ffff, `${path}.seed`, true),
     fps: numberInRange(value.fps, 1, 60, `${path}.fps`, true),
     renderScale: numberInRange(
       value.renderScale,
@@ -628,11 +621,96 @@ export function parsePublicAppearanceCatalog(
     const path = `catalog.profiles[${index}]`;
     const value = table(inputProfile, path);
     knownKeys(value, ["id", "label", "theme", "background"], path);
+    const id = preset(value.id, `${path}.id`);
+    return Object.freeze({
+      id,
+      label: profileLabel(value.label, `${path}.label`),
+      theme: theme(value.theme, `${path}.theme`),
+      background: profileBackground(
+        value.background,
+        revision,
+        baseUrl,
+        `${path}.background`,
+        id,
+      ),
+    });
+  });
+  const ids = profiles.map(({ id }) => id);
+  if (new Set(ids).size !== ids.length) {
+    throw new AppearanceProtocolError(
+      "must not contain duplicate profile IDs",
+      "catalog.profiles",
+    );
+  }
+  const defaultProfile = preset(
+    root.defaultProfile,
+    "catalog.defaultProfile",
+  );
+  if (!ids.includes(defaultProfile)) {
+    throw new AppearanceProtocolError(
+      "must name a profile in the catalog",
+      "catalog.defaultProfile",
+    );
+  }
+  const catalog = Object.freeze({
+    version: APPEARANCE_CATALOG_PROTOCOL_VERSION,
+    revision,
+    defaultProfile,
+    font: font(root.font, revision, baseUrl, "catalog.font"),
+    profiles: Object.freeze(profiles),
+  });
+  const serializedBytes = encoder.encode(JSON.stringify(catalog)).byteLength;
+  if (serializedBytes > MAX_PUBLIC_APPEARANCE_CATALOG_BYTES) {
+    throw new AppearanceProtocolError(
+      `serialized normalized catalog must contain at most ${MAX_PUBLIC_APPEARANCE_CATALOG_BYTES} UTF-8 bytes`,
+      "catalog",
+    );
+  }
+  return catalog;
+}
+
+/** Validate the static-only catalog retained for already-loaded v1 clients. */
+export function parseLegacyPublicAppearanceCatalog(
+  input: unknown,
+  baseUrl: string,
+): LegacyPublicAppearanceCatalog {
+  const root = table(input, "catalog");
+  knownKeys(
+    root,
+    ["version", "revision", "defaultProfile", "font", "profiles"],
+    "catalog",
+  );
+  if (root.version !== LEGACY_APPEARANCE_CATALOG_PROTOCOL_VERSION) {
+    throw new AppearanceProtocolError(
+      `must equal ${LEGACY_APPEARANCE_CATALOG_PROTOCOL_VERSION}`,
+      "catalog.version",
+    );
+  }
+  const revision = stringMatching(
+    root.revision,
+    REVISION,
+    "catalog.revision",
+    "a 64-character lowercase hexadecimal revision",
+  );
+  if (
+    !Array.isArray(root.profiles) ||
+    root.profiles.length === 0 ||
+    root.profiles.length > MAX_PUBLIC_APPEARANCE_PROFILES
+  ) {
+    throw new AppearanceProtocolError(
+      `must contain between 1 and ${MAX_PUBLIC_APPEARANCE_PROFILES} profiles`,
+      "catalog.profiles",
+    );
+  }
+  const profiles = root.profiles.map((inputProfile, index) => {
+    const path = `catalog.profiles[${index}]`;
+    const value = table(inputProfile, path);
+    knownKeys(value, ["id", "label", "theme", "background"], path);
     return Object.freeze({
       id: preset(value.id, `${path}.id`),
       label: profileLabel(value.label, `${path}.label`),
       theme: theme(value.theme, `${path}.theme`),
-      background: profileBackground(
+      background: background(
         value.background,
         revision,
         baseUrl,
@@ -658,12 +736,42 @@ export function parsePublicAppearanceCatalog(
     );
   }
   return Object.freeze({
-    version: APPEARANCE_CATALOG_PROTOCOL_VERSION,
+    version: LEGACY_APPEARANCE_CATALOG_PROTOCOL_VERSION,
     revision,
     defaultProfile,
     font: font(root.font, revision, baseUrl, "catalog.font"),
     profiles: Object.freeze(profiles),
   });
+}
+
+/** Project v2 program profiles into static theme-colored v1 profiles. */
+export function projectLegacyPublicAppearanceCatalog(
+  catalog: PublicAppearanceCatalog,
+  baseUrl: string,
+): LegacyPublicAppearanceCatalog {
+  return parseLegacyPublicAppearanceCatalog(
+    {
+      version: LEGACY_APPEARANCE_CATALOG_PROTOCOL_VERSION,
+      revision: catalog.revision,
+      defaultProfile: catalog.defaultProfile,
+      font: catalog.font,
+      profiles: catalog.profiles.map((profile) => ({
+        id: profile.id,
+        label: profile.label,
+        theme: profile.theme,
+        background:
+          profile.background.kind === "program"
+            ? {
+                kind: "solid",
+                preset: "solid",
+                shade: profile.background.shade,
+                color: profile.theme.background,
+              }
+            : profile.background,
+      })),
+    },
+    baseUrl,
+  );
 }
 
 /** Validate and copy the only appearance data that may cross into the browser. */

@@ -16,6 +16,7 @@ function appearanceShortcut(
     ctrlKey: true,
     defaultPrevented: false,
     getModifierState: () => false,
+    key: "A",
     metaKey: false,
     repeat: false,
     shiftKey: true,
@@ -26,6 +27,16 @@ function appearanceShortcut(
 describe("appearance profile shortcut", () => {
   it("recognizes the browser-owned chord without stealing AltGraph input", () => {
     expect(isAppearanceProfileShortcut(appearanceShortcut())).toBe(true);
+    expect(
+      isAppearanceProfileShortcut(
+        appearanceShortcut({ code: "KeyQ", key: "a" }),
+      ),
+    ).toBe(true);
+    expect(
+      isAppearanceProfileShortcut(
+        appearanceShortcut({ code: "KeyA", key: "q" }),
+      ),
+    ).toBe(false);
     expect(
       isAppearanceProfileShortcut(
         appearanceShortcut({ getModifierState: (key) => key === "AltGraph" }),

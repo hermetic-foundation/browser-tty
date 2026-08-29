@@ -18,7 +18,6 @@ import {
   type FontBundleManifest,
   type FontFaceName,
   type ThemeBundleManifest,
-  type ProceduralBackgroundBackend,
 } from "./bundle-schema.js";
 import {
   AppearanceImageMetadataError,
@@ -125,12 +124,6 @@ export type PublicBackgroundBundle =
       readonly asset: PublicAppearanceAsset;
       readonly muted: true;
       readonly poster?: PublicAppearanceAsset;
-    }
-  | {
-      readonly id: string;
-      readonly type: "procedural";
-      readonly preset: "aurora";
-      readonly backend: ProceduralBackgroundBackend;
     };
 
 export interface PublicThemeBundle {
@@ -669,12 +662,7 @@ async function publicBackgroundBundle(
       ...(poster === undefined ? {} : { poster }),
     });
   }
-  return Object.freeze({
-    id,
-    type: "procedural",
-    preset: manifest.preset,
-    backend: manifest.backend,
-  });
+  throw new Error("Unsupported background bundle manifest.");
 }
 
 function publicThemeBundle(

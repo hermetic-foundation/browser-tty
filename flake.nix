@@ -137,7 +137,38 @@
             '';
             buildPhase = ''
               runHook preBuild
-              npm run build
+              # importNpmLock's node_modules output is immutable, so its
+              # /usr/bin/env shebangs cannot be patched after linking it here.
+              # Invoke Vite through the selected Node interpreter and esbuild
+              # through either its JavaScript or native entry point. Different
+              # importNpmLock releases expose different esbuild forms.
+              node node_modules/vite/bin/vite.js build
+              run_esbuild() {
+                if test "$(head -c 2 node_modules/esbuild/bin/esbuild)" = '#!'; then
+                  node node_modules/esbuild/bin/esbuild "$@"
+                else
+                  node_modules/esbuild/bin/esbuild "$@"
+                fi
+              }
+              run_esbuild server/index.ts \
+                --bundle --platform=node --format=esm --minify \
+                --legal-comments=none --external:node-pty --external:vite \
+                --banner:js="import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" \
+                --outfile=dist/server/index.js
+              run_esbuild server/worker-main.ts \
+                --bundle --platform=node --format=esm --minify \
+                --legal-comments=none --external:node-pty \
+                --banner:js="import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" \
+                --outfile=dist/server/worker-main.js
+              run_esbuild launcher/index.ts \
+                --bundle --platform=node --format=esm --minify \
+                --legal-comments=none --outfile=dist/launcher/index.js
+              run_esbuild launcher/worker-launcher.ts \
+                --bundle --platform=node --format=esm --minify \
+                --legal-comments=none --outfile=dist/launcher/worker-launcher.js
+              run_esbuild launcher/gateway-supervisor.ts \
+                --bundle --platform=node --format=esm --minify \
+                --legal-comments=none --outfile=dist/launcher/gateway-supervisor.js
               cmp "$BROWSER_TTY_WTERM_WASM" dist/client/wterm.wasm
               runHook postBuild
             '';
@@ -205,6 +236,16 @@
               type = "solid"
               color = "#102030"
             '';
+          profileProgramCode = ''
+            export default function ({ canvas, context, theme }) {
+              return {
+                frame() {
+                  context.fillStyle = theme.background;
+                  context.fillRect(0, 0, canvas.width, canvas.height);
+                },
+              };
+            }
+          '';
           appearanceProfile = pkgs.buildEnv {
             name = "browser-tty-appearance-profile";
             paths = [
@@ -231,6 +272,19 @@
           evaluatedModuleConfig = settings:
             (evaluatedModule settings)
               .config.environment.etc."xdg/browser-tty/config.toml".source;
+          moduleWithoutSettings = nixpkgs.lib.nixosSystem {
+            inherit system;
+            modules = [
+              self.nixosModules.default
+              {
+                system.stateVersion = "26.05";
+                services.browser-tty.enable = true;
+              }
+            ];
+          };
+          omittedModuleHasAppearanceConfig = builtins.hasAttr
+            "xdg/browser-tty/config.toml"
+            moduleWithoutSettings.config.environment.etc;
           legacyModuleAppearanceConfig = evaluatedModuleConfig {
             version = 1;
             terminal.font.size = 13;
@@ -240,17 +294,27 @@
             };
           };
           defaultModuleAppearanceConfig = evaluatedModuleConfig { };
-          profileModuleAppearanceConfig = evaluatedModuleConfig {
+          versionTwoModuleAppearanceConfig = evaluatedModuleConfig {
             version = 2;
             appearance = {
-              default_profile = "gpu";
+              default_profile = "classic";
+              profiles.classic.label = "Classic";
+            };
+          };
+          profileModuleAppearanceConfig = evaluatedModuleConfig {
+            version = 3;
+            appearance = {
+              default_profile = "canvas";
               profiles = {
-                gpu = {
-                  label = "GPU Aurora";
+                canvas = {
+                  label = "Canvas Program";
                   theme = "default";
                   background = {
-                    preset = "aurora-webgpu";
                     fps = 24;
+                    program = {
+                      backend = "canvas2d";
+                      code = profileProgramCode;
+                    };
                   };
                 };
               };
@@ -297,6 +361,65 @@
             ((evaluatedModule {
               version = 2;
               appearance.profiles.default.label = "line\nbreak";
+            }).config.system.build.toplevel.drvPath);
+          invalidVersionTwoProgram = builtins.tryEval
+            ((evaluatedModule {
+              version = 2;
+              appearance = {
+                default_profile = "program";
+                profiles.program.background.program = {
+                  backend = "canvas2d";
+                  code = profileProgramCode;
+                };
+              };
+            }).config.system.build.toplevel.drvPath);
+          invalidPresetAndProgram = builtins.tryEval
+            ((evaluatedModule {
+              version = 3;
+              appearance = {
+                default_profile = "program";
+                profiles.program.background = {
+                  preset = "solid";
+                  program = {
+                    backend = "webgl2";
+                    code = profileProgramCode;
+                  };
+                };
+              };
+            }).config.system.build.toplevel.drvPath);
+          invalidBlankProgram = builtins.tryEval
+            ((evaluatedModule {
+              version = 3;
+              appearance = {
+                default_profile = "program";
+                profiles.program.background.program = {
+                  backend = "webgpu";
+                  code = " \n\t ";
+                };
+              };
+            }).config.system.build.toplevel.drvPath);
+          invalidOversizedProgram = builtins.tryEval
+            ((evaluatedModule {
+              version = 3;
+              appearance = {
+                default_profile = "program";
+                profiles.program.background.program = {
+                  backend = "canvas2d";
+                  code = builtins.concatStringsSep ""
+                    (builtins.genList (_index: "x") (128 * 1024 + 1));
+                };
+              };
+            }).config.system.build.toplevel.drvPath);
+          invalidProgramBackend = builtins.tryEval
+            ((evaluatedModule {
+              version = 3;
+              appearance = {
+                default_profile = "program";
+                profiles.program.background.program = {
+                  backend = "auto";
+                  code = profileProgramCode;
+                };
+              };
             }).config.system.build.toplevel.drvPath);
           playwrightBrowsers = pkgs.playwright-driver.selectBrowsers {
             withChromium = true;
@@ -473,17 +596,24 @@
           '' [ ];
           e2e = e2eCheck;
           appearance-module-config =
+            assert !omittedModuleHasAppearanceConfig;
             assert !invalidLegacyProfileSettings.success;
             assert !invalidMissingDefaultProfile.success;
             assert !invalidExcessProfiles.success;
             assert !invalidProfileId.success;
             assert !invalidProfileLabel.success;
+            assert !invalidVersionTwoProgram.success;
+            assert !invalidPresetAndProgram.success;
+            assert !invalidBlankProgram.success;
+            assert !invalidOversizedProgram.success;
+            assert !invalidProgramBackend.success;
             pkgs.runCommand
               "browser-tty-appearance-module-config-check"
               { }
               ''
                 legacy=${legacyModuleAppearanceConfig}
                 defaults=${defaultModuleAppearanceConfig}
+                version_two=${versionTwoModuleAppearanceConfig}
                 profiles=${profileModuleAppearanceConfig}
 
                 grep -Fx 'version = 1' "$legacy"
@@ -492,19 +622,28 @@
                 ! grep -F 'default_profile' "$legacy"
                 ! grep -F '[appearance.profiles' "$legacy"
 
-                grep -Fx 'version = 2' "$defaults"
+                grep -Fx 'version = 2' "$version_two"
+                grep -Fx 'default_profile = "classic"' "$version_two"
+                grep -Fx '[appearance.profiles.classic]' "$version_two"
+                grep -Fx 'label = "Classic"' "$version_two"
+                ! grep -F 'program' "$version_two"
+
+                grep -Fx 'version = 3' "$defaults"
                 grep -Fx 'default_profile = "default"' "$defaults"
                 grep -Fx '[appearance.profiles.default]' "$defaults"
                 grep -Fx 'label = "Default"' "$defaults"
                 ! grep -F 'null' "$defaults"
 
-                grep -Fx 'version = 2' "$profiles"
-                grep -Fx 'default_profile = "gpu"' "$profiles"
-                grep -Fx '[appearance.profiles.gpu]' "$profiles"
-                grep -Fx 'label = "GPU Aurora"' "$profiles"
-                grep -Fx '[appearance.profiles.gpu.background]' "$profiles"
-                grep -Fx 'preset = "aurora-webgpu"' "$profiles"
+                grep -Fx 'version = 3' "$profiles"
+                grep -Fx 'default_profile = "canvas"' "$profiles"
+                grep -Fx '[appearance.profiles.canvas]' "$profiles"
+                grep -Fx 'label = "Canvas Program"' "$profiles"
+                grep -Fx '[appearance.profiles.canvas.background]' "$profiles"
                 grep -Fx 'fps = 24' "$profiles"
+                grep -Fx '[appearance.profiles.canvas.background.program]' "$profiles"
+                grep -Fx 'backend = "canvas2d"' "$profiles"
+                grep -F 'export default function ({ canvas, context, theme }) {' "$profiles"
+                grep -F 'context.fillRect(0, 0, canvas.width, canvas.height);' "$profiles"
                 ! grep -F '[appearance.profiles.default]' "$profiles"
                 test "$(grep -c '^shade = ' "$profiles")" -eq 1
                 ! grep -F 'null' "$profiles"
@@ -532,7 +671,7 @@
                 command = "${pkgs.bashInteractive}/bin/bash";
                 assetPackages = [ profileAppearanceAsset ];
                 settings = {
-                  version = 2;
+                  version = 3;
                   terminal.font = {
                     size = 16;
                     line_height = 1.25;
@@ -548,13 +687,16 @@
                     };
                     profiles = {
                       "system-solid".label = "System Solid";
-                      "system-gpu" = {
-                        label = "System GPU";
+                      "system-canvas" = {
+                        label = "System Canvas";
                         background = {
-                          preset = "aurora-webgpu";
                           shade = 0.64;
                           fps = 20;
                           render_scale = 0.6;
+                          program = {
+                            backend = "canvas2d";
+                            code = profileProgramCode;
+                          };
                         };
                       };
                     };
@@ -568,24 +710,68 @@
               };
               environment.systemPackages = [ pkgs.curl pkgs.jq pkgs.iproute2 ];
             };
+            nodes.defaults = { pkgs, ... }: {
+              imports = [ self.nixosModules.default ];
+              services.browser-tty = {
+                enable = true;
+                package = self.packages.${system}.default;
+                command = "${pkgs.bashInteractive}/bin/bash";
+              };
+              users.users.terminal = {
+                isNormalUser = true;
+                uid = 1000;
+                linger = true;
+              };
+              environment.systemPackages = [ pkgs.jq ];
+            };
             testScript = ''
               assert "${e2eCheck}"
-              start_all()
+              defaults.start()
+              defaults.wait_for_unit("multi-user.target")
+              defaults.wait_for_unit("user@1000.service")
+              defaults.fail("test -e /etc/xdg/browser-tty/config.toml")
+              defaults.fail("test -e /home/terminal/.config/browser-tty/config.toml")
+              defaults.succeed("systemctl --machine=terminal@ --user start browser-tty.service")
+              defaults.wait_until_succeeds("test -s /run/user/1000/browser-tty/endpoint.json", timeout=10)
+              defaults.succeed("test -f /home/terminal/.config/browser-tty/config.toml")
+              defaults.succeed("test $(stat -c %a /home/terminal/.config/browser-tty) = 700")
+              defaults.succeed("test $(stat -c %a /home/terminal/.config/browser-tty/config.toml) = 600")
+              defaults.succeed("test $(stat -c %u /home/terminal/.config/browser-tty/config.toml) = 1000")
+              defaults.succeed("grep -Fx '# Created by browser-tty on first start; never overwritten automatically.' /home/terminal/.config/browser-tty/config.toml")
+              defaults.succeed("grep -Fx 'version = 3' /home/terminal/.config/browser-tty/config.toml")
+              defaults.succeed("grep -Fx 'size = 14' /home/terminal/.config/browser-tty/config.toml")
+              defaults.succeed("runuser -u terminal -- sed -i 's/size = 14/size = 18/' /home/terminal/.config/browser-tty/config.toml")
+              defaults.succeed("systemctl --machine=terminal@ --user restart browser-tty.service")
+              defaults.wait_until_succeeds("test -s /run/user/1000/browser-tty/endpoint.json", timeout=10)
+              defaults.succeed("grep -Fx 'size = 18' /home/terminal/.config/browser-tty/config.toml")
+              defaults.succeed("runuser -u terminal -- env -i HOME=/home/terminal USER=terminal LOGNAME=terminal PATH=/run/current-system/sw/bin XDG_CONFIG_HOME=/home/terminal/.config XDG_CONFIG_DIRS=/etc/xdg XDG_DATA_HOME=/home/terminal/.local/share XDG_DATA_DIRS=/run/current-system/sw/share:/usr/local/share:/usr/share browser-tty config dump --json > /tmp/browser-tty-user-default.json")
+              defaults.succeed("jq -e '.version == 3 and .terminal.font.size == 18 and .appearance.default_profile == \"default\" and .appearance.background.preset == \"solid\"' /tmp/browser-tty-user-default.json")
+              defaults.succeed("systemctl --machine=terminal@ --user stop browser-tty.service")
+              defaults.wait_until_succeeds("test ! -e /run/user/1000/browser-tty", timeout=10)
+              defaults.shutdown()
+
+              machine.start()
               machine.wait_for_unit("multi-user.target")
               machine.wait_for_unit("user@1000.service")
               machine.succeed("test -f /etc/xdg/browser-tty/config.toml")
-              machine.succeed("grep -Fx 'version = 2' /etc/xdg/browser-tty/config.toml")
+              machine.succeed("grep -Fx 'version = 3' /etc/xdg/browser-tty/config.toml")
               machine.succeed("grep -Fx 'default_profile = \"system-solid\"' /etc/xdg/browser-tty/config.toml")
               machine.succeed("grep -Fx '[appearance.profiles.system-solid]' /etc/xdg/browser-tty/config.toml")
               machine.succeed("grep -Fx 'label = \"System Solid\"' /etc/xdg/browser-tty/config.toml")
-              machine.succeed("grep -Fx '[appearance.profiles.system-gpu]' /etc/xdg/browser-tty/config.toml")
-              machine.succeed("grep -Fx 'label = \"System GPU\"' /etc/xdg/browser-tty/config.toml")
-              machine.succeed("grep -Fx '[appearance.profiles.system-gpu.background]' /etc/xdg/browser-tty/config.toml")
-              machine.succeed("grep -Fx 'preset = \"aurora-webgpu\"' /etc/xdg/browser-tty/config.toml")
+              machine.succeed("grep -Fx '[appearance.profiles.system-canvas]' /etc/xdg/browser-tty/config.toml")
+              machine.succeed("grep -Fx 'label = \"System Canvas\"' /etc/xdg/browser-tty/config.toml")
+              machine.succeed("grep -Fx '[appearance.profiles.system-canvas.background]' /etc/xdg/browser-tty/config.toml")
+              machine.succeed("grep -Fx '[appearance.profiles.system-canvas.background.program]' /etc/xdg/browser-tty/config.toml")
+              machine.succeed("grep -Fx 'backend = \"canvas2d\"' /etc/xdg/browser-tty/config.toml")
+              machine.succeed("grep -F 'export default function ({ canvas, context, theme }) {' /etc/xdg/browser-tty/config.toml")
               machine.succeed("test -f /run/current-system/sw/share/browser-tty/backgrounds/profile-solid/background.toml")
-              machine.succeed("test -f /run/current-system/sw/share/browser-tty/backgrounds/aurora-webgpu/background.toml")
+              machine.succeed("test -f /run/current-system/sw/share/browser-tty/backgrounds/solid/background.toml")
+              machine.fail("test -e /run/current-system/sw/share/browser-tty/backgrounds/aurora/background.toml")
+              machine.fail("test -e /run/current-system/sw/share/browser-tty/backgrounds/aurora-canvas2d/background.toml")
+              machine.fail("test -e /run/current-system/sw/share/browser-tty/backgrounds/aurora-webgl2/background.toml")
+              machine.fail("test -e /run/current-system/sw/share/browser-tty/backgrounds/aurora-webgpu/background.toml")
               machine.succeed("BROWSER_TTY_SYSTEM_DATA_ROOT=/run/current-system/sw/share/browser-tty browser-tty config dump --json > /tmp/browser-tty-system-config.json")
-              machine.succeed("jq -e '.version == 2 and .terminal.font.size == 16 and .terminal.font.line_height == 1.25 and .terminal.font.features == [\"liga\"] and .appearance.default_profile == \"system-solid\" and .appearance.background.preset == \"profile-solid\" and .appearance.background.shade == 0.72 and .appearance.background.fps == 24 and .appearance.background.render_scale == 0.5 and .appearance.profiles[\"system-solid\"].label == \"System Solid\" and .appearance.profiles[\"system-gpu\"].label == \"System GPU\" and .appearance.profiles[\"system-gpu\"].background.preset == \"aurora-webgpu\" and .appearance.profiles[\"system-gpu\"].background.shade == 0.64' /tmp/browser-tty-system-config.json")
+              machine.succeed("jq -e '.version == 3 and .terminal.font.size == 16 and .terminal.font.line_height == 1.25 and .terminal.font.features == [\"liga\"] and .appearance.default_profile == \"system-solid\" and .appearance.background.preset == \"profile-solid\" and .appearance.background.shade == 0.72 and .appearance.background.fps == 24 and .appearance.background.render_scale == 0.5 and .appearance.profiles[\"system-solid\"].label == \"System Solid\" and .appearance.profiles[\"system-canvas\"].label == \"System Canvas\" and .appearance.profiles[\"system-canvas\"].background.program.backend == \"canvas2d\" and (.appearance.profiles[\"system-canvas\"].background.program.code | contains(\"export default function\")) and .appearance.profiles[\"system-canvas\"].background.shade == 0.64' /tmp/browser-tty-system-config.json")
               machine.succeed("BROWSER_TTY_SYSTEM_DATA_ROOT=/run/current-system/sw/share/browser-tty browser-tty config paths --json > /tmp/browser-tty-paths.json")
               machine.succeed("jq -e '.dataRoots | index(\"/run/current-system/sw/share/browser-tty\") != null and .[-1] != \"/run/current-system/sw/share/browser-tty\"' /tmp/browser-tty-paths.json")
               machine.fail("test -e /home/terminal/.config/browser-tty/config.toml")
@@ -594,23 +780,23 @@
               machine.fail("test -e /home/terminal/.config/browser-tty/config.toml")
               machine.succeed("endpoint=/run/user/1000/browser-tty/endpoint.json; port=$(jq -r .port $endpoint); token=$(jq -r .token $endpoint); nonce=$(jq -r .nonce $endpoint); curl -fsS -H \"Authorization: Bearer $token\" -H \"X-Browser-TTY-Nonce: $nonce\" http://127.0.0.1:$port/api/v1/appearance > /tmp/browser-tty-system-live-appearance.json")
               machine.succeed("jq -e '.font.preset == \"jetbrains-mono-nerd\" and .font.size == 16 and .theme.preset == \"default\" and .background.preset == \"profile-solid\" and .background.shade == 0.72' /tmp/browser-tty-system-live-appearance.json")
-              machine.succeed("endpoint=/run/user/1000/browser-tty/endpoint.json; port=$(jq -r .port $endpoint); token=$(jq -r .token $endpoint); curl -fsS -H \"Authorization: Bearer $token\" http://127.0.0.1:$port/api/v1/appearance/catalog > /tmp/browser-tty-system-live-catalog.json")
-              machine.succeed("jq -e '.defaultProfile == \"system-solid\" and (.profiles | length) == 2 and any(.profiles[]; .id == \"system-solid\" and .label == \"System Solid\" and .background.preset == \"profile-solid\" and .background.shade == 0.72) and any(.profiles[]; .id == \"system-gpu\" and .label == \"System GPU\" and .theme.preset == \"default\" and .background.kind == \"procedural\" and .background.preset == \"aurora-webgpu\" and .background.scene == \"aurora\" and .background.backend == \"webgpu\")' /tmp/browser-tty-system-live-catalog.json")
+              machine.succeed("endpoint=/run/user/1000/browser-tty/endpoint.json; port=$(jq -r .port $endpoint); token=$(jq -r .token $endpoint); curl -fsS -H \"Authorization: Bearer $token\" http://127.0.0.1:$port/api/v2/appearance/catalog > /tmp/browser-tty-system-live-catalog.json")
+              machine.succeed("jq -e '.defaultProfile == \"system-solid\" and (.profiles | length) == 2 and any(.profiles[]; .id == \"system-solid\" and .label == \"System Solid\" and .background.preset == \"profile-solid\" and .background.shade == 0.72) and any(.profiles[]; .id == \"system-canvas\" and .label == \"System Canvas\" and .theme.preset == \"default\" and .background.kind == \"program\" and .background.preset == \"system-canvas\" and .background.backend == \"canvas2d\" and (.background.code | contains(\"export default function\")))' /tmp/browser-tty-system-live-catalog.json")
               machine.fail("grep -E '/nix/store|/home/|/run/current-system' /tmp/browser-tty-system-live-catalog.json")
               machine.succeed("systemctl --machine=terminal@ --user stop browser-tty.service")
               machine.wait_until_succeeds("test ! -e /run/user/1000/browser-tty", timeout=10)
               machine.succeed("install -d -m 0700 -o terminal -g users /home/terminal/.config/browser-tty")
               machine.succeed("printf 'version = 1\\n[appearance.background]\\nshade = 0.91\\n' > /home/terminal/.config/browser-tty/config.toml; chown terminal:users /home/terminal/.config/browser-tty/config.toml")
               machine.succeed("runuser -u terminal -- env -i HOME=/home/terminal USER=terminal LOGNAME=terminal PATH=/run/current-system/sw/bin XDG_CONFIG_HOME=/home/terminal/.config XDG_CONFIG_DIRS=/etc/xdg XDG_DATA_HOME=/home/terminal/.local/share XDG_DATA_DIRS=/run/current-system/sw/share:/usr/local/share:/usr/share BROWSER_TTY_SYSTEM_DATA_ROOT=/run/current-system/sw/share/browser-tty browser-tty config dump --json > /tmp/browser-tty-user-config.json")
-              machine.succeed("jq -e '.version == 2 and .terminal.font.size == 16 and .appearance.default_profile == \"system-solid\" and .appearance.background.preset == \"profile-solid\" and .appearance.background.shade == 0.91 and .appearance.profiles[\"system-gpu\"].background.shade == 0.64' /tmp/browser-tty-user-config.json")
+              machine.succeed("jq -e '.version == 3 and .terminal.font.size == 16 and .appearance.default_profile == \"system-solid\" and .appearance.background.preset == \"profile-solid\" and .appearance.background.shade == 0.91 and .appearance.profiles[\"system-canvas\"].background.shade == 0.64 and .appearance.profiles[\"system-canvas\"].background.program.backend == \"canvas2d\"' /tmp/browser-tty-user-config.json")
               machine.succeed("systemctl --machine=terminal@ --user start browser-tty.service")
               machine.wait_until_succeeds("test -s /run/user/1000/browser-tty/endpoint.json")
               machine.succeed("pid=$(systemctl --machine=terminal@ --user show browser-tty.service -p MainPID --value); tr '\\0' '\\n' < /proc/$pid/environ | grep -Fx 'BROWSER_TTY_SYSTEM_DATA_ROOT=/run/current-system/sw/share/browser-tty'")
               machine.succeed("endpoint=/run/user/1000/browser-tty/endpoint.json; port=$(jq -r .port $endpoint); token=$(jq -r .token $endpoint); nonce=$(jq -r .nonce $endpoint); curl -fsS -H \"Authorization: Bearer $token\" -H \"X-Browser-TTY-Nonce: $nonce\" http://127.0.0.1:$port/api/v1/appearance > /tmp/browser-tty-live-appearance.json")
               machine.succeed("jq -e '.font.preset == \"jetbrains-mono-nerd\" and .font.size == 16 and (.font.faces | length) == 4 and .theme.preset == \"default\" and .background.preset == \"profile-solid\" and .background.shade == 0.91' /tmp/browser-tty-live-appearance.json")
               machine.fail("grep -E '/nix/store|/home/|/run/current-system' /tmp/browser-tty-live-appearance.json")
-              machine.succeed("endpoint=/run/user/1000/browser-tty/endpoint.json; port=$(jq -r .port $endpoint); token=$(jq -r .token $endpoint); curl -fsS -H \"Authorization: Bearer $token\" http://127.0.0.1:$port/api/v1/appearance/catalog > /tmp/browser-tty-live-catalog.json")
-              machine.succeed("jq -e '.defaultProfile == \"system-solid\" and any(.profiles[]; .id == \"system-solid\" and .background.shade == 0.91) and any(.profiles[]; .id == \"system-gpu\" and .background.shade == 0.64)' /tmp/browser-tty-live-catalog.json")
+              machine.succeed("endpoint=/run/user/1000/browser-tty/endpoint.json; port=$(jq -r .port $endpoint); token=$(jq -r .token $endpoint); curl -fsS -H \"Authorization: Bearer $token\" http://127.0.0.1:$port/api/v2/appearance/catalog > /tmp/browser-tty-live-catalog.json")
+              machine.succeed("jq -e '.defaultProfile == \"system-solid\" and any(.profiles[]; .id == \"system-solid\" and .background.shade == 0.91) and any(.profiles[]; .id == \"system-canvas\" and .background.kind == \"program\" and .background.backend == \"canvas2d\" and .background.shade == 0.64)' /tmp/browser-tty-live-catalog.json")
               machine.succeed("endpoint=/run/user/1000/browser-tty/endpoint.json; port=$(jq -r .port $endpoint); token=$(jq -r .token $endpoint); nonce=$(jq -r .nonce $endpoint); asset=$(jq -r '.font.faces[0].url' /tmp/browser-tty-live-appearance.json); curl -fsS -D /tmp/browser-tty-font-headers -o /tmp/browser-tty-font.woff2 -H \"Authorization: Bearer $token\" -H \"X-Browser-TTY-Nonce: $nonce\" http://127.0.0.1:$port$asset; test -s /tmp/browser-tty-font.woff2; grep -i '^content-type: font/woff2' /tmp/browser-tty-font-headers")
               machine.succeed(
                 "pid=$(systemctl --machine=terminal@ --user show browser-tty.service -p MainPID --value); "

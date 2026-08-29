@@ -18,10 +18,20 @@ import {
 } from "./asset-registry.js";
 import type { LoadedAppearanceConfig } from "./config-loader.js";
 import type {
+  AppearanceProgramSettings,
   AppearanceProfileSettings,
   AppearanceSettings,
   BackgroundSettings,
 } from "./schema.js";
+
+type ResolvedProfileBackgroundSettings =
+  | BackgroundSettings
+  | {
+      readonly program: AppearanceProgramSettings;
+      readonly shade: number;
+      readonly fps: number;
+      readonly renderScale: number;
+    };
 
 export type AppearanceResolutionErrorCode =
   | "background-not-found"
@@ -95,12 +105,7 @@ function backgroundMaterial(background: PublicBackgroundBundle): object {
       muted: true,
     };
   }
-  return {
-    id: background.id,
-    type: background.type,
-    preset: background.preset,
-    backend: background.backend,
-  };
+  throw new Error("Unsupported background bundle.");
 }
 
 function themeMaterial(theme: PublicThemeBundle): object {
@@ -113,6 +118,23 @@ function themeMaterial(theme: PublicThemeBundle): object {
     border: theme.border,
     palette: [...theme.palette],
   };
+}
+
+function resolvedBackgroundMaterial(
+  settings: ResolvedProfileBackgroundSettings,
+  bundle: PublicBackgroundBundle | undefined,
+): object {
+  if ("program" in settings) {
+    return {
+      type: "program",
+      backend: settings.program.backend,
+      code: settings.program.code,
+    };
+  }
+  if (bundle === undefined) {
+    throw new Error("Resolved preset background has no registered bundle.");
+  }
+  return backgroundMaterial(bundle);
 }
 
 function digest(value: unknown): string {
@@ -128,22 +150,50 @@ function assetUrl(revision: string, asset: PublicAppearanceAsset): string {
 function resolvedProfileSettings(
   settings: AppearanceSettings,
   profile: AppearanceProfileSettings,
-): { readonly theme: string; readonly background: BackgroundSettings } {
+): {
+  readonly theme: string;
+  readonly background: ResolvedProfileBackgroundSettings;
+} {
+  const override = profile.background;
+  const numeric = {
+    shade: override?.shade ?? settings.appearance.background.shade,
+    fps: override?.fps ?? settings.appearance.background.fps,
+    renderScale:
+      override?.renderScale ?? settings.appearance.background.renderScale,
+  };
   return {
     theme: profile.theme ?? settings.appearance.theme,
-    background: {
-      ...settings.appearance.background,
-      ...profile.background,
-    },
+    background:
+      override?.program === undefined
+        ? {
+            preset: override?.preset ?? settings.appearance.background.preset,
+            ...numeric,
+          }
+        : { program: override.program, ...numeric },
   };
 }
 
 function backgroundSnapshot(
   revision: string,
-  settings: BackgroundSettings,
-  bundle: PublicBackgroundBundle,
+  profileId: string,
+  settings: ResolvedProfileBackgroundSettings,
+  bundle: PublicBackgroundBundle | undefined,
 ): PublicProfileBackground {
   const shade = settings.shade;
+  if ("program" in settings) {
+    return {
+      kind: "program",
+      preset: profileId,
+      backend: settings.program.backend,
+      code: settings.program.code,
+      shade,
+      fps: settings.fps,
+      renderScale: settings.renderScale,
+    };
+  }
+  if (bundle === undefined) {
+    throw new Error("Resolved preset background has no registered bundle.");
+  }
   if (bundle.type === "solid") {
     return {
       kind: "solid",
@@ -176,16 +226,7 @@ function backgroundSnapshot(
       muted: true,
     };
   }
-  return {
-    kind: "procedural",
-    preset: bundle.id,
-    scene: "aurora",
-    backend: bundle.backend,
-    shade,
-    seed: Number.parseInt(digest(backgroundMaterial(bundle)).slice(0, 8), 16),
-    fps: settings.fps,
-    renderScale: settings.renderScale,
-  };
+  throw new Error("Unsupported background bundle.");
 }
 
 function publicTheme(theme: PublicThemeBundle): object {
@@ -259,14 +300,17 @@ export function resolveAppearanceCatalog(
           ? "appearance.theme"
           : `appearance.profiles.${id}.theme`,
       );
-      const background = requiredBundle(
-        registry.publicSnapshot.backgrounds,
-        inherited.background.preset,
-        "background-not-found",
-        profile.background?.preset === undefined
-          ? "appearance.background.preset"
-          : `appearance.profiles.${id}.background.preset`,
-      );
+      const background =
+        "program" in inherited.background
+          ? undefined
+          : requiredBundle(
+              registry.publicSnapshot.backgrounds,
+              inherited.background.preset,
+              "background-not-found",
+              profile.background?.preset === undefined
+                ? "appearance.background.preset"
+                : `appearance.profiles.${id}.background.preset`,
+            );
       return {
         id,
         label: profile.label ?? id,
@@ -288,7 +332,10 @@ export function resolveAppearanceCatalog(
       label: profile.label,
       settings: profile.inherited,
       theme: themeMaterial(profile.theme),
-      background: backgroundMaterial(profile.background),
+      background: resolvedBackgroundMaterial(
+        profile.inherited.background,
+        profile.background,
+      ),
     })),
   };
   const revision = digest(material);
@@ -303,6 +350,7 @@ export function resolveAppearanceCatalog(
       theme: publicTheme(profile.theme),
       background: backgroundSnapshot(
         revision,
+        profile.id,
         profile.inherited.background,
         profile.background,
       ),
@@ -322,15 +370,13 @@ export function legacyAppearanceSnapshot(
     throw new Error("resolved appearance catalog has no default profile");
   }
   const background =
-    selected.background.kind !== "procedural"
+    selected.background.kind !== "program"
       ? selected.background
       : {
-          kind: "procedural" as const,
-          preset: "aurora" as const,
+          kind: "solid" as const,
+          preset: "solid",
           shade: selected.background.shade,
-          seed: selected.background.seed,
-          fps: selected.background.fps,
-          renderScale: selected.background.renderScale,
+          color: selected.theme.background,
         };
   return parsePublicAppearanceSnapshot(
     {

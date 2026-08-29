@@ -153,11 +153,6 @@ describe("appearance asset registry", () => {
       "flat",
       'version = 1\ntype = "solid"\ncolor = "#101820"\n',
     );
-    await backgroundBundle(
-      root,
-      "aurora",
-      'version = 2\ntype = "procedural"\npreset = "aurora"\nbackend = "webgpu"\n',
-    );
     const theme = join(root, "themes", "night");
     await mkdir(theme, { recursive: true });
     await writeFile(
@@ -177,7 +172,6 @@ palette = [${PALETTE}]
       "terminal-font",
     ]);
     expect(registry.publicSnapshot.backgrounds.map(({ id }) => id)).toEqual([
-      "aurora",
       "flat",
       "motion",
       "still",
@@ -187,13 +181,6 @@ palette = [${PALETTE}]
       ({ id }) => id === "motion",
     );
     expect(motion).toMatchObject({ type: "video", muted: true });
-    expect(
-      registry.publicSnapshot.backgrounds.find(({ id }) => id === "aurora"),
-    ).toMatchObject({
-      type: "procedural",
-      preset: "aurora",
-      backend: "webgpu",
-    });
     const serialized = JSON.stringify(registry.publicSnapshot);
     expect(serialized).not.toContain(root);
     expect(serialized).not.toContain("canonicalPath");
@@ -209,6 +196,19 @@ palette = [${PALETTE}]
     expect(face).toBeDefined();
     expect(registry.getAsset(face!.id)?.canonicalPath).toContain(root);
     expect(registry.assetCount).toBe(7);
+  });
+
+  it("rejects legacy procedural manifests instead of registering baked code", async () => {
+    const root = await temporaryRoot();
+    await backgroundBundle(
+      root,
+      "legacy-procedural",
+      'version = 2\ntype = "procedural"\npreset = "aurora"\nbackend = "webgpu"\n',
+    );
+
+    await expect(buildAppearanceAssetRegistry([root])).rejects.toMatchObject({
+      code: "bundle-invalid",
+    });
   });
 
   it("uses the first complete bundle without merging lower-root files", async () => {

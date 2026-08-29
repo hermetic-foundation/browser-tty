@@ -15,10 +15,29 @@ export function appearanceCookie(token: string): {
   return { name: `browser_tty_appearance_${nameDigest}`, value };
 }
 
-export function appearanceCookieHeader(token: string, secure: boolean): string {
+function appearanceCookieHeaderForPath(
+  token: string,
+  secure: boolean,
+  path: "/api/v1/appearance" | "/api/v2/appearance",
+): string {
   const cookie = appearanceCookie(token);
   return (
-    `${cookie.name}=${cookie.value}; Path=/api/v1/appearance; ` +
+    `${cookie.name}=${cookie.value}; Path=${path}; ` +
     `HttpOnly; SameSite=Strict${secure ? "; Secure" : ""}`
   );
+}
+
+export function appearanceCookieHeader(token: string, secure: boolean): string {
+  return appearanceCookieHeaderForPath(token, secure, "/api/v1/appearance");
+}
+
+/** Issue equal, narrowly scoped cookies for both catalog route generations. */
+export function appearanceCookieHeaders(
+  token: string,
+  secure: boolean,
+): readonly [string, string] {
+  return Object.freeze([
+    appearanceCookieHeaderForPath(token, secure, "/api/v1/appearance"),
+    appearanceCookieHeaderForPath(token, secure, "/api/v2/appearance"),
+  ]);
 }

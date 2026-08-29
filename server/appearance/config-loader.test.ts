@@ -158,7 +158,7 @@ default_profile = "work"
 label = "Work"
 theme = "work-theme"
 [appearance.profiles.work.background]
-preset = "aurora-webgpu"
+preset = "work-motion"
 `,
     );
     const options = {
@@ -172,7 +172,7 @@ preset = "aurora-webgpu"
     };
     const loaded = await loadAppearanceConfig(options);
     expect(loaded.settings).toMatchObject({
-      version: 2,
+      version: 3,
       appearance: {
         theme: "system-theme",
         background: { shade: 0.8 },
@@ -181,7 +181,7 @@ preset = "aurora-webgpu"
           work: {
             label: "Work",
             theme: "work-theme",
-            background: { preset: "aurora-webgpu" },
+            background: { preset: "work-motion" },
           },
         },
         profilesExplicit: true,
@@ -215,6 +215,62 @@ default_profile = "missing"
       configPath: userPath,
       keyPath: "config.appearance.default_profile",
     });
+  });
+
+  it("attributes an atomic version 3 program and independent numeric override", async () => {
+    const root = await temporaryDirectory();
+    const system = join(root, "system");
+    const user = join(root, "user");
+    const code = "export default () => ({ frame() {} });\n";
+    const systemPath = await writeXdgConfig(
+      system,
+      `version = 3
+[appearance]
+default_profile = "gpu"
+[appearance.profiles.gpu]
+label = "GPU"
+[appearance.profiles.gpu.background]
+fps = 24
+[appearance.profiles.gpu.background.program]
+backend = "webgpu"
+code = ${JSON.stringify(code)}
+`,
+    );
+    const userPath = await writeXdgConfig(
+      user,
+      `version = 3
+[appearance.profiles.gpu.background]
+shade = 0.72
+`,
+    );
+
+    const loaded = await loadAppearanceConfig({
+      environment: {
+        HOME: join(root, "home"),
+        XDG_CONFIG_DIRS: system,
+        XDG_CONFIG_HOME: user,
+        XDG_DATA_DIRS: join(root, "data-system"),
+        XDG_DATA_HOME: join(root, "data-user"),
+      },
+    });
+    expect(loaded.settings.appearance.profiles.gpu?.background).toEqual({
+      program: { backend: "webgpu", code },
+      shade: 0.72,
+      fps: 24,
+    });
+    expect(
+      loaded.provenance.values[
+        "appearance.profiles.gpu.background.program.backend"
+      ],
+    ).toMatchObject({ path: systemPath });
+    expect(
+      loaded.provenance.values[
+        "appearance.profiles.gpu.background.program.code"
+      ],
+    ).toMatchObject({ path: systemPath });
+    expect(
+      loaded.provenance.values["appearance.profiles.gpu.background.shade"],
+    ).toMatchObject({ path: userPath });
   });
 
   it("ignores every ordinary XDG layer in isolated mode", async () => {

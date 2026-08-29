@@ -36,6 +36,7 @@ class FakeDocument {
 }
 
 class FakeElement extends EventTarget {
+  public parent: FakeHost | undefined;
   public className = "";
   public hidden = false;
   public textContent = "";
@@ -44,6 +45,9 @@ class FakeElement extends EventTarget {
   public readonly attributes = new Map<string, string>();
   public constructor(public ownerDocument: FakeDocument) {
     super();
+  }
+  public remove(): void {
+    this.parent?.removeChild(this);
   }
   public setAttribute(name: string, value: string): void {
     this.attributes.set(name, value);
@@ -67,12 +71,84 @@ class FakeSelect extends FakeElement {
   }
 }
 
+class FakeMessagePort extends EventTarget {
+  public peer: FakeMessagePort | undefined;
+  public closed = false;
+  public postMessage(message: unknown): void {
+    if (this.closed || this.peer?.closed !== false) return;
+    const peer = this.peer;
+    queueMicrotask(() => {
+      if (!peer.closed) peer.dispatchEvent(new MessageEvent("message", { data: message }));
+    });
+  }
+  public close(): void {
+    this.closed = true;
+  }
+  public start(): void {}
+}
+
+function fakeMessageChannel(): MessageChannel {
+  const port1 = new FakeMessagePort();
+  const port2 = new FakeMessagePort();
+  port1.peer = port2;
+  port2.peer = port1;
+  return { port1, port2 } as unknown as MessageChannel;
+}
+
+class FakeProgramFrame extends FakeElement {
+  public inert = false;
+  public referrerPolicy = "";
+  public srcdoc = "";
+  public tabIndex = 0;
+  private bootstrapPort: FakeMessagePort | undefined;
+
+  public readonly contentWindow = {
+    postMessage: (
+      _message: unknown,
+      _targetOrigin: string,
+      ports?: readonly Transferable[],
+    ) => {
+      this.bootstrapPort = ports?.[0] as unknown as FakeMessagePort;
+      this.bootstrapPort?.addEventListener("message", (event) => {
+        const message = (event as MessageEvent<{ type?: unknown }>).data;
+        if (message?.type === "dispose") {
+          queueMicrotask(() => this.reply({ type: "disposed" }));
+        }
+      });
+      this.bootstrapPort?.start();
+      queueMicrotask(() => this.reply({ type: "ready" }));
+    },
+  } as unknown as Window;
+
+  public reply(message: Record<string, unknown>): void {
+    this.bootstrapPort?.postMessage(message);
+  }
+
+  public load(): void {
+    this.dispatchEvent(new Event("load"));
+  }
+}
+
 class FakeHost extends FakeElement {
   public clientHeight = 720;
   public clientWidth = 1_280;
-  public children: unknown[] = [];
-  public replaceChildren(...nodes: unknown[]): void {
-    this.children = nodes;
+  public children: FakeElement[] = [];
+  public append(...nodes: FakeElement[]): void {
+    for (const node of nodes) {
+      node.remove();
+      node.parent = this;
+      this.children.push(node);
+      if (node instanceof FakeProgramFrame) queueMicrotask(() => node.load());
+    }
+  }
+  public removeChild(node: FakeElement): void {
+    this.children = this.children.filter((candidate) => candidate !== node);
+    node.parent = undefined;
+  }
+  public replaceChildren(...nodes: FakeElement[]): void {
+    for (const child of this.children) child.parent = undefined;
+    this.children = [];
+    this.append(...nodes);
   }
 }
 
@@ -168,7 +244,7 @@ function rawCatalog(
   const asset = (assetMarker: string) =>
     `/api/v1/appearance/assets/${revision}/${assetMarker.repeat(64)}`;
   return {
-    version: 1,
+    version: 2,
     revision,
     defaultProfile,
     font: {
@@ -232,6 +308,18 @@ function video(marker: string): Record<string, unknown> {
   };
 }
 
+function program(): Record<string, unknown> {
+  return {
+    kind: "program",
+    preset: "default",
+    shade: 0.4,
+    backend: "canvas2d",
+    code: "export default () => ({ frame() {} })",
+    fps: 30,
+    renderScale: 1,
+  };
+}
+
 interface Harness {
   readonly activeFonts: Set<FontFace>;
   readonly applied: AppliedAppearance[];
@@ -242,6 +330,7 @@ interface Harness {
   readonly errors: unknown[];
   readonly host: FakeHost;
   readonly profileControlHidden: unknown[];
+  readonly programFrame: FakeProgramFrame;
   readonly root: FakeElement;
   readonly select: FakeSelect;
   readonly shade: FakeElement;
@@ -266,6 +355,7 @@ function harness(
   const status = new FakeElement(document);
   const stream = new FakeStream();
   const videoElement = new FakeVideo(document);
+  const programFrame = new FakeProgramFrame(document);
   const motion = Object.assign(new EventTarget(), { matches: false });
   const visibility = new EventTarget();
   const activeFonts = new Set<FontFace>();
@@ -282,9 +372,8 @@ function harness(
     origin: "http://127.0.0.1:3000",
     motionPreference: motion,
     visibilityTarget: visibility,
-    createCanvas: () => {
-      throw new Error("Canvas is not expected in this controller test.");
-    },
+    createMessageChannel: fakeMessageChannel,
+    createProgramFrame: () => programFrame as unknown as HTMLIFrameElement,
     createImage: () =>
       (images.shift() ?? new FakeImage(document)) as unknown as HTMLImageElement,
     createSolid: () => new FakeElement(document) as unknown as HTMLDivElement,
@@ -338,6 +427,7 @@ function harness(
     errors,
     host,
     profileControlHidden,
+    programFrame,
     root,
     select,
     shade,
@@ -1050,6 +1140,27 @@ describe("AppearanceController", () => {
     expect(state.root.dataset.appearanceProfile).toBe("default");
     expect(state.select.value).toBe("default");
     expect(state.status.textContent).toContain("previous appearance");
+  });
+
+  it("reports an active program failure once while retaining its solid fallback", async () => {
+    const programmableProfile: RawProfile = {
+      id: "default",
+      label: "Programmable",
+      background: program(),
+    };
+    const state = harness(rawCatalog("a", [programmableProfile]));
+    await state.controller.start();
+    expect(state.host.dataset.backgroundBackend).toBe("canvas2d");
+
+    state.programFrame.reply({ type: "error", message: "program frame failed" });
+    state.programFrame.reply({ type: "error", message: "duplicate" });
+    await settle();
+
+    expect(state.host.dataset.backgroundBackend).toBe("solid");
+    expect(state.host.children).toHaveLength(1);
+    expect(state.host.children[0]?.style.backgroundColor).toBe("#0b0e14");
+    expect(state.errors).toHaveLength(1);
+    expect(state.errors[0]).toMatchObject({ message: "program frame failed" });
   });
 
   it("closes the stream and removes live media, listeners, and fonts", async () => {

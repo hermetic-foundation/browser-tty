@@ -62,6 +62,10 @@ app.use((_request, response, next) => {
   response.setHeader("X-Content-Type-Options", "nosniff");
   response.setHeader("Referrer-Policy", "no-referrer");
   response.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+  // Chromium permits the fixed srcdoc program sandbox under this policy but
+  // blocks that frame from navigating itself to a network URL. The sandbox's
+  // own stricter CSP governs scripts and every other resource type.
+  response.setHeader("Content-Security-Policy", "frame-src 'none'");
   response.setHeader("Cache-Control", "no-store");
   next();
 });

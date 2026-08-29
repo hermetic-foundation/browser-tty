@@ -122,7 +122,7 @@ render_scale = 0.5
       ),
     ).toBe(0);
     expect(parse(dumpIo.output().stdout)).toMatchObject({
-      version: 2,
+      version: 3,
       terminal: {
         font: {
           preset: "test-font",
@@ -176,6 +176,59 @@ render_scale = 0.5
     expect(output.valid).toBe(true);
     expect(output.layerCount).toBe(1);
     expect(output.dataRootCount).toBe(1);
+  });
+
+  it("round-trips exact multiline profile program code", async () => {
+    const root = await temporaryRoot();
+    const config = join(root, "config.toml");
+    const data = join(root, "data");
+    const code = `export default ({ canvas }) => ({
+  frame() { canvas.width += 0; },
+});\n`;
+    await Promise.all([writeTestFont(data), writeTestTheme(data)]);
+    await writeFile(
+      config,
+      `version = 3
+[appearance]
+default_profile = "code"
+[appearance.profiles.code]
+label = "Code"
+[appearance.profiles.code.background]
+shade = 0.4
+fps = 24
+render_scale = 0.5
+[appearance.profiles.code.background.program]
+backend = "canvas2d"
+code = ${JSON.stringify(code)}
+`,
+    );
+
+    const io = capturedIo();
+    expect(
+      await runAppearanceConfigCli(
+        ["dump", "--json", "--isolated", "--config", config, "--data-dir", data],
+        {},
+        io,
+      ),
+    ).toBe(0);
+    expect(io.output().stderr).toBe("");
+    expect(JSON.parse(io.output().stdout)).toMatchObject({
+      version: 3,
+      appearance: {
+        default_profile: "code",
+        profiles: {
+          code: {
+            label: "Code",
+            background: {
+              shade: 0.4,
+              fps: 24,
+              render_scale: 0.5,
+              program: { backend: "canvas2d", code },
+            },
+          },
+        },
+      },
+    });
   });
 
   it("gives command-line data roots priority over environment roots", async () => {

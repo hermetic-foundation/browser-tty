@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  MAX_PUBLIC_APPEARANCE_CATALOG_BYTES,
+  MAX_PUBLIC_APPEARANCE_PROGRAM_CODE_BYTES,
   AppearanceProtocolError,
+  parseLegacyPublicAppearanceCatalog,
   parsePublicAppearanceCatalog,
   parsePublicAppearanceSnapshot,
+  projectLegacyPublicAppearanceCatalog,
 } from "./appearance-protocol.js";
 
 const revision = "a".repeat(64);
@@ -49,7 +53,7 @@ function validSnapshot(): Record<string, unknown> {
 function validCatalog(): Record<string, unknown> {
   const snapshot = validSnapshot();
   return {
-    version: 1,
+    version: 2,
     revision,
     defaultProfile: "default",
     font: snapshot.font,
@@ -62,21 +66,48 @@ function validCatalog(): Record<string, unknown> {
       },
       {
         id: "gpu",
-        label: "GPU Aurora",
+        label: "GPU Program",
         theme: snapshot.theme,
         background: {
-          kind: "procedural",
-          preset: "aurora-webgpu",
-          scene: "aurora",
+          kind: "program",
+          preset: "gpu",
           backend: "webgpu",
+          code: "export default () => ({ frame() {} });",
           shade: 0.6,
-          seed: 42,
           fps: 30,
           renderScale: 0.75,
         },
       },
     ],
   };
+}
+
+function catalogWithSerializedBytes(targetBytes: number): Record<string, unknown> {
+  const input = validCatalog() as any;
+  const template = input.profiles[1];
+  input.defaultProfile = "p0";
+  input.profiles = Array.from({ length: 4 }, (_, index) => {
+    const id = `p${index}`;
+    return {
+      ...template,
+      id,
+      label: `Program ${index}`,
+      background: { ...template.background, preset: id, code: "x" },
+    };
+  });
+  const encoder = new TextEncoder();
+  let remaining = targetBytes - encoder.encode(JSON.stringify(input)).byteLength;
+  if (remaining < 0) throw new Error("target is smaller than the catalog fixture");
+  for (const profile of input.profiles) {
+    const extra = Math.min(
+      remaining,
+      MAX_PUBLIC_APPEARANCE_PROGRAM_CODE_BYTES - 1,
+    );
+    profile.background.code += "x".repeat(extra);
+    remaining -= extra;
+  }
+  if (remaining !== 0) throw new Error("target exceeds the catalog fixture capacity");
+  return input;
 }
 
 describe("public appearance protocol", () => {
@@ -120,14 +151,6 @@ describe("public appearance protocol", () => {
       fit: "contain",
       position: "bottom-right",
       muted: true,
-    },
-    {
-      kind: "procedural",
-      preset: "aurora",
-      shade: 0.6,
-      seed: 42,
-      fps: 30,
-      renderScale: 0.75,
     },
   ])("accepts the resolved $kind background", (background) => {
     const input = validSnapshot();
@@ -175,12 +198,13 @@ describe("public appearance protocol", () => {
         muted: false,
       };
     }],
-    ["custom procedural shader", (input: any) => {
+    ["program in the legacy snapshot", (input: any) => {
       input.background = {
-        kind: "procedural",
-        preset: "custom-shader",
+        kind: "program",
+        preset: "default",
+        backend: "canvas2d",
+        code: "export default () => ({});",
         shade: 0.5,
-        seed: 0,
         fps: 30,
         renderScale: 0.75,
       };
@@ -209,18 +233,18 @@ describe("public appearance protocol", () => {
       "http://127.0.0.1:3000/terminal",
     );
     expect(catalog).toMatchObject({
-      version: 1,
+      version: 2,
       defaultProfile: "default",
       profiles: [
         { id: "default", label: "Default", background: { kind: "solid" } },
         {
           id: "gpu",
-          label: "GPU Aurora",
+          label: "GPU Program",
           background: {
-            kind: "procedural",
-            preset: "aurora-webgpu",
-            scene: "aurora",
+            kind: "program",
+            preset: "gpu",
             backend: "webgpu",
+            code: "export default () => ({ frame() {} });",
           },
         },
       ],
@@ -253,6 +277,60 @@ describe("public appearance protocol", () => {
     }
   });
 
+  it("projects programs to theme-colored solids in a strict legacy catalog", () => {
+    const catalog = parsePublicAppearanceCatalog(
+      validCatalog(),
+      "http://127.0.0.1:3000/",
+    );
+    const legacy = projectLegacyPublicAppearanceCatalog(
+      catalog,
+      "http://127.0.0.1:3000/",
+    );
+
+    expect(legacy.version).toBe(1);
+    expect(legacy.revision).toBe(catalog.revision);
+    expect(legacy.profiles[0]).toEqual(catalog.profiles[0]);
+    expect(legacy.profiles[1]?.background).toEqual({
+      kind: "solid",
+      preset: "solid",
+      shade: 0.6,
+      color: "#0b0e14",
+    });
+    expect(Object.isFrozen(legacy.profiles[1]?.background)).toBe(true);
+    expect(() =>
+      parseLegacyPublicAppearanceCatalog(
+        { ...legacy, profiles: catalog.profiles },
+        "http://127.0.0.1:3000/",
+      ),
+    ).toThrow(/solid, image, or video/u);
+  });
+
+  it("bounds the exact normalized UTF-8 JSON catalog size", () => {
+    const exact = parsePublicAppearanceCatalog(
+      catalogWithSerializedBytes(MAX_PUBLIC_APPEARANCE_CATALOG_BYTES),
+      "http://127.0.0.1:3000/",
+    );
+    expect(new TextEncoder().encode(JSON.stringify(exact))).toHaveLength(
+      MAX_PUBLIC_APPEARANCE_CATALOG_BYTES,
+    );
+
+    const oneByteOver = catalogWithSerializedBytes(
+      MAX_PUBLIC_APPEARANCE_CATALOG_BYTES,
+    ) as any;
+    oneByteOver.profiles[3].background.code += "x";
+    expect(() =>
+      parsePublicAppearanceCatalog(oneByteOver, "http://127.0.0.1:3000/"),
+    ).toThrow(/serialized normalized catalog/u);
+
+    const escaped = validCatalog() as any;
+    escaped.profiles[1].background.code = "\0".repeat(100_000);
+    expect(new TextEncoder().encode(escaped.profiles[1].background.code))
+      .toHaveLength(100_000);
+    expect(() =>
+      parsePublicAppearanceCatalog(escaped, "http://127.0.0.1:3000/"),
+    ).toThrow(/serialized normalized catalog/u);
+  });
+
   it.each([
     ["missing default", (input: any) => (input.defaultProfile = "missing")],
     ["duplicate profile", (input: any) => (input.profiles[1].id = "default")],
@@ -262,9 +340,17 @@ describe("public appearance protocol", () => {
       "oversized UTF-8 label",
       (input: any) => (input.profiles[0].label = "💻".repeat(33)),
     ],
-    ["custom scene", (input: any) => (input.profiles[1].background.scene = "shader")],
     ["custom backend", (input: any) => (input.profiles[1].background.backend = "script")],
-    ["custom code", (input: any) => (input.profiles[1].background.shader = "code")],
+    ["program preset mismatch", (input: any) => (input.profiles[1].background.preset = "default")],
+    ["missing code", (input: any) => delete input.profiles[1].background.code],
+    ["blank code", (input: any) => (input.profiles[1].background.code = "  \n")],
+    ["unknown program key", (input: any) => (input.profiles[1].background.shader = "code")],
+    [
+      "oversized program code",
+      (input: any) =>
+        (input.profiles[1].background.code =
+          "x".repeat(MAX_PUBLIC_APPEARANCE_PROGRAM_CODE_BYTES + 1)),
+    ],
   ])("rejects catalog %s", (_label, mutate) => {
     const input = validCatalog();
     mutate(input);

@@ -25,6 +25,12 @@ describe("terminal cell and cursor styling", () => {
       /\.terminal-background-shade\s*\{[^}]*z-index:\s*1;[^}]*background:\s*var\(--terminal-bg\);/s,
     );
     expect(stylesheet).toMatch(
+      /\.terminal-background-media\s*\{[^}]*border:\s*0;[^}]*pointer-events:\s*none;/s,
+    );
+    expect(stylesheet).toMatch(
+      /\.terminal-background-program\[data-background-stage\]\s*\{[^}]*visibility:\s*hidden;/s,
+    );
+    expect(stylesheet).toMatch(
       /\.terminal-screen\s*\{[^}]*position:\s*relative;[^}]*z-index:\s*1;/s,
     );
     expect(stylesheet).toMatch(

@@ -23,13 +23,7 @@ const TEST_BUNDLES = [
   join(DATA_ROOT, "fonts/e2e-hot-font"),
   join(DATA_ROOT, "themes/e2e-hot-theme"),
 ] as const;
-const MAX_BACKGROUND_PIXELS = 4_194_304;
 let temporarySequence = 0;
-
-interface AppearanceDrawDebug {
-  drawTimes: number[];
-  visibilityStates: string[];
-}
 
 interface AppearanceVideoDebug {
   events: Array<{
@@ -40,7 +34,6 @@ interface AppearanceVideoDebug {
 
 declare global {
   interface Window {
-    __appearanceDrawDebug?: AppearanceDrawDebug;
     __appearanceTestVisibility?: DocumentVisibilityState;
     __appearanceVideoDebug?: AppearanceVideoDebug;
     __setAppearanceTestVisibility?: (
@@ -687,158 +680,4 @@ shade = 0.18
     await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(false);
   });
 
-  test("bounds procedural rendering and throttles the Canvas fallback for motion and visibility", async ({
-    context,
-    page,
-  }) => {
-    await writeConfig(`version = 1
-[appearance.background]
-preset = "aurora"
-shade = 0.12
-fps = 5
-render_scale = 1.0
-`);
-
-    await openTerminal(page);
-    const automaticSource = page.locator(".terminal-background-source");
-    await expect(automaticSource).toHaveAttribute(
-      "data-background-backend",
-      /^(?:webgpu|webgl2|canvas2d)$/u,
-    );
-    await page.close();
-
-    const fallback = await context.newPage();
-    await installVisibilityEmulation(fallback);
-    await fallback.addInitScript(() => {
-      window.__appearanceDrawDebug = {
-        drawTimes: [],
-        visibilityStates: [document.visibilityState],
-      };
-      document.addEventListener("visibilitychange", () => {
-        window.__appearanceDrawDebug?.visibilityStates.push(
-          document.visibilityState,
-        );
-      });
-      const canvasPrototype = HTMLCanvasElement.prototype;
-      const originalGetContext = canvasPrototype.getContext;
-      Object.defineProperty(canvasPrototype, "getContext", {
-        configurable: true,
-        value: function (
-          this: HTMLCanvasElement,
-          contextId: string,
-          ...arguments_: unknown[]
-        ): unknown {
-          if (contextId === "webgpu" || contextId === "webgl2") return null;
-          return Reflect.apply(originalGetContext, this, [
-            contextId,
-            ...arguments_,
-          ]);
-        },
-        writable: true,
-      });
-      const contextPrototype = CanvasRenderingContext2D.prototype;
-      const originalFillRect = contextPrototype.fillRect;
-      Object.defineProperty(contextPrototype, "fillRect", {
-        configurable: true,
-        value: function (
-          this: CanvasRenderingContext2D,
-          x: number,
-          y: number,
-          width: number,
-          height: number,
-        ): void {
-          if (
-            this.canvas.dataset.backgroundBackend === "canvas2d" &&
-            this.globalCompositeOperation === "source-over"
-          ) {
-            window.__appearanceDrawDebug?.drawTimes.push(performance.now());
-          }
-          Reflect.apply(originalFillRect, this, [x, y, width, height]);
-        },
-        writable: true,
-      });
-    });
-    await fallback.emulateMedia({ reducedMotion: "reduce" });
-    await fallback.setViewportSize({ width: 2_500, height: 1_800 });
-    const { input, terminal } = await openTerminal(fallback);
-    const source = fallback.locator(".terminal-background-source");
-    await expect(source).toHaveAttribute("data-background-backend", "canvas2d");
-    const canvasMetrics = await source.locator("canvas").evaluate((canvas) => ({
-      cssPixels: canvas.parentElement === null
-        ? 0
-        : canvas.parentElement.clientWidth * canvas.parentElement.clientHeight,
-      height: canvas.height,
-      pixels: canvas.width * canvas.height,
-      width: canvas.width,
-    }));
-    expect(canvasMetrics.cssPixels).toBeGreaterThan(MAX_BACKGROUND_PIXELS);
-    expect(canvasMetrics.pixels).toBeLessThanOrEqual(MAX_BACKGROUND_PIXELS);
-    expect(canvasMetrics.width).toBeLessThanOrEqual(4_096);
-    expect(canvasMetrics.height).toBeLessThanOrEqual(4_096);
-
-    await fallback.waitForTimeout(250);
-    const reducedCount = await fallback.evaluate(
-      () => window.__appearanceDrawDebug?.drawTimes.length ?? 0,
-    );
-    await fallback.waitForTimeout(600);
-    expect(
-      await fallback.evaluate(
-        (baseline) =>
-          (window.__appearanceDrawDebug?.drawTimes.length ?? 0) - baseline,
-        reducedCount,
-      ),
-    ).toBe(0);
-
-    await fallback.emulateMedia({ reducedMotion: "no-preference" });
-    const cadenceStart = await fallback.evaluate(
-      () => window.__appearanceDrawDebug?.drawTimes.length ?? 0,
-    );
-    await fallback.waitForTimeout(1_300);
-    const cadenceDraws = await fallback.evaluate(
-      (baseline) =>
-        (window.__appearanceDrawDebug?.drawTimes.length ?? 0) - baseline,
-      cadenceStart,
-    );
-    expect(cadenceDraws).toBeGreaterThanOrEqual(3);
-    expect(cadenceDraws).toBeLessThanOrEqual(9);
-
-    await fallback.emulateMedia({ reducedMotion: "reduce" });
-    await fallback.waitForTimeout(250);
-    const pausedCount = await fallback.evaluate(
-      () => window.__appearanceDrawDebug?.drawTimes.length ?? 0,
-    );
-    await fallback.waitForTimeout(600);
-    expect(
-      await fallback.evaluate(
-        (baseline) =>
-          (window.__appearanceDrawDebug?.drawTimes.length ?? 0) - baseline,
-        pausedCount,
-      ),
-    ).toBe(0);
-
-    await fallback.emulateMedia({ reducedMotion: "no-preference" });
-    await fallback.waitForTimeout(350);
-    const visibleCount = await fallback.evaluate(
-      () => window.__appearanceDrawDebug?.drawTimes.length ?? 0,
-    );
-    await fallback.evaluate(() =>
-      window.__setAppearanceTestVisibility?.("hidden"),
-    );
-    await new Promise((resolve) => setTimeout(resolve, 700));
-    await fallback.evaluate(() =>
-      window.__setAppearanceTestVisibility?.("visible"),
-    );
-    await fallback.emulateMedia({ reducedMotion: "reduce" });
-    await fallback.waitForTimeout(100);
-    const afterFrozen = await fallback.evaluate(() => ({
-      count: window.__appearanceDrawDebug?.drawTimes.length ?? 0,
-      states: window.__appearanceDrawDebug?.visibilityStates ?? [],
-    }));
-    expect(afterFrozen.count - visibleCount).toBeLessThanOrEqual(2);
-    expect(afterFrozen.states).toContain("hidden");
-    expect(afterFrozen.states.at(-1)).toBe("visible");
-
-    await sendCommand(fallback, input, "ping");
-    await expect(terminal).toContainText("PTY_RESPONSE:pong");
-  });
 });

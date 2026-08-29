@@ -46,7 +46,7 @@ describe("appearance bundle schema", () => {
     ).toThrow(/bold_italic/u);
   });
 
-  it("supports only bounded solid, image, muted-video, and built-in procedural inputs", () => {
+  it("supports only bounded solid, image, and muted-video inputs", () => {
     expect(
       validateBackgroundBundleManifest({
         version: 1,
@@ -80,34 +80,6 @@ describe("appearance bundle schema", () => {
       file: "ambient.webm",
       poster: "ambient-poster.webp",
     });
-    expect(
-      validateBackgroundBundleManifest({
-        version: 1,
-        type: "procedural",
-        preset: "aurora",
-      }),
-    ).toEqual({
-      version: 1,
-      kind: "procedural",
-      preset: "aurora",
-      backend: "auto",
-    });
-    for (const backend of ["auto", "canvas2d", "webgl2", "webgpu"] as const) {
-      expect(
-        validateBackgroundBundleManifest({
-          version: 2,
-          type: "procedural",
-          preset: "aurora",
-          backend,
-        }),
-      ).toEqual({
-        version: 2,
-        kind: "procedural",
-        preset: "aurora",
-        backend,
-      });
-    }
-
     expect(() =>
       validateBackgroundBundleManifest({
         version: 1,
@@ -121,33 +93,8 @@ describe("appearance bundle schema", () => {
         version: 1,
         type: "procedural",
         preset: "aurora",
-        shader_source: "void main() {}",
       }),
-    ).toThrow(/unknown key/u);
-    expect(() =>
-      validateBackgroundBundleManifest({
-        version: 1,
-        type: "procedural",
-        preset: "user-shader",
-      }),
-    ).toThrow(/aurora/u);
-    expect(() =>
-      validateBackgroundBundleManifest({
-        version: 2,
-        type: "procedural",
-        preset: "aurora",
-        backend: "javascript",
-      }),
-    ).toThrow(/canvas2d/u);
-    expect(() =>
-      validateBackgroundBundleManifest({
-        version: 2,
-        type: "procedural",
-        preset: "aurora",
-        backend: "webgpu",
-        shader: "@fragment fn main() {}",
-      }),
-    ).toThrow(/unknown key/u);
+    ).toThrow(/solid, image, or video/u);
   });
 
   it.each([

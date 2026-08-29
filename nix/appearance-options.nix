@@ -17,6 +17,26 @@ let
     types.addCheck types.number (value:
       value >= minimum && value <= maximum
     );
+  programCode = types.addCheck types.str (code:
+    lib.trim code != ""
+    && builtins.stringLength code <= 128 * 1024
+  );
+  optionalProfileProgram = types.submodule {
+    options = {
+      backend = mkOption {
+        type = types.enum [ "canvas2d" "webgl2" "webgpu" ];
+        description = "Browser rendering backend used by the profile program.";
+      };
+
+      code = mkOption {
+        type = programCode;
+        description = ''
+          Nonblank browser background program source, limited to 128 KiB. The
+          complete generated configuration must also fit within 256 KiB.
+        '';
+      };
+    };
+  };
   optionalProfileBackground = types.submodule {
     options = {
       preset = mkOption {
@@ -34,13 +54,22 @@ let
       fps = mkOption {
         type = types.nullOr (types.ints.between 1 60);
         default = null;
-        description = "Optional procedural frame-rate override.";
+        description = "Optional programmable background frame-rate override.";
       };
 
       render_scale = mkOption {
         type = types.nullOr (numberBetween 0.25 1);
         default = null;
-        description = "Optional procedural render-scale override.";
+        description = "Optional programmable background render-scale override.";
+      };
+
+      program = mkOption {
+        type = types.nullOr optionalProfileProgram;
+        default = null;
+        description = ''
+          Optional profile-local browser background program. This is mutually
+          exclusive with preset and requires configuration version 3.
+        '';
       };
     };
   };
@@ -82,8 +111,8 @@ in
 types.submodule {
   options = {
     version = mkOption {
-      type = types.enum [ 1 2 ];
-      default = 2;
+      type = types.enum [ 1 2 3 ];
+      default = 3;
       description = "browser-tty appearance configuration schema version.";
     };
 
@@ -134,8 +163,8 @@ types.submodule {
             type = types.nullOr presetId;
             default = null;
             description = ''
-              Profile selected for each new terminal. Version 2 defaults this
-              to "default"; version 1 configurations must leave it unset.
+              Profile selected for each new terminal. Versions 2 and 3 default
+              this to "default"; version 1 configurations must leave it unset.
             '';
           };
 
@@ -165,13 +194,13 @@ types.submodule {
                 fps = mkOption {
                   type = types.ints.between 1 60;
                   default = 30;
-                  description = "Maximum procedural background frame rate.";
+                  description = "Maximum programmable background frame rate.";
                 };
 
                 render_scale = mkOption {
                   type = numberBetween 0.25 1;
                   default = 0.75;
-                  description = "Procedural backing resolution scale.";
+                  description = "Programmable background backing resolution scale.";
                 };
               };
             };
@@ -181,8 +210,9 @@ types.submodule {
             type = types.nullOr appearanceProfiles;
             default = null;
             description = ''
-              Up to 32 named version 2 appearance profiles. Each optional
-              leaf inherits the global theme or background setting.
+              Up to 32 named version 2 or 3 appearance profiles. Each optional
+              leaf inherits the global theme or background setting. Version 3
+              profiles may define a browser background program.
             '';
           };
         };

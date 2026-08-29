@@ -1,11 +1,20 @@
 import type {
   PublicBackground,
   PublicProfileBackground,
+  PublicTheme,
 } from "../../shared/appearance-protocol.js";
 import {
   MAX_BACKGROUND_MEDIA_DIMENSION,
   MAX_BACKGROUND_MEDIA_PIXELS,
 } from "../../shared/appearance-limits.js";
+import {
+  prepareProgramBackground,
+  type PreparedProgramBackground,
+  type ProgramBackgroundDefinition,
+  type ProgramBackgroundPlatform,
+  type ProgramCanvasSize,
+  type ProgramBackgroundBackend,
+} from "./program-background.js";
 
 export {
   MAX_BACKGROUND_MEDIA_DIMENSION,
@@ -22,12 +31,9 @@ export const BACKGROUND_PREPARATION_TIMEOUT_MS = 10_000;
 const MAX_BACKGROUND_DIMENSION = 4_096;
 const LOW_FPS_TIMER_THRESHOLD_MILLISECONDS = 40;
 const FRAME_BUDGET_MILLISECONDS = 17;
-const GPU_BUFFER_USAGE_COPY_DST = 0x0008;
-const GPU_BUFFER_USAGE_UNIFORM = 0x0040;
 
-type ProceduralBackground = Extract<ResolvedBackground, { kind: "procedural" }>;
-type ProceduralBackend = "canvas2d" | "webgl2" | "webgpu";
-type BackgroundBackend = ProceduralBackend | "image" | "solid" | "video";
+type ProgramBackground = Extract<ResolvedBackground, { kind: "program" }>;
+type BackgroundBackend = ProgramBackgroundBackend | "image" | "solid" | "video";
 
 interface MotionPreference {
   readonly matches: boolean;
@@ -50,84 +56,11 @@ interface BackgroundResizeObserver {
   disconnect(): void;
 }
 
-interface StructuralGpuAdapter {
-  requestDevice(descriptor?: {
-    readonly requiredFeatures?: readonly never[];
-    readonly requiredLimits?: Readonly<Record<string, never>>;
-  }): Promise<StructuralGpuDevice>;
-}
-
-interface StructuralGpuShaderModule {
-  getCompilationInfo?(): Promise<{
-    readonly messages: readonly { readonly type: string }[];
-  }>;
-}
-
-interface StructuralGpuBuffer {
-  destroy(): void;
-}
-
-interface StructuralGpuRenderPipeline {
-  getBindGroupLayout(index: number): unknown;
-}
-
-interface StructuralGpuRenderPass {
-  setPipeline(pipeline: StructuralGpuRenderPipeline): void;
-  setBindGroup(index: number, bindGroup: unknown): void;
-  draw(vertexCount: number): void;
-  end(): void;
-}
-
-interface StructuralGpuCommandEncoder {
-  beginRenderPass(descriptor: object): StructuralGpuRenderPass;
-  finish(): unknown;
-}
-
-interface StructuralGpuDevice {
-  readonly lost: Promise<unknown>;
-  readonly queue: {
-    writeBuffer(
-      buffer: StructuralGpuBuffer,
-      bufferOffset: number,
-      data: ArrayBufferView,
-    ): void;
-    submit(commands: readonly unknown[]): void;
-  };
-  createShaderModule(descriptor: { readonly code: string }): StructuralGpuShaderModule;
-  createRenderPipelineAsync(descriptor: object): Promise<StructuralGpuRenderPipeline>;
-  createBuffer(descriptor: {
-    readonly size: number;
-    readonly usage: number;
-  }): StructuralGpuBuffer;
-  createBindGroup(descriptor: object): unknown;
-  createCommandEncoder(): StructuralGpuCommandEncoder;
-  destroy(): void;
-}
-
-interface StructuralGpuCanvasContext {
-  configure(descriptor: {
-    readonly alphaMode: "opaque";
-    readonly device: StructuralGpuDevice;
-    readonly format: string;
-  }): void;
-  unconfigure?(): void;
-  getCurrentTexture(): { createView(): unknown };
-}
-
-export interface BackgroundGpu {
-  getPreferredCanvasFormat(): string;
-  requestAdapter(options: {
-    readonly powerPreference: "low-power";
-  }): Promise<StructuralGpuAdapter | null>;
-}
-
-export interface BackgroundPlatform {
+export interface BackgroundPlatform extends ProgramBackgroundPlatform {
   readonly origin: string;
   readonly motionPreference: MotionPreference;
   readonly visibilityTarget: VisibilityTarget;
   readonly pageLifecycleTarget?: PageLifecycleTarget;
-  readonly gpu?: BackgroundGpu;
-  readonly createCanvas: () => HTMLCanvasElement;
   readonly createImage: () => HTMLImageElement;
   readonly createSolid: () => HTMLDivElement;
   readonly createVideo: () => HTMLVideoElement;
@@ -147,15 +80,12 @@ interface PreparedBackground {
   readonly backend: BackgroundBackend;
   /** Complete the no-await handoff into `active`; false requests fallback. */
   activate?(): boolean;
+  /** Commit a connected staging layer without reparenting its iframe. */
+  commit?(): void;
   prepareFallback?(): Promise<PreparedBackground>;
   destroy(): void;
   resize(): void;
   setMotionAllowed(allowed: boolean): void;
-}
-
-interface AnimatedCanvasDriver extends PreparedBackground {
-  readonly backend: ProceduralBackend;
-  draw(timeSeconds: number): void;
 }
 
 interface CanvasSize {
@@ -213,14 +143,13 @@ function browserPlatform(host: HTMLElement): BackgroundPlatform {
   const document = host.ownerDocument;
   const view = document.defaultView;
   if (view === null) throw new Error("The background host has no browser window.");
-  const gpu = (view.navigator as Navigator & { readonly gpu?: BackgroundGpu }).gpu;
   return {
     origin: document.location.origin,
     motionPreference: view.matchMedia("(prefers-reduced-motion: reduce)"),
     visibilityTarget: document,
     pageLifecycleTarget: view,
-    ...(gpu === undefined ? {} : { gpu }),
-    createCanvas: () => document.createElement("canvas"),
+    createMessageChannel: () => new view.MessageChannel(),
+    createProgramFrame: () => document.createElement("iframe"),
     createImage: () => document.createElement("img"),
     createSolid: () => document.createElement("div"),
     createVideo: () => document.createElement("video"),
@@ -264,7 +193,7 @@ function solidDriver(
   return {
     element,
     backend: "solid",
-    destroy() {},
+    destroy: () => element.remove(),
     resize() {},
     setMotionAllowed() {},
   };
@@ -315,7 +244,6 @@ function validateMediaDimensions(
     );
   }
 }
-
 async function decodeImage(
   image: HTMLImageElement,
   signal: AbortSignal,
@@ -347,7 +275,10 @@ async function imageDriver(
   return {
     element: image,
     backend: "image",
-    destroy: () => image.removeAttribute("src"),
+    destroy() {
+      image.removeAttribute("src");
+      image.remove();
+    },
     resize() {},
     setMotionAllowed() {},
   };
@@ -484,6 +415,7 @@ async function videoDriver(
       video.removeAttribute("src");
       video.removeAttribute("poster");
       video.load();
+      video.remove();
     },
     resize() {},
     setMotionAllowed(allowed) {
@@ -497,384 +429,73 @@ async function videoDriver(
   };
 }
 
-const WEBGL_VERTEX_SHADER = `#version 300 es
-precision highp float;
-const vec2 p[3] = vec2[3](vec2(-1.0,-1.0),vec2(3.0,-1.0),vec2(-1.0,3.0));
-out vec2 uv;
-void main(){gl_Position=vec4(p[gl_VertexID],0.0,1.0);uv=p[gl_VertexID]*0.5+0.5;}`;
-
-const WEBGL_FRAGMENT_SHADER = `#version 300 es
-precision highp float;
-in vec2 uv;
-out vec4 outColor;
-uniform vec2 resolution;
-uniform float time;
-uniform float seed;
-void main(){
-  vec2 q=(uv-0.5)*vec2(resolution.x/max(resolution.y,1.0),1.0);
-  float a=sin(q.x*2.4+time*0.18+seed)*0.5+0.5;
-  float b=sin(q.y*3.1-q.x*1.2-time*0.13+seed*1.7)*0.5+0.5;
-  float glow=exp(-2.8*abs(q.y-0.22*sin(q.x*2.0+time*0.11+seed)));
-  vec3 base=vec3(0.025,0.035,0.075);
-  vec3 cyan=vec3(0.08,0.55,0.62);
-  vec3 violet=vec3(0.42,0.16,0.65);
-  outColor=vec4(base+glow*mix(cyan,violet,a)*mix(0.45,1.0,b),1.0);
-}`;
-
-export const WEBGPU_AURORA_SHADER = `
-struct Uniforms {
-  resolution: vec2<f32>,
-  time: f32,
-  seed: f32,
-};
-@group(0) @binding(0) var<uniform> uniforms: Uniforms;
-
-struct VertexOutput {
-  @builtin(position) position: vec4<f32>,
-  @location(0) uv: vec2<f32>,
-};
-
-@vertex fn vertexMain(@builtin(vertex_index) index: u32) -> VertexOutput {
-  var positions = array<vec2<f32>, 3>(
-    vec2<f32>(-1.0, -1.0),
-    vec2<f32>(3.0, -1.0),
-    vec2<f32>(-1.0, 3.0),
-  );
-  var output: VertexOutput;
-  output.position = vec4<f32>(positions[index], 0.0, 1.0);
-  output.uv = positions[index] * 0.5 + vec2<f32>(0.5);
-  return output;
-}
-
-@fragment fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
-  let aspect = uniforms.resolution.x / max(uniforms.resolution.y, 1.0);
-  let q = (input.uv - vec2<f32>(0.5)) * vec2<f32>(aspect, 1.0);
-  let a = sin(q.x * 2.4 + uniforms.time * 0.18 + uniforms.seed) * 0.5 + 0.5;
-  let b = sin(q.y * 3.1 - q.x * 1.2 - uniforms.time * 0.13 + uniforms.seed * 1.7) * 0.5 + 0.5;
-  let glow = exp(-2.8 * abs(q.y - 0.22 * sin(q.x * 2.0 + uniforms.time * 0.11 + uniforms.seed)));
-  let base = vec3<f32>(0.025, 0.035, 0.075);
-  let cyan = vec3<f32>(0.08, 0.55, 0.62);
-  let violet = vec3<f32>(0.42, 0.16, 0.65);
-  return vec4<f32>(base + glow * mix(cyan, violet, a) * mix(0.45, 1.0, b), 1.0);
-}`;
-
-function compileShader(
-  gl: WebGL2RenderingContext,
-  type: number,
-  source: string,
-): WebGLShader {
-  const shader = gl.createShader(type);
-  if (shader === null) throw new Error("Unable to allocate an aurora shader.");
-  gl.shaderSource(shader, source);
-  gl.compileShader(shader);
-  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-    gl.deleteShader(shader);
-    throw new Error("Unable to compile the built-in aurora shader.");
-  }
-  return shader;
-}
-
-function webGlAurora(
-  canvas: HTMLCanvasElement,
-  seed: number,
-  onLost: () => void,
-): AnimatedCanvasDriver | undefined {
-  const gl = canvas.getContext("webgl2", {
-    alpha: false,
-    antialias: false,
-    depth: false,
-    powerPreference: "low-power",
-    preserveDrawingBuffer: false,
-    stencil: false,
-  });
-  if (gl === null) return undefined;
-  let vertex: WebGLShader | undefined;
-  let fragment: WebGLShader | undefined;
-  let program: WebGLProgram | null = null;
-  try {
-    vertex = compileShader(gl, gl.VERTEX_SHADER, WEBGL_VERTEX_SHADER);
-    fragment = compileShader(gl, gl.FRAGMENT_SHADER, WEBGL_FRAGMENT_SHADER);
-    program = gl.createProgram();
-    if (program === null) throw new Error("Unable to allocate the aurora program.");
-    gl.attachShader(program, vertex);
-    gl.attachShader(program, fragment);
-    gl.linkProgram(program);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-      throw new Error("Unable to link the built-in aurora shader.");
-    }
-  } catch {
-    if (program !== null) gl.deleteProgram(program);
-    if (vertex !== undefined) gl.deleteShader(vertex);
-    if (fragment !== undefined) gl.deleteShader(fragment);
-    return undefined;
-  }
-  gl.deleteShader(vertex);
-  gl.deleteShader(fragment);
-  const resolution = gl.getUniformLocation(program, "resolution");
-  const time = gl.getUniformLocation(program, "time");
-  const seedLocation = gl.getUniformLocation(program, "seed");
-  let destroyed = false;
-  const lost = () => {
-    if (!destroyed) onLost();
-  };
-  canvas.addEventListener("webglcontextlost", lost);
-  decorateElement(canvas, "webgl2");
-  return {
-    element: canvas,
-    backend: "webgl2",
-    draw(timeSeconds) {
-      if (destroyed || gl.isContextLost()) return;
-      gl.viewport(0, 0, canvas.width, canvas.height);
-      gl.useProgram(program);
-      gl.uniform2f(resolution, canvas.width, canvas.height);
-      gl.uniform1f(time, timeSeconds);
-      gl.uniform1f(seedLocation, seed / 0xffff_ffff);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
-    },
-    destroy() {
-      if (destroyed) return;
-      destroyed = true;
-      canvas.removeEventListener("webglcontextlost", lost);
-      gl.deleteProgram(program);
-      gl.getExtension("WEBGL_lose_context")?.loseContext();
-    },
-    resize() {},
-    setMotionAllowed() {},
-  };
-}
-
-function gpuCanvasContext(canvas: HTMLCanvasElement): StructuralGpuCanvasContext | undefined {
-  const value = (
-    canvas.getContext as unknown as (contextId: string) => unknown
-  ).call(canvas, "webgpu");
-  if (
-    typeof value !== "object" ||
-    value === null ||
-    !("configure" in value) ||
-    !("getCurrentTexture" in value)
-  ) {
-    return undefined;
-  }
-  return value as StructuralGpuCanvasContext;
-}
-
-async function webGpuAurora(
-  canvas: HTMLCanvasElement,
-  seed: number,
-  platform: BackgroundPlatform,
-  signal: AbortSignal,
-  onLost: () => void,
-): Promise<AnimatedCanvasDriver | undefined> {
-  const gpu = platform.gpu;
-  if (gpu === undefined) return undefined;
-  const context = gpuCanvasContext(canvas);
-  if (context === undefined) return undefined;
-
-  let device: StructuralGpuDevice | undefined;
-  let buffer: StructuralGpuBuffer | undefined;
-  let destroyed = false;
-  try {
-    const adapter = await raceAbort(
-      gpu.requestAdapter({ powerPreference: "low-power" }),
-      signal,
-    );
-    if (adapter === null) return undefined;
-    const devicePromise = adapter.requestDevice({
-      requiredFeatures: [],
-      requiredLimits: {},
-    });
-    try {
-      device = await raceAbort(devicePromise, signal);
-    } catch (error) {
-      void devicePromise.then((lateDevice) => lateDevice.destroy()).catch(() => undefined);
-      throw error;
-    }
-    if (signal.aborted) throw abortError();
-
-    const module = device.createShaderModule({ code: WEBGPU_AURORA_SHADER });
-    if (module.getCompilationInfo !== undefined) {
-      const information = await raceAbort(module.getCompilationInfo(), signal);
-      if (information.messages.some((message) => message.type === "error")) {
-        throw new Error("Unable to compile the built-in WebGPU aurora shader.");
-      }
-    }
-    const format = gpu.getPreferredCanvasFormat();
-    const pipeline = await raceAbort(
-      device.createRenderPipelineAsync({
-        layout: "auto",
-        vertex: { module, entryPoint: "vertexMain" },
-        fragment: {
-          module,
-          entryPoint: "fragmentMain",
-          targets: [{ format }],
-        },
-        primitive: { topology: "triangle-list" },
-      }),
-      signal,
-    );
-    buffer = device.createBuffer({
-      size: 16,
-      usage: GPU_BUFFER_USAGE_UNIFORM | GPU_BUFFER_USAGE_COPY_DST,
-    });
-    const bindGroup = device.createBindGroup({
-      layout: pipeline.getBindGroupLayout(0),
-      entries: [{ binding: 0, resource: { buffer } }],
-    });
-    const activeDevice = device;
-    const activeBuffer = buffer;
-    let lossReported = false;
-    const reportLoss = () => {
-      if (destroyed || lossReported) return;
-      lossReported = true;
-      onLost();
-    };
-    const drawFrame = (timeSeconds: number) => {
-      activeDevice.queue.writeBuffer(
-        activeBuffer,
-        0,
-        new Float32Array([
-          canvas.width,
-          canvas.height,
-          timeSeconds,
-          seed / 0xffff_ffff,
-        ]),
-      );
-      const encoder = activeDevice.createCommandEncoder();
-      const pass = encoder.beginRenderPass({
-        colorAttachments: [
-          {
-            view: context.getCurrentTexture().createView(),
-            clearValue: { r: 0.025, g: 0.035, b: 0.075, a: 1 },
-            loadOp: "clear",
-            storeOp: "store",
-          },
-        ],
-      });
-      pass.setPipeline(pipeline);
-      pass.setBindGroup(0, bindGroup);
-      pass.draw(3);
-      pass.end();
-      activeDevice.queue.submit([encoder.finish()]);
-    };
-    context.configure({ alphaMode: "opaque", device: activeDevice, format });
-    // Surface one frame while preparation is still transactional. A device
-    // that cannot acquire its swapchain falls through before it becomes live.
-    drawFrame(0);
-    void activeDevice.lost.then(reportLoss, reportLoss);
-    decorateElement(canvas, "webgpu");
-    return {
-      element: canvas,
-      backend: "webgpu",
-      draw(timeSeconds) {
-        if (destroyed) return;
-        try {
-          drawFrame(timeSeconds);
-        } catch {
-          reportLoss();
-        }
-      },
-      destroy() {
-        if (destroyed) return;
-        destroyed = true;
-        context.unconfigure?.();
-        activeBuffer.destroy();
-        activeDevice.destroy();
-      },
-      resize() {
-        if (destroyed) return;
-        try {
-          context.configure({ alphaMode: "opaque", device: activeDevice, format });
-        } catch {
-          reportLoss();
-        }
-      },
-      setMotionAllowed() {},
-    };
-  } catch (error) {
-    context.unconfigure?.();
-    buffer?.destroy();
-    device?.destroy();
-    if (error instanceof DOMException && error.name === "AbortError") throw error;
-    return undefined;
-  }
-}
-
-function canvasAurora(
-  canvas: HTMLCanvasElement,
-  seed: number,
-  onLost: () => void,
-): AnimatedCanvasDriver | undefined {
-  const context = canvas.getContext("2d", { alpha: false });
-  if (context === null) return undefined;
-  decorateElement(canvas, "canvas2d");
-  const phase = (seed / 0xffff_ffff) * Math.PI * 2;
-  let destroyed = false;
-  let lossReported = false;
-  const reportLoss = (event?: Event) => {
-    event?.preventDefault();
-    if (destroyed || lossReported) return;
-    lossReported = true;
-    onLost();
-  };
-  canvas.addEventListener("contextlost", reportLoss);
-  return {
-    element: canvas,
-    backend: "canvas2d",
-    draw(timeSeconds) {
-      const width = canvas.width;
-      const height = canvas.height;
-      context.globalCompositeOperation = "source-over";
-      context.fillStyle = "#070914";
-      context.fillRect(0, 0, width, height);
-      context.globalCompositeOperation = "screen";
-      const points = [
-        [0.25 + Math.sin(timeSeconds * 0.11 + phase) * 0.12, 0.38, "#168c9e"],
-        [0.7 + Math.cos(timeSeconds * 0.09 + phase) * 0.1, 0.48, "#6b2aa5"],
-        [0.5 + Math.sin(timeSeconds * 0.07 + phase * 2) * 0.2, 0.2, "#164c82"],
-      ] as const;
-      for (const [x, y, color] of points) {
-        const radius = Math.max(width, height) * 0.72;
-        const gradient = context.createRadialGradient(
-          width * x,
-          height * y,
-          0,
-          width * x,
-          height * y,
-          radius,
-        );
-        gradient.addColorStop(0, color);
-        gradient.addColorStop(1, "#000000");
-        context.fillStyle = gradient;
-        context.fillRect(0, 0, width, height);
-      }
-      context.globalCompositeOperation = "source-over";
-    },
-    destroy() {
-      if (destroyed) return;
-      destroyed = true;
-      canvas.removeEventListener("contextlost", reportLoss);
-    },
-    resize() {},
-    setMotionAllowed() {},
-  };
-}
-
-function animatedDriver(
-  driver: AnimatedCanvasDriver,
-  background: ProceduralBackground,
+function programCanvasSize(
+  background: ProgramBackgroundDefinition,
   host: HTMLElement,
   platform: BackgroundPlatform,
-  onLost: () => void,
+): ProgramCanvasSize {
+  const cssWidth = Math.max(1, host.clientWidth);
+  const cssHeight = Math.max(1, host.clientHeight);
+  const candidateRatio = platform.devicePixelRatio();
+  const devicePixelRatio = clamp(
+    Number.isFinite(candidateRatio) ? candidateRatio : 1,
+    1,
+    4,
+  );
+  const renderScale = clamp(
+    background.renderScale,
+    0.25,
+    MAX_BACKGROUND_RENDER_SCALE,
+  );
+  const size = boundedCanvasSize(
+    cssWidth,
+    cssHeight,
+    devicePixelRatio,
+    renderScale,
+  );
+  return {
+    ...size,
+    cssWidth,
+    cssHeight,
+    devicePixelRatio,
+    renderScale,
+  };
+}
+
+function sameProgramSize(
+  left: ProgramCanvasSize,
+  right: ProgramCanvasSize,
+): boolean {
+  return (
+    left.width === right.width &&
+    left.height === right.height &&
+    left.cssWidth === right.cssWidth &&
+    left.cssHeight === right.cssHeight &&
+    left.devicePixelRatio === right.devicePixelRatio &&
+    left.renderScale === right.renderScale
+  );
+}
+
+function scheduledProgramDriver(
+  driver: PreparedProgramBackground,
+  background: ProgramBackgroundDefinition,
+  host: HTMLElement,
+  platform: BackgroundPlatform,
+  initialSize: ProgramCanvasSize,
+  initialMotionAllowed: boolean,
+  onLost: (error: Error) => void,
 ): PreparedBackground {
   let frame: number | undefined;
   let timer: number | undefined;
-  let allowed = false;
+  let allowed = initialMotionAllowed;
+  let schedulerActivated = false;
+  let destroyed = false;
+  let failed = false;
   let lastFrameTimestamp: number | undefined;
   let elapsedMilliseconds = 0;
   let lastDrawMilliseconds = 0;
   let frozenTime = 0;
-  let initialized = false;
-  let failed = false;
+  let size = initialSize;
   const fps = clamp(background.fps, 1, MAX_BACKGROUND_FPS);
   const interval = 1_000 / fps;
 
@@ -884,19 +505,19 @@ function animatedDriver(
     frame = undefined;
     timer = undefined;
   };
-  const fail = () => {
-    if (failed) return;
+  const fail = (error: unknown) => {
+    if (failed || destroyed) return;
     failed = true;
     allowed = false;
     clearSchedule();
-    onLost();
+    onLost(error instanceof Error ? error : new Error(String(error)));
   };
   const draw = (timeSeconds: number): boolean => {
     try {
       driver.draw(timeSeconds);
       return true;
-    } catch {
-      fail();
+    } catch (error) {
+      fail(error);
       return false;
     }
   };
@@ -906,7 +527,10 @@ function animatedDriver(
   };
   const schedule = () => {
     if (!allowed || frame !== undefined || timer !== undefined) return;
-    const remaining = Math.max(0, interval - (elapsedMilliseconds - lastDrawMilliseconds));
+    const remaining = Math.max(
+      0,
+      interval - (elapsedMilliseconds - lastDrawMilliseconds),
+    );
     if (remaining > LOW_FPS_TIMER_THRESHOLD_MILLISECONDS) {
       timer = setPlatformTimer(
         platform,
@@ -935,43 +559,46 @@ function animatedDriver(
     schedule();
   };
   const resize = () => {
-    if (failed) return;
+    if (failed || destroyed) return;
     try {
-      const size = boundedCanvasSize(
-        host.clientWidth,
-        host.clientHeight,
-        platform.devicePixelRatio(),
-        clamp(background.renderScale, 0.25, MAX_BACKGROUND_RENDER_SCALE),
-      );
-      const canvas = driver.element as HTMLCanvasElement;
-      const changed = canvas.width !== size.width || canvas.height !== size.height;
-      if (canvas.width !== size.width) canvas.width = size.width;
-      if (canvas.height !== size.height) canvas.height = size.height;
-      if (changed) driver.resize();
-      // Resizing a canvas clears its backing store. Repaint the deterministic
-      // frozen frame even when reduced-motion or page suspension is active.
-      if (!initialized || allowed || changed) {
-        if (!draw(frozenTime)) return;
-        initialized = true;
-      }
-    } catch {
-      fail();
+      const next = programCanvasSize(background, host, platform);
+      if (sameProgramSize(size, next)) return;
+      size = next;
+      driver.resize(next);
+      // Canvas resizing clears its backing store. Repaint the last deterministic
+      // frame even while animation is suspended by visibility or user motion.
+      draw(frozenTime);
+    } catch (error) {
+      fail(error);
     }
   };
-  resize();
   return {
     element: driver.element,
     backend: driver.backend,
+    activate: () => !failed && !destroyed && driver.activate(),
+    commit: () => driver.commit(),
     destroy() {
-      clearSchedule();
+      if (destroyed) return;
+      destroyed = true;
       allowed = false;
-      failed = true;
+      clearSchedule();
       driver.destroy();
     },
     resize,
     setMotionAllowed(next) {
-      if (failed || allowed === next) return;
+      if (failed || destroyed) return;
+      const changed = allowed !== next;
       allowed = next;
+      if (changed) {
+        try {
+          driver.setMotionAllowed(next);
+        } catch (error) {
+          fail(error);
+          return;
+        }
+      }
+      if (schedulerActivated && !changed) return;
+      schedulerActivated = true;
       if (!allowed) {
         clearSchedule();
         lastFrameTimestamp = undefined;
@@ -982,19 +609,11 @@ function animatedDriver(
   };
 }
 
-function backendOrder(background: ProceduralBackground): readonly ProceduralBackend[] {
-  const requested = "backend" in background ? background.backend : "auto";
-  if (requested === "canvas2d") return ["canvas2d"];
-  if (requested === "webgl2") return ["webgl2", "canvas2d"];
-  return ["webgpu", "webgl2", "canvas2d"];
-}
-
 export class BackgroundEngine {
   private readonly platform: BackgroundPlatform;
   private readonly resizeObserver: BackgroundResizeObserver;
   private active: PreparedBackground | undefined;
   private pending: AbortController | undefined;
-  private lossFallback: AbortController | undefined;
   private generation = 0;
   private destroyed = false;
   private pageActive = true;
@@ -1003,6 +622,9 @@ export class BackgroundEngine {
     private readonly sourceHost: HTMLElement,
     private readonly shadeElement: HTMLElement,
     platform?: BackgroundPlatform,
+    private readonly onRuntimeError: (error: Error) => void = (error) => {
+      console.error("Programmable background failed at runtime", error);
+    },
   ) {
     this.platform = platform ?? browserPlatform(sourceHost);
     this.platform.visibilityTarget.addEventListener(
@@ -1023,9 +645,13 @@ export class BackgroundEngine {
 
   public async replace(
     background: ResolvedBackground,
-    fallbackColor = "#070914",
+    fallbackTheme: PublicTheme | string = "#070914",
   ): Promise<boolean> {
     if (this.destroyed) return false;
+    const fallbackColor =
+      typeof fallbackTheme === "string"
+        ? fallbackTheme
+        : fallbackTheme.background;
     const generation = ++this.generation;
     this.pending?.abort();
     const controller = new AbortController();
@@ -1039,6 +665,7 @@ export class BackgroundEngine {
       let candidate = await this.prepare(
         background,
         fallbackColor,
+        typeof fallbackTheme === "string" ? undefined : fallbackTheme,
         controller.signal,
       );
       while (candidate.activate !== undefined && !candidate.activate()) {
@@ -1051,10 +678,16 @@ export class BackgroundEngine {
         candidate.destroy();
         return false;
       }
-      this.lossFallback?.abort();
-      this.lossFallback = undefined;
       const previous = this.active;
-      this.sourceHost.replaceChildren(candidate.element);
+      if (candidate.commit === undefined) {
+        this.sourceHost.append(candidate.element);
+      } else {
+        // A sandboxed iframe must be connected in order to prepare, and
+        // detaching/reinserting it would replace its browsing context. Reveal
+        // it in place. Superseded frames own a bounded, hidden teardown so
+        // their dispose hook can acknowledge before the frame is detached.
+        candidate.commit();
+      }
       this.shadeElement.style.opacity = String(clamp(background.shade, 0, 1));
       this.sourceHost.dataset.backgroundKind = background.kind;
       this.sourceHost.dataset.backgroundBackend = candidate.backend;
@@ -1095,8 +728,6 @@ export class BackgroundEngine {
     this.generation += 1;
     this.pending?.abort();
     this.pending = undefined;
-    this.lossFallback?.abort();
-    this.lossFallback = undefined;
     this.resizeObserver.disconnect();
     this.platform.visibilityTarget.removeEventListener(
       "visibilitychange",
@@ -1110,7 +741,6 @@ export class BackgroundEngine {
     this.platform.pageLifecycleTarget?.removeEventListener("pageshow", this.onPageShow);
     this.active?.destroy();
     this.active = undefined;
-    this.sourceHost.replaceChildren();
   }
 
   private motionAllowed(): boolean {
@@ -1140,6 +770,7 @@ export class BackgroundEngine {
   private async prepare(
     background: ResolvedBackground,
     fallbackColor: string,
+    theme: PublicTheme | undefined,
     signal: AbortSignal,
   ): Promise<PreparedBackground> {
     switch (background.kind) {
@@ -1149,13 +780,11 @@ export class BackgroundEngine {
         return imageDriver(background, this.platform, signal);
       case "video":
         return this.prepareVideo(background, fallbackColor, signal);
-      case "procedural":
-        return this.prepareProcedural(
-          background,
-          fallbackColor,
-          signal,
-          backendOrder(background),
-        );
+      case "program":
+        if (theme === undefined) {
+          throw new Error("A programmable background requires its resolved theme.");
+        }
+        return this.prepareProgram(background, fallbackColor, theme, signal);
     }
   }
 
@@ -1196,167 +825,80 @@ export class BackgroundEngine {
     return prepared;
   }
 
-  private async prepareProcedural(
-    background: ProceduralBackground,
+  private async prepareProgram(
+    background: ProgramBackground,
     fallbackColor: string,
+    theme: PublicTheme,
     signal: AbortSignal,
-    order: readonly ProceduralBackend[],
   ): Promise<PreparedBackground> {
-    for (let index = 0; index < order.length; index += 1) {
-      if (signal.aborted) throw abortError();
-      const backend = order[index];
-      if (backend === undefined) continue;
-      let prepared: PreparedBackground | undefined;
-      let lostBeforeActivation = false;
-      let activated = false;
-      const onLost = () => {
-        const activeCandidate = prepared;
-        if (activeCandidate === undefined || !activated) {
-          lostBeforeActivation = true;
-          return;
-        }
-        if (this.active !== activeCandidate) return;
-        void this.fallbackFromBackendLoss(
-          background,
-          fallbackColor,
-          activeCandidate,
-          order.slice(index + 1),
-        );
-      };
-      let driver: AnimatedCanvasDriver | undefined;
-      try {
-        const canvas = this.platform.createCanvas();
-        if (backend === "webgpu") {
-          driver = await webGpuAurora(
-            canvas,
-            background.seed,
-            this.platform,
-            signal,
-            onLost,
-          );
-        } else if (backend === "webgl2") {
-          driver = webGlAurora(canvas, background.seed, onLost);
-        } else {
-          driver = canvasAurora(canvas, background.seed, onLost);
-        }
-      } catch (error) {
-        if (
-          signal.aborted ||
-          (error instanceof DOMException && error.name === "AbortError")
-        ) {
-          throw error;
-        }
-        driver = undefined;
-      }
-      if (driver === undefined) continue;
-      try {
-        const animated = animatedDriver(
-          driver,
-          background,
-          this.sourceHost,
-          this.platform,
-          onLost,
-        );
-        const remainingOrder = order.slice(index + 1);
-        prepared = {
-          element: animated.element,
-          backend: animated.backend,
-          activate: () => {
-            activated = true;
-            return !lostBeforeActivation;
-          },
-          prepareFallback: () =>
-            this.prepareProcedural(
-              background,
-              fallbackColor,
-              signal,
-              remainingOrder,
-            ),
-          destroy: () => animated.destroy(),
-          resize: () => animated.resize(),
-          setMotionAllowed: (allowed) => animated.setMotionAllowed(allowed),
-        };
-      } catch {
-        driver.destroy();
-        continue;
-      }
-      if (lostBeforeActivation) {
-        prepared.destroy();
-        continue;
-      }
-      return prepared;
-    }
-    return solidDriver(fallbackColor, this.platform);
-  }
-
-  private async fallbackFromBackendLoss(
-    background: ProceduralBackground,
-    fallbackColor: string,
-    failed: PreparedBackground,
-    order: readonly ProceduralBackend[],
-  ): Promise<void> {
-    if (
-      this.destroyed ||
-      this.active !== failed ||
-      this.lossFallback !== undefined
-    ) {
-      return;
-    }
-    const controller = new AbortController();
-    this.lossFallback = controller;
-    try {
-      let fallback = await this.prepareProcedural(
-        background,
-        fallbackColor,
-        controller.signal,
-        order,
-      );
-      // A prepared GPU/GL candidate can be lost at any point before its
-      // no-await handoff into `active`. Apply the same activation handshake as
-      // a configured replacement so loss chaining never stalls on a dead
-      // fallback backend.
-      while (fallback.activate !== undefined && !fallback.activate()) {
-        const prepareFallback = fallback.prepareFallback;
-        fallback.destroy();
-        if (prepareFallback === undefined) return;
-        fallback = await prepareFallback();
-      }
-      if (
-        this.destroyed ||
-        controller.signal.aborted ||
-        this.active !== failed
-      ) {
-        fallback.destroy();
+    let prepared: PreparedBackground | undefined;
+    let failedBeforeActivation = false;
+    let activated = false;
+    let runtimeFailureReported = false;
+    const onLost = (error: Error) => {
+      const failed = prepared;
+      if (failed === undefined || !activated) {
+        failedBeforeActivation = true;
         return;
       }
-      this.sourceHost.replaceChildren(fallback.element);
-      this.sourceHost.dataset.backgroundBackend = fallback.backend;
-      this.active = fallback;
-      fallback.resize();
-      fallback.setMotionAllowed(this.motionAllowed());
-      failed.destroy();
-    } catch (error) {
       if (
-        !controller.signal.aborted &&
-        !(error instanceof DOMException && error.name === "AbortError")
+        !runtimeFailureReported &&
+        this.fallbackToSolid(failed, fallbackColor)
       ) {
-        // Runtime loss must never remove the last drawable layer. A later
-        // configuration update can still replace the failed backend.
-        console.error("Background fallback failed", error);
+        runtimeFailureReported = true;
+        try {
+          this.onRuntimeError(error);
+        } catch (reportingError) {
+          console.error("Programmable background error reporting failed", reportingError);
+        }
       }
-    } finally {
-      if (this.lossFallback === controller) this.lossFallback = undefined;
-    }
+    };
+    const initialSize = programCanvasSize(background, this.sourceHost, this.platform);
+    const initialMotionAllowed = this.motionAllowed();
+    const program = await prepareProgramBackground(
+      background,
+      theme,
+      this.sourceHost,
+      initialSize,
+      initialMotionAllowed,
+      this.platform,
+      signal,
+      onLost,
+    );
+    const scheduled = scheduledProgramDriver(
+      program,
+      background,
+      this.sourceHost,
+      this.platform,
+      initialSize,
+      initialMotionAllowed,
+      onLost,
+    );
+    prepared = {
+      element: scheduled.element,
+      backend: scheduled.backend,
+      activate: () => {
+        activated = true;
+        return !failedBeforeActivation && (scheduled.activate?.() ?? true);
+      },
+      commit: () => scheduled.commit?.(),
+      prepareFallback: async () => solidDriver(fallbackColor, this.platform),
+      destroy: () => scheduled.destroy(),
+      resize: () => scheduled.resize(),
+      setMotionAllowed: (allowed) => scheduled.setMotionAllowed(allowed),
+    };
+    return prepared;
   }
 
-  private fallbackToSolid(failed: PreparedBackground, color: string): void {
-    if (this.destroyed || this.active !== failed) return;
+  private fallbackToSolid(failed: PreparedBackground, color: string): boolean {
+    if (this.destroyed || this.active !== failed) return false;
     const fallback = solidDriver(color, this.platform);
-    this.sourceHost.replaceChildren(fallback.element);
+    this.sourceHost.append(fallback.element);
     this.sourceHost.dataset.backgroundBackend = fallback.backend;
     this.active = fallback;
     fallback.resize();
     fallback.setMotionAllowed(this.motionAllowed());
     failed.destroy();
+    return true;
   }
 }

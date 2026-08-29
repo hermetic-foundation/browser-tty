@@ -2,7 +2,7 @@ import type { IncomingMessage, Server as HttpServer } from "node:http";
 import type { Duplex } from "node:stream";
 import WebSocket, { WebSocketServer } from "ws";
 import type { AccessConfig } from "./access-config.js";
-import { appearanceCookieHeader } from "./appearance/auth-cookie.js";
+import { appearanceCookieHeaders } from "./appearance/auth-cookie.js";
 import { parseInitialTerminalSize, type TerminalSize } from "./protocol.js";
 import { readPtyLaunchConfig } from "./pty-config.js";
 import { TerminalProxy } from "./terminal-proxy.js";
@@ -110,10 +110,9 @@ export function attachTerminalEndpoint(
       secure = origin !== undefined && new URL(origin).protocol === "https:";
     } catch {}
     headers.push(
-      `Set-Cookie: ${appearanceCookieHeader(
-        accessConfig.token,
-        secure,
-      )}`,
+      ...appearanceCookieHeaders(accessConfig.token, secure).map(
+        (cookie) => `Set-Cookie: ${cookie}`,
+      ),
     );
   });
 

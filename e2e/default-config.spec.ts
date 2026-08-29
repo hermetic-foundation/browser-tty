@@ -69,7 +69,7 @@ const terminalFixture = fileURLToPath(
   new URL("./fixtures/terminal-fixture.mjs", import.meta.url),
 );
 const dataRoot = requiredEnvironment("BROWSER_TTY_E2E_DATA_ROOT");
-const DEFAULT_CONFIG = `version = 2
+const DEFAULT_CONFIG = `version = 3
 
 [terminal.font]
 preset = "jetbrains-mono-nerd"
@@ -91,7 +91,7 @@ render_scale = 0.75
 label = "Default"
 `;
 const DEFAULT_DOCUMENT = {
-  version: 2,
+  version: 3,
   terminal: {
     font: {
       preset: "jetbrains-mono-nerd",

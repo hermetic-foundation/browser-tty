@@ -14,7 +14,7 @@ function catalog(nextRevision = revision): unknown {
   const asset = (id: string) =>
     `/api/v1/appearance/assets/${nextRevision}/${id.repeat(32)}`;
   return {
-    version: 1,
+    version: 2,
     revision: nextRevision,
     defaultProfile: "default",
     font: {
@@ -67,6 +67,13 @@ class FakeStream extends EventTarget {
 }
 
 describe("AppearanceClient", () => {
+  it("uses the programmable v2 catalog routes", () => {
+    expect(APPEARANCE_ENDPOINT).toBe("/api/v2/appearance/catalog");
+    expect(APPEARANCE_EVENTS_ENDPOINT).toBe(
+      "/api/v2/appearance/catalog/events",
+    );
+  });
+
   it("encodes Unicode and outer whitespace into a header-safe bearer", () => {
     const token = "  密码\n secret  ";
     expect(appearanceAuthorizationHeader(token)).toBe(

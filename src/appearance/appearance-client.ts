@@ -8,9 +8,9 @@ import {
 } from "../transport/terminal-socket.js";
 
 export const APPEARANCE_AUTH_ENDPOINT = "/api/v1/appearance/auth";
-export const APPEARANCE_ENDPOINT = "/api/v1/appearance/catalog";
+export const APPEARANCE_ENDPOINT = "/api/v2/appearance/catalog";
 export const APPEARANCE_EVENTS_ENDPOINT =
-  "/api/v1/appearance/catalog/events";
+  "/api/v2/appearance/catalog/events";
 
 /** Encode arbitrary UTF-8 gateway credentials into an HTTP-header-safe form. */
 export function appearanceAuthorizationHeader(token: string): string {

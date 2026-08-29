@@ -56,6 +56,38 @@ describe("appearance manager", () => {
     expect(MAX_APPEARANCE_ASSETS_PER_REVISION).toBe(68);
   });
 
+  it("does not treat inline profile programs as retained file assets", async () => {
+    const value = await fixture();
+    const code = "export default () => ({ frame() {} });";
+    await writeFile(
+      value.configPath,
+      `version = 3
+[appearance]
+default_profile = "code"
+[appearance.profiles.code]
+label = "Code"
+[appearance.profiles.code.background.program]
+backend = "canvas2d"
+code = ${JSON.stringify(code)}
+`,
+    );
+    const manager = await AppearanceManager.create(value.paths, { watch: false });
+
+    expect(manager.lastGoodState.registry.assetCount).toBe(4);
+    expect(manager.catalog.profiles[0]?.background).toMatchObject({
+      kind: "program",
+      preset: "code",
+      code,
+    });
+    expect(manager.snapshot.background).toEqual({
+      kind: "solid",
+      preset: "solid",
+      shade: 0.55,
+      color: "#0b0e14",
+    });
+    await manager.close();
+  });
+
   it("atomically swaps complete candidates and retains last-good on failure", async () => {
     const value = await fixture();
     const errors: unknown[] = [];

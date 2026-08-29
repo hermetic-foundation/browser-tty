@@ -37,9 +37,9 @@ export default defineConfig({
         launchOptions: {
           ...(executablePath ? { executablePath } : {}),
           // Chromium keeps WebGPU behind this opt-in in headless/software
-          // environments. The application still exercises its normal
-          // WebGPU -> WebGL2 -> Canvas2D fallback chain when no adapter exists
-          // or the test device is lost.
+          // environments. This lets the suite exercise an explicitly selected
+          // WebGPU profile; unavailable backends are reported and use the
+          // profile theme's solid fallback rather than changing APIs.
           args: ["--no-sandbox", "--enable-unsafe-webgpu"],
         },
       },

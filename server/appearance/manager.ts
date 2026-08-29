@@ -26,6 +26,8 @@ import type { ResolvedAppearancePaths } from "./xdg-paths.js";
 const DEFAULT_RELOAD_DEBOUNCE_MILLISECONDS = 75;
 const MAX_APPEARANCE_WATCHERS = 256;
 export const MAX_STALE_APPEARANCE_REVISIONS = 4;
+// Every profile may select at most a video plus poster. Inline programs retain
+// no server-side file descriptor; their bounded source lives in the catalog.
 export const MAX_APPEARANCE_ASSETS_PER_REVISION =
   4 + 2 * MAX_PUBLIC_APPEARANCE_PROFILES;
 export const MAX_CONCURRENT_APPEARANCE_ASSET_LEASES = 256;
