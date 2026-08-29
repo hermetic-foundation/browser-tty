@@ -13,6 +13,8 @@ import {
   SESSION_CAPABILITY_PATTERN,
   SESSION_ID_PATTERN,
   SESSION_PROTOCOL_VERSION,
+  TERMINAL_PROTOCOL_ERROR_CLOSE_CODE,
+  TERMINAL_RECONNECT_CLOSE_CODE,
 } from "../../shared/session-protocol.js";
 
 export type ConnectionState =
@@ -378,7 +380,10 @@ export class TerminalSocket {
       if (event.data instanceof ArrayBuffer) {
         const decoded = decodeSequencedBytes(new Uint8Array(event.data));
         if (decoded === null || decoded.sequence > this.outputSequence) {
-          socket.close(1008, "invalid terminal output sequence");
+          socket.close(
+            TERMINAL_PROTOCOL_ERROR_CLOSE_CODE,
+            "invalid terminal output sequence",
+          );
           return;
         }
         const duplicateBytes = this.outputSequence - decoded.sequence;
@@ -416,14 +421,17 @@ export class TerminalSocket {
         new Error("The terminal connection closed during image paste."),
       );
       if (!this.receivedExitControl) {
-        if (!this.explicitlyClosed && event.code !== 1008) {
+        const protocolError =
+          event.code === 1008 ||
+          event.code === TERMINAL_PROTOCOL_ERROR_CLOSE_CODE;
+        if (!this.explicitlyClosed && !protocolError) {
           this.callbacks.onState(
             "reconnecting",
             event.reason || "Gateway unavailable",
           );
           this.scheduleReconnect();
         } else {
-          if (event.code === 1008) this.clearSession();
+          if (protocolError) this.clearSession();
           this.callbacks.onState(
             "disconnected",
             event.reason || `Connection closed (${event.code})`,
@@ -587,7 +595,15 @@ export class TerminalSocket {
       if (this.socket !== socket) return;
       this.socket = undefined;
       this.clearHeartbeat();
-      socket.close(1012, "gateway heartbeat timed out");
+      try {
+        socket.close(
+          TERMINAL_RECONNECT_CLOSE_CODE,
+          "gateway heartbeat timed out",
+        );
+      } catch {
+        // The stale socket is already detached, so reconnection must not depend
+        // on a browser accepting the best-effort close frame.
+      }
       this.callbacks.onState("reconnecting", "Gateway connection became stale");
       this.scheduleReconnect();
     }, TERMINAL_HEARTBEAT_TIMEOUT_MS);

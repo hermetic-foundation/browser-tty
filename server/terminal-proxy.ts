@@ -9,6 +9,7 @@ import {
   SESSION_CAPABILITY_PATTERN,
   SESSION_ID_PATTERN,
   SESSION_PROTOCOL_VERSION,
+  TERMINAL_RECONNECT_CLOSE_CODE,
 } from "../shared/session-protocol.js";
 import type { PtyLaunchConfig } from "./pty-config.js";
 import type { TerminalSize } from "./protocol.js";
@@ -113,9 +114,14 @@ export class TerminalProxy {
     );
     browser.once("close", (code) => {
       const worker = this.#worker;
+      const resumableDisconnect =
+        this.#protocol2 &&
+        (code === 1006 ||
+          code === 1012 ||
+          code === TERMINAL_RECONNECT_CLOSE_CODE);
       if (
         !this.#gatewayClosing &&
-        code !== 1012 &&
+        !resumableDisconnect &&
         worker?.readyState === WebSocket.OPEN
       ) {
         worker.send(JSON.stringify({ type: "worker-terminate" }));

@@ -15,6 +15,8 @@ import {
 import {
   decodeSequencedBytes,
   encodeSequencedBytes,
+  TERMINAL_PROTOCOL_ERROR_CLOSE_CODE,
+  TERMINAL_RECONNECT_CLOSE_CODE,
 } from "../../shared/session-protocol.js";
 
 function memoryStorage(initial: Record<string, string> = {}) {
@@ -110,6 +112,7 @@ class FakeWebSocket extends EventTarget {
   public static readonly CLOSED = 3;
 
   public readonly sent: (string | Uint8Array<ArrayBuffer>)[] = [];
+  public readonly closeRequests: Array<{ code: number; reason: string }> = [];
   public readyState = FakeWebSocket.CONNECTING;
   public binaryType: BinaryType = "blob";
 
@@ -141,6 +144,17 @@ class FakeWebSocket extends EventTarget {
   }
 
   public close(code = 1000, reason = ""): void {
+    if (code !== 1000 && (code < 3000 || code > 4999)) {
+      throw new DOMException(
+        "The close code must be 1000 or in the range from 3000 to 4999.",
+        "InvalidAccessError",
+      );
+    }
+    this.closeRequests.push({ code, reason });
+    this.remoteClose(code, reason);
+  }
+
+  public remoteClose(code = 1000, reason = ""): void {
     this.readyState = FakeWebSocket.CLOSED;
     const event = new Event("close");
     Object.defineProperties(event, {
@@ -283,6 +297,12 @@ describe("terminal input queue", () => {
     vi.advanceTimersByTime(TERMINAL_HEARTBEAT_TIMEOUT_MS);
 
     expect(stale.readyState).toBe(FakeWebSocket.CLOSED);
+    expect(stale.closeRequests).toEqual([
+      {
+        code: TERMINAL_RECONNECT_CLOSE_CODE,
+        reason: "gateway heartbeat timed out",
+      },
+    ]);
     expect(callbacks.onState).toHaveBeenLastCalledWith(
       "reconnecting",
       "Gateway connection became stale",
@@ -320,7 +340,7 @@ describe("terminal input queue", () => {
     original.receive(
       encodeSequencedBytes(0, new TextEncoder().encode("out")).buffer,
     );
-    original.close(1012, "gateway restarting");
+    original.remoteClose(1012, "gateway restarting");
     vi.advanceTimersByTime(100);
 
     const replacement = sockets[1]!;
@@ -365,6 +385,30 @@ describe("terminal input queue", () => {
     expect(socket?.sent).toContain(acknowledgement);
   });
 
+  it("ends a session after an invalid terminal output sequence", () => {
+    vi.useFakeTimers();
+    const { client, callbacks } = socketFixture();
+    client.resize(80, 24);
+    client.connect();
+    const socket = sockets[0]!;
+    socket.open();
+
+    socket.receive(encodeSequencedBytes(1, Uint8Array.of(1)).buffer);
+
+    expect(socket.closeRequests).toEqual([
+      {
+        code: TERMINAL_PROTOCOL_ERROR_CLOSE_CODE,
+        reason: "invalid terminal output sequence",
+      },
+    ]);
+    expect(callbacks.onState).toHaveBeenLastCalledWith(
+      "disconnected",
+      "invalid terminal output sequence",
+    );
+    vi.runAllTimers();
+    expect(sockets).toHaveLength(1);
+  });
+
   it("does not acknowledge output after delivery closes the socket", () => {
     const { client, callbacks } = socketFixture();
     client.resize(80, 24);
@@ -388,7 +432,7 @@ describe("terminal input queue", () => {
     const socket = sockets[0];
     socket?.open();
 
-    socket?.close(1000, "Backend complete");
+    socket?.remoteClose(1000, "Backend complete");
 
     expect(callbacks.onState).toHaveBeenLastCalledWith(
       "reconnecting",

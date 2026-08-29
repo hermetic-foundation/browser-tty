@@ -2,6 +2,10 @@ export const SESSION_PROTOCOL_VERSION = 2;
 export const SESSION_ID_PATTERN = /^[a-f0-9]{32}$/;
 export const SESSION_CAPABILITY_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 export const SEQUENCE_HEADER_BYTES = 8;
+// Private browser-to-gateway close codes. Browser scripts may send only 1000
+// or private codes from 3000 through 4999.
+export const TERMINAL_RECONNECT_CLOSE_CODE = 4000;
+export const TERMINAL_PROTOCOL_ERROR_CLOSE_CODE = 4001;
 
 export function encodeSequencedBytes(
   sequence: number,
