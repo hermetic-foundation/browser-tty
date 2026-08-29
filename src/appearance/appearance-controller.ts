@@ -43,6 +43,7 @@ export interface AppearanceControllerDependencies {
   readonly background?: BackgroundPlatform;
   readonly font?: FontPlatform;
   readonly onError?: (error: unknown) => void;
+  readonly onProfileControlHidden?: () => void;
   /** `null` deliberately disables persistence; omission uses sessionStorage. */
   readonly profileStorage?: AppearanceProfileStorage | null;
 }
@@ -78,11 +79,21 @@ function profilesById(
   return new Map(catalog.profiles.map((profile) => [profile.id, profile]));
 }
 
+export function appearanceColorScheme(background: string): "dark" | "light" {
+  const red = Number.parseInt(background.slice(1, 3), 16);
+  const green = Number.parseInt(background.slice(3, 5), 16);
+  const blue = Number.parseInt(background.slice(5, 7), 16);
+  return (red * 299 + green * 587 + blue * 114) / 1_000 >= 128
+    ? "light"
+    : "dark";
+}
+
 export class AppearanceController {
   private readonly backgrounds: BackgroundEngine;
   private readonly client: AppearanceClient;
   private readonly fonts: FontManager;
   private readonly reportError: (error: unknown) => void;
+  private readonly onProfileControlHidden: (() => void) | undefined;
   private readonly storage: AppearanceProfileStorage | undefined;
   private catalog: PublicAppearanceCatalog | undefined;
   private activeFontIdentity: string | undefined;
@@ -111,6 +122,7 @@ export class AppearanceController {
     this.reportError =
       dependencies.onError ??
       ((error) => console.error("Appearance update failed", error));
+    this.onProfileControlHidden = dependencies.onProfileControlHidden;
     this.storage =
       dependencies.profileStorage === null
         ? undefined
@@ -483,6 +495,7 @@ export class AppearanceController {
     style.setProperty("--terminal-cursor", theme.cursor);
     style.setProperty("--terminal-muted", theme.muted);
     style.setProperty("--terminal-border", theme.border);
+    style.setProperty("color-scheme", appearanceColorScheme(theme.background));
     // Inverting the theme's own foreground/background preserves its normal
     // text contrast without letting animated media show through selection.
     style.setProperty("--terminal-selection-fg", theme.background);
@@ -512,10 +525,15 @@ export class AppearanceController {
       option.textContent = profile.label;
       return option;
     });
+    const hideControl = catalog.profiles.length < 2;
+    const controlOwnedFocus =
+      this.elements.profileSelect.ownerDocument.activeElement ===
+      this.elements.profileSelect;
     this.elements.profileSelect.replaceChildren(...options);
     this.elements.profileSelect.value = selectedProfileId;
-    this.elements.profileControl.hidden = catalog.profiles.length < 2;
-    this.elements.profileSelect.disabled = catalog.profiles.length < 2;
+    this.elements.profileControl.hidden = hideControl;
+    this.elements.profileSelect.disabled = hideControl;
+    if (hideControl && controlOwnedFocus) this.onProfileControlHidden?.();
   }
 
   private setBusy(busy: boolean): void {

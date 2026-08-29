@@ -230,6 +230,47 @@ describe("terminal input queue", () => {
     expect(callbacks.onControl).not.toHaveBeenCalled();
   });
 
+  it("rejects malformed ready, exit, and error controls before UI delivery", () => {
+    const { client, callbacks } = socketFixture();
+    client.resize(80, 24);
+    client.connect();
+    const socket = sockets[0]!;
+    socket.open();
+
+    const ready = {
+      type: "ready",
+      pid: 42,
+      shell: "/bin/sh",
+      cols: 80,
+      rows: 24,
+      protocol: 2,
+      sessionId: "a".repeat(32),
+      sessionCapability: "A".repeat(43),
+    };
+    socket.receive(JSON.stringify(ready));
+    expect(callbacks.onControl).toHaveBeenCalledWith(ready);
+    vi.mocked(callbacks.onControl).mockClear();
+
+    for (const control of [
+      { ...ready, pid: 0 },
+      { ...ready, shell: "" },
+      { ...ready, shell: `/${"x".repeat(17 * 1024)}` },
+      { ...ready, cols: 257 },
+      { ...ready, sessionCapability: "not-a-capability" },
+      { type: "exit", exitCode: "0" },
+      { type: "error", code: "unknown", message: "bad" },
+      {
+        type: "error",
+        code: "spawn-failed",
+        message: "x".repeat(17 * 1024),
+      },
+    ]) {
+      socket.receive(JSON.stringify(control));
+    }
+
+    expect(callbacks.onControl).not.toHaveBeenCalled();
+  });
+
   it("uses a redeemed launch token once for the initial session", () => {
     const { client } = socketFixture();
     const launchToken = "L".repeat(43);

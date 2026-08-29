@@ -32,13 +32,25 @@ describe("terminal cell and cursor styling", () => {
     );
   });
 
-  it("keeps the profile picker above media and selection theme-opaque", () => {
+  it("reserves one normal-flow status slice above the terminal", () => {
     expect(stylesheet).toMatch(
-      /\.appearance-profile-control\s*\{[^}]*position:\s*absolute;[^}]*z-index:\s*5;/s,
+      /\.terminal-shell\s*\{[^}]*display:\s*grid;[^}]*grid-template-rows:\s*var\(--terminal-status-bar-height\) minmax\(0, 1fr\);[^}]*overflow:\s*hidden;/s,
+    );
+    expect(stylesheet).toMatch(
+      /\.terminal-status-bar\s*\{[^}]*display:\s*grid;[^}]*grid-template-columns:\s*max-content minmax\(0, 1fr\) max-content;[^}]*block-size:\s*var\(--terminal-status-bar-height\);[^}]*overflow:\s*hidden;[^}]*white-space:\s*nowrap;/s,
+    );
+    expect(stylesheet).toMatch(
+      /\.terminal\s*\{[^}]*min-width:\s*0;[^}]*min-height:\s*0;[^}]*height:\s*100%;/s,
     );
     expect(stylesheet).toMatch(
       /\.appearance-profile-control\[hidden\]\s*\{[^}]*display:\s*none;/s,
     );
+    expect(stylesheet).not.toMatch(
+      /\.(?:connection-status|paste-status|passthrough-indicator|appearance-profile-control)\s*\{[^}]*(?:position:\s*(?:absolute|fixed)|backdrop-filter|box-shadow)/s,
+    );
+  });
+
+  it("keeps status controls accessible and selection theme-opaque", () => {
     expect(stylesheet).toMatch(
       /\.appearance-profile-control select:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--terminal-cursor\);/s,
     );
@@ -51,7 +63,13 @@ describe("terminal cell and cursor styling", () => {
     const forcedColors = stylesheet.match(
       /@media \(forced-colors: active\)\s*\{[\s\S]*?\n\}/u,
     )?.[0];
-    expect(forcedColors).not.toContain(".appearance-profile-control");
+    expect(forcedColors).toContain(".terminal-status-bar");
+    expect(forcedColors).not.toMatch(
+      /(?:connection-status|passthrough-indicator)[^{]*\{[^}]*forced-color-adjust:\s*none/s,
+    );
+    expect(stylesheet).toMatch(
+      /@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*?\.terminal-status-bar,[\s\S]*?animation:\s*none !important;[\s\S]*?transition:\s*none !important;/u,
+    );
   });
 
   it("paints each run through the full row height", () => {

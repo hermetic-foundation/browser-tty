@@ -182,6 +182,7 @@ function pointerInputFixture(
     sgr: boolean;
     focus: boolean;
     keyboardFlags?: number;
+    ownedKeyboardRoot?: boolean;
     onPassthroughModeChange?: (active: boolean) => void;
     paste?: (text: string, images: readonly Blob[]) => Promise<void> | void;
   },
@@ -189,6 +190,7 @@ function pointerInputFixture(
   const document = new FakeDocument();
   const root = new FakePointerElement(document);
   const textarea = new FakePointerElement(document);
+  const ownedKeyboardRoot = new FakePointerElement(document);
   const sent: (string | Uint8Array)[] = [];
   const protocol: (string | Uint8Array)[] = [];
   const transmissions: (string | Uint8Array)[] = [];
@@ -219,6 +221,13 @@ function pointerInputFixture(
         protocol.push(data);
         transmissions.push(data);
       },
+      ...(tracking.ownedKeyboardRoot
+        ? {
+            ownedKeyboardRoots: [
+              ownedKeyboardRoot as unknown as HTMLElement,
+            ],
+          }
+        : {}),
       ...(tracking.onPassthroughModeChange === undefined
         ? {}
         : {
@@ -227,7 +236,16 @@ function pointerInputFixture(
       ...(tracking.paste === undefined ? {} : { paste: tracking.paste }),
     },
   );
-  return { document, input, protocol, root, sent, textarea, transmissions };
+  return {
+    document,
+    input,
+    ownedKeyboardRoot,
+    protocol,
+    root,
+    sent,
+    textarea,
+    transmissions,
+  };
 }
 
 afterEach(() => vi.unstubAllGlobals());
@@ -1316,6 +1334,26 @@ describe("terminal keyboard input", () => {
       "\u001b[21;6~",
       "\u001b[29;5~",
     ]);
+    fixture.input.destroy();
+  });
+
+  it("routes passthrough shortcuts from an owned status-bar control", () => {
+    const fixture = pointerInputFixture({
+      mode: 0,
+      sgr: false,
+      focus: false,
+      keyboardFlags: 7,
+      ownedKeyboardRoot: true,
+    });
+    fixture.input.setPassthroughMode(true);
+    fixture.document.activeElement = fixture.ownedKeyboardRoot;
+    const shortcut = keyboardEvent("c", { code: "KeyC", ctrlKey: true });
+
+    fixture.document.dispatchEvent(shortcut);
+
+    expect(shortcut.defaultPrevented).toBe(true);
+    expect(fixture.document.activeElement).toBe(fixture.textarea);
+    expect(fixture.sent).toEqual(["\u001b[99;5u"]);
     fixture.input.destroy();
   });
 

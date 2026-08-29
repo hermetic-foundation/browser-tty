@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AppearanceClientPlatform } from "./appearance-client.js";
 import {
+  appearanceColorScheme,
   AppearanceController,
   type AppliedAppearance,
 } from "./appearance-controller.js";
@@ -26,6 +27,7 @@ class FakeStyle {
 }
 
 class FakeDocument {
+  public activeElement: EventTarget | null = null;
   public defaultView = undefined;
   public createElement(tagName: string): HTMLOptionElement {
     if (tagName !== "option") throw new Error(`Unexpected element ${tagName}`);
@@ -236,8 +238,10 @@ interface Harness {
   readonly control: FakeElement;
   readonly controller: AppearanceController;
   readonly createdFaces: FakeFace[];
+  readonly document: FakeDocument;
   readonly errors: unknown[];
   readonly host: FakeHost;
+  readonly profileControlHidden: unknown[];
   readonly root: FakeElement;
   readonly select: FakeSelect;
   readonly shade: FakeElement;
@@ -268,6 +272,7 @@ function harness(
   const createdFaces: FakeFace[] = [];
   const applied: AppliedAppearance[] = [];
   const errors: unknown[] = [];
+  const profileControlHidden: unknown[] = [];
   const appearanceClient: AppearanceClientPlatform = {
     baseUrl: "http://127.0.0.1:3000/",
     fetch: async () => new Response(JSON.stringify(initial), { status: 200 }),
@@ -319,6 +324,7 @@ function harness(
       background,
       font,
       profileStorage: storage,
+      onProfileControlHidden: () => profileControlHidden.push(true),
       onError: (error) => errors.push(error),
     },
   );
@@ -328,8 +334,10 @@ function harness(
     control,
     controller,
     createdFaces,
+    document,
     errors,
     host,
+    profileControlHidden,
     root,
     select,
     shade,
@@ -358,6 +366,11 @@ const lightProfile: RawProfile = {
 };
 
 describe("AppearanceController", () => {
+  it("derives native control color schemes from the committed theme", () => {
+    expect(appearanceColorScheme("#0b0e14")).toBe("dark");
+    expect(appearanceColorScheme("#f0f1f2")).toBe("light");
+  });
+
   it("atomically commits the catalog, accessible options, font, and theme", async () => {
     const state = harness(rawCatalog("a", [defaultProfile, lightProfile]));
     await state.controller.start();
@@ -369,6 +382,7 @@ describe("AppearanceController", () => {
       '"BrowserTTY-same", monospace',
     );
     expect(state.root.style.getPropertyValue("--terminal-fg")).toBe("#d8dee9");
+    expect(state.root.style.getPropertyValue("color-scheme")).toBe("dark");
     expect(state.root.style.getPropertyValue("--terminal-selection-fg")).toBe(
       "#0b0e14",
     );
@@ -393,6 +407,7 @@ describe("AppearanceController", () => {
     expect(state.controller.selectedProfileId()).toBe("light");
     expect(state.createdFaces).toHaveLength(4);
     expect(state.root.style.getPropertyValue("--terminal-bg")).toBe("#f0f1f2");
+    expect(state.root.style.getPropertyValue("color-scheme")).toBe("light");
     expect(state.applied.at(-1)).toMatchObject({
       fontChanged: false,
       profile: { id: "light" },
@@ -458,10 +473,12 @@ describe("AppearanceController", () => {
     expect(state.createdFaces).toHaveLength(4);
     expect(state.applied.at(-1)?.fontChanged).toBe(false);
 
+    state.document.activeElement = state.select;
     state.stream.send(rawCatalog("c", [defaultProfile]));
     await settle();
     expect(state.controller.selectedProfileId()).toBe("default");
     expect(state.control.hidden).toBe(true);
+    expect(state.profileControlHidden).toEqual([true]);
     expect(state.status.textContent).toContain("no longer available");
   });
 

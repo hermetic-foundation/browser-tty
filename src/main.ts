@@ -1,5 +1,4 @@
 import "./style.css";
-import "./paste-status.css";
 import { BrowserTerminal } from "./terminal/browser-terminal.js";
 
 const app = document.querySelector<HTMLElement>("#app");

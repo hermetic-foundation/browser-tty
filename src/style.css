@@ -19,6 +19,7 @@
   --terminal-row-height: 1.4em;
   --terminal-font-features: "liga" 1, "calt" 1;
   --terminal-font-ligatures: contextual common-ligatures;
+  --terminal-status-bar-height: 2.5rem;
   --terminal-color-0: #1b1d23;
   --terminal-color-1: #e06c75;
   --terminal-color-2: #98c379;
@@ -62,8 +63,11 @@ textarea {
 
 .terminal-shell {
   position: relative;
+  display: grid;
+  grid-template-rows: var(--terminal-status-bar-height) minmax(0, 1fr);
   width: 100%;
   height: 100%;
+  overflow: hidden;
   background:
     radial-gradient(circle at 50% -20%, #151b27 0, transparent 48%),
     var(--terminal-bg);
@@ -71,6 +75,8 @@ textarea {
 
 .terminal {
   position: relative;
+  min-width: 0;
+  min-height: 0;
   width: 100%;
   height: 100%;
   overflow: hidden;
@@ -273,27 +279,37 @@ textarea {
   pointer-events: none;
 }
 
+.terminal-status-bar {
+  position: relative;
+  z-index: 6;
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
+  align-items: center;
+  gap: 0.625rem;
+  min-width: 0;
+  block-size: var(--terminal-status-bar-height);
+  padding-inline: 0.65rem;
+  overflow: hidden;
+  border-block-end: 1px solid var(--terminal-border);
+  color: var(--terminal-fg);
+  background: color-mix(in srgb, var(--terminal-bg) 94%, black 6%);
+  font-family: var(--terminal-font-family);
+  font-size: 0.72rem;
+  line-height: 1;
+  white-space: nowrap;
+  user-select: none;
+}
+
 .connection-status {
-  position: absolute;
-  z-index: 3;
-  top: 0.45rem;
-  right: 0.6rem;
   display: inline-flex;
   align-items: center;
   gap: 0.35rem;
-  max-width: calc(100% - 1.2rem);
-  padding: 0.2rem 0.45rem;
+  min-width: 0;
+  max-width: clamp(5.5rem, 22vw, 15rem);
   overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--terminal-border) 80%, transparent);
-  border-radius: 999px;
-  color: var(--terminal-muted);
-  background: color-mix(in srgb, var(--terminal-bg) 84%, transparent);
-  font-size: 0.7rem;
-  line-height: 1;
+  color: var(--terminal-fg);
   text-overflow: ellipsis;
   white-space: nowrap;
-  pointer-events: none;
-  backdrop-filter: blur(6px);
 }
 
 .connection-status::before {
@@ -319,45 +335,77 @@ textarea {
   background: #e5c07b;
 }
 
-.passthrough-indicator {
-  position: absolute;
-  z-index: 5;
-  top: 2.2rem;
-  right: 0.6rem;
+.terminal-status-details {
+  display: grid;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.terminal-session-context,
+.paste-status {
+  grid-area: 1 / 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.terminal-session-context {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: var(--terminal-muted);
+}
+
+.terminal-session-context[hidden] {
+  display: none;
+}
+
+.terminal-session-shell {
+  flex: 0 0 auto;
+  color: var(--terminal-fg);
+}
+
+.terminal-session-location,
+.terminal-session-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.terminal-session-title[hidden] {
+  display: none;
+}
+
+.terminal-status-bar[data-message-active="true"] .terminal-session-context {
+  visibility: hidden;
+}
+
+.paste-status {
+  color: var(--terminal-fg);
+}
+
+.paste-status[hidden] {
+  display: none;
+}
+
+.paste-status[data-state="error"] {
+  font-weight: 600;
+}
+
+.terminal-status-controls {
   display: inline-flex;
   align-items: center;
-  gap: 0.45rem;
-  max-width: calc(100% - 1.2rem);
-  padding: 0.3rem 0.35rem 0.3rem 0.55rem;
-  border: 1px solid color-mix(in srgb, var(--terminal-color-3) 72%, transparent);
-  border-radius: 999px;
-  color: var(--terminal-fg);
-  background: color-mix(in srgb, var(--terminal-bg) 88%, var(--terminal-color-3) 12%);
-  box-shadow: 0 0.35rem 1rem #0006;
-  font-size: 0.72rem;
-  line-height: 1;
-  white-space: nowrap;
-  backdrop-filter: blur(6px);
+  gap: 0.55rem;
+  min-width: 0;
 }
 
 .appearance-profile-control {
-  position: absolute;
-  z-index: 5;
-  bottom: 0.6rem;
-  left: 0.6rem;
   display: inline-flex;
   align-items: center;
   gap: 0.4rem;
-  max-width: calc(100% - 1.2rem);
-  padding: 0.25rem 0.35rem 0.25rem 0.5rem;
-  border: 1px solid color-mix(in srgb, var(--terminal-border) 84%, transparent);
-  border-radius: 999px;
+  min-width: 0;
   color: var(--terminal-muted);
-  background: color-mix(in srgb, var(--terminal-bg) 88%, transparent);
-  box-shadow: 0 0.35rem 1rem #0005;
-  font-size: 0.7rem;
-  line-height: 1;
-  backdrop-filter: blur(6px);
 }
 
 .appearance-profile-control[hidden] {
@@ -369,8 +417,9 @@ textarea {
 }
 
 .appearance-profile-control select {
-  min-width: 6rem;
-  max-width: min(15rem, 55vw);
+  width: clamp(5.5rem, 18vw, 13rem);
+  min-width: 0;
+  max-width: 100%;
   padding: 0.15rem 1.5rem 0.15rem 0.4rem;
   overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--terminal-border) 80%, transparent);
@@ -391,7 +440,32 @@ textarea {
   outline-offset: 2px;
 }
 
+.keyboard-mode-status {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  color: var(--terminal-muted);
+}
+
+.keyboard-mode-status[data-mode="passthrough"] .keyboard-mode-browser {
+  display: none;
+}
+
+.passthrough-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+  color: var(--terminal-fg);
+}
+
 .passthrough-indicator[hidden] {
+  display: none;
+}
+
+.keyboard-mode-browser-short,
+.passthrough-label-short,
+.passthrough-label-compact {
   display: none;
 }
 
@@ -410,7 +484,7 @@ textarea {
 }
 
 .passthrough-exit:focus-visible {
-  outline: 2px solid var(--terminal-color-3);
+  outline: 2px solid var(--terminal-cursor);
   outline-offset: 2px;
 }
 
@@ -449,11 +523,104 @@ textarea {
   .terminal.is-focused .terminal-cursor::after {
     animation: none;
   }
+
+  .terminal-status-bar,
+  .terminal-status-bar * {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+@media (max-width: 40rem) {
+  .terminal-status-bar {
+    gap: 0.4rem;
+    padding-inline: 0.4rem;
+  }
+
+  .terminal-status-controls {
+    gap: 0.4rem;
+  }
+
+  .appearance-profile-control label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .appearance-profile-control select {
+    width: clamp(4.75rem, 25vw, 7rem);
+  }
+
+  .keyboard-mode-browser-long {
+    display: none;
+  }
+
+  .keyboard-mode-browser-short {
+    display: inline;
+  }
+
+  .passthrough-label-long {
+    display: none;
+  }
+
+  .passthrough-label-short {
+    display: inline;
+  }
+}
+
+@media (max-width: 22rem) {
+  .terminal-status-bar {
+    gap: 0.25rem;
+    padding-inline: 0.25rem;
+  }
+
+  .connection-status {
+    max-width: 4.75rem;
+  }
+
+  .terminal-status-controls,
+  .passthrough-indicator {
+    gap: 0.25rem;
+  }
+
+  .appearance-profile-control select {
+    width: 4.25rem;
+    padding-inline: 0.25rem 1rem;
+  }
+
+  .passthrough-label-short {
+    display: none;
+  }
+
+  .passthrough-label-compact {
+    display: inline;
+  }
 }
 
 @media (forced-colors: active) {
-  .connection-status,
-  .passthrough-indicator,
+  .terminal-status-bar {
+    border-color: ButtonBorder;
+    color: CanvasText;
+    background: Canvas;
+  }
+
+  .connection-status::before {
+    border: 1px solid CanvasText;
+    background: CanvasText;
+    box-shadow: none;
+  }
+
+  .appearance-profile-control select:focus-visible,
+  .passthrough-exit:focus-visible {
+    outline-color: Highlight;
+  }
+
   .terminal-cursor::after {
     forced-color-adjust: none;
   }

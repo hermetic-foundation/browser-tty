@@ -802,6 +802,8 @@ export interface TerminalInputOptions {
     clientY: number,
   ) => TerminalCell | undefined;
   readonly sendProtocol?: (data: EncodedTerminalInput) => void;
+  /** Additional local controls whose modified keys belong to passthrough. */
+  readonly ownedKeyboardRoots?: readonly HTMLElement[];
   readonly paste?: (text: string, images: readonly Blob[]) => Promise<void> | void;
   readonly onPasteError?: (message: string) => void;
   readonly onPassthroughModeChange?: (active: boolean) => void;
@@ -855,6 +857,7 @@ export class TerminalInput {
     | ((clientX: number, clientY: number) => TerminalCell | undefined)
     | undefined;
   private readonly sendProtocol: (data: EncodedTerminalInput) => void;
+  private readonly ownedKeyboardRoots: readonly HTMLElement[];
   private readonly paste: (text: string, images: readonly Blob[]) => Promise<void>;
   private readonly onPasteError: ((message: string) => void) | undefined;
   private readonly onPassthroughModeChange:
@@ -880,6 +883,7 @@ export class TerminalInput {
   ) {
     this.hitTestCell = options.hitTestCell;
     this.sendProtocol = options.sendProtocol ?? send;
+    this.ownedKeyboardRoots = options.ownedKeyboardRoots ?? [];
     this.onPasteError = options.onPasteError;
     this.onPassthroughModeChange = options.onPassthroughModeChange;
     this.paste = async (text, images) => {
@@ -1530,7 +1534,9 @@ export class TerminalInput {
     const document = this.root.ownerDocument;
     const active = document.activeElement;
     const activeBelongsToTerminal =
-      active !== null && this.root.contains(active);
+      active !== null &&
+      (this.root.contains(active) ||
+        this.ownedKeyboardRoots.some((owner) => owner.contains(active)));
     if (
       active !== null &&
       active !== document.body &&

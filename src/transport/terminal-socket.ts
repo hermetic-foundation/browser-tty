@@ -78,6 +78,7 @@ export const TERMINAL_SESSION_STORAGE_KEY = "browser-tty.session";
 export const TERMINAL_LAUNCH_STORAGE_KEY = "browser-tty.new-session-launch";
 const MAX_TERMINAL_TOKEN_BYTES = 8 * 1024;
 const MAX_WORKING_DIRECTORY_BYTES = 16 * 1024;
+const MAX_CONTROL_TEXT_BYTES = 16 * 1024;
 export const TERMINAL_HEARTBEAT_INTERVAL_MS = 15_000;
 export const TERMINAL_HEARTBEAT_TIMEOUT_MS = 5_000;
 const encoder = new TextEncoder();
@@ -207,7 +208,53 @@ function isIncomingControl(value: unknown): value is IncomingControl {
     return false;
   }
   const type = (value as { type?: unknown }).type;
-  if (type === "ready" || type === "exit" || type === "error") return true;
+  if (type === "ready") {
+    const ready = value as Record<string, unknown>;
+    const sessionId = ready.sessionId;
+    const sessionCapability = ready.sessionCapability;
+    const sessionCredentialsValid =
+      (sessionId === undefined && sessionCapability === undefined) ||
+      (typeof sessionId === "string" &&
+        SESSION_ID_PATTERN.test(sessionId) &&
+        typeof sessionCapability === "string" &&
+        SESSION_CAPABILITY_PATTERN.test(sessionCapability));
+    return (
+      Number.isSafeInteger(ready.pid) &&
+      (ready.pid as number) > 0 &&
+      isBoundedControlText(ready.shell, false) &&
+      (ready.home === undefined || isBoundedControlText(ready.home, true)) &&
+      Number.isSafeInteger(ready.cols) &&
+      (ready.cols as number) >= 2 &&
+      (ready.cols as number) <= 256 &&
+      Number.isSafeInteger(ready.rows) &&
+      (ready.rows as number) >= 2 &&
+      (ready.rows as number) <= 200 &&
+      (ready.protocol === undefined ||
+        ready.protocol === SESSION_PROTOCOL_VERSION) &&
+      sessionCredentialsValid &&
+      isOptionalSequence(ready.outputSequence) &&
+      isOptionalSequence(ready.inputSequence)
+    );
+  }
+  if (type === "exit") {
+    const exit = value as Record<string, unknown>;
+    return (
+      Number.isSafeInteger(exit.exitCode) &&
+      (exit.exitCode as number) >= 0 &&
+      (exit.signal === undefined ||
+        (Number.isSafeInteger(exit.signal) && (exit.signal as number) >= 0))
+    );
+  }
+  if (type === "error") {
+    const error = value as Record<string, unknown>;
+    return (
+      (error.code === "invalid-control" ||
+        error.code === "spawn-failed" ||
+        error.code === "output-overflow" ||
+        error.code === "session-unavailable") &&
+      isBoundedControlText(error.message, false)
+    );
+  }
   if (type === "working-directory") {
     const cwd = (value as { cwd?: unknown }).cwd;
     return (
@@ -229,6 +276,19 @@ function isIncomingControl(value: unknown): value is IncomingControl {
     "requestId" in value &&
     typeof (value as { requestId?: unknown }).requestId === "string"
   );
+}
+
+function isBoundedControlText(value: unknown, allowEmpty: boolean): value is string {
+  return (
+    typeof value === "string" &&
+    (allowEmpty || value.length > 0) &&
+    !value.includes("\0") &&
+    encoder.encode(value).byteLength <= MAX_CONTROL_TEXT_BYTES
+  );
+}
+
+function isOptionalSequence(value: unknown): boolean {
+  return value === undefined || (Number.isSafeInteger(value) && Number(value) >= 0);
 }
 
 const uploadControlTimeoutMs = 15_000;

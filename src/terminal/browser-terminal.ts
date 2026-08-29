@@ -41,9 +41,14 @@ import {
 
 interface TerminalElements {
   shell: HTMLElement;
+  statusBar: HTMLElement;
   root: HTMLElement;
   backgroundSource: HTMLElement;
   backgroundShade: HTMLElement;
+  sessionContext: HTMLElement;
+  sessionShell: HTMLElement;
+  sessionLocation: HTMLElement;
+  sessionTitle: HTMLElement;
   profileControl: HTMLElement;
   profileSelect: HTMLSelectElement;
   profileStatus: HTMLElement;
@@ -53,6 +58,7 @@ interface TerminalElements {
   status: HTMLElement;
   pasteStatus: HTMLElement;
   keyboardHelp: HTMLElement;
+  keyboardMode: HTMLElement;
   passthroughIndicator: HTMLElement;
   passthroughExit: HTMLButtonElement;
   passthroughAnnouncement: HTMLElement;
@@ -107,6 +113,104 @@ function createTerminalElements(container: HTMLElement): TerminalElements {
       <p class="sr-only" id="terminal-keyboard-help">
         Ctrl, Alt, and Super shortcuts stay with the browser. Ctrl+C copies selected terminal text, and Ctrl or Meta plus V pastes clipboard content. Press Ctrl+Alt+Shift+P to toggle terminal passthrough. Press Ctrl+Alt+Shift+A to focus the appearance profile control.
       </p>
+      <header
+        class="terminal-status-bar"
+        data-testid="terminal-status-bar"
+        role="region"
+        aria-label="Terminal status and controls"
+      >
+        <div
+          class="connection-status"
+          data-testid="connection-status"
+          data-state="connecting"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+        >Initializing</div>
+        <div class="terminal-status-details">
+          <div
+            class="terminal-session-context"
+            data-testid="session-context"
+            role="group"
+            aria-label="Terminal session context"
+            hidden
+          >
+            <span class="terminal-session-shell" data-testid="session-shell"></span>
+            <span class="terminal-status-separator" aria-hidden="true">·</span>
+            <span class="terminal-session-location" data-testid="session-location"></span>
+            <span class="terminal-session-title" data-testid="session-title" hidden></span>
+          </div>
+          <div
+            class="paste-status"
+            data-testid="paste-status"
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            hidden
+          ></div>
+        </div>
+        <div
+          class="terminal-status-controls"
+          role="group"
+          aria-label="Terminal controls"
+        >
+          <div
+            class="appearance-profile-control"
+            data-testid="appearance-profile-control"
+            hidden
+          >
+            <label for="appearance-profile-select">Appearance</label>
+            <select
+              id="appearance-profile-select"
+              data-testid="appearance-profile-select"
+              aria-label="Appearance profile"
+              aria-keyshortcuts="Control+Alt+Shift+A"
+            ></select>
+          </div>
+          <div
+            class="keyboard-mode-status"
+            data-testid="keyboard-mode-status"
+            data-mode="browser"
+            role="group"
+            aria-label="Keyboard mode: browser shortcuts"
+          >
+            <span class="keyboard-mode-browser">
+              <span class="keyboard-mode-browser-long">Browser keys</span>
+              <span class="keyboard-mode-browser-short" aria-hidden="true">Browser</span>
+            </span>
+            <div
+              class="passthrough-indicator"
+              data-testid="passthrough-indicator"
+              hidden
+            >
+              <span class="passthrough-label-long">Terminal passthrough active</span>
+              <span class="passthrough-label-short" aria-hidden="true">Passthrough</span>
+              <span class="passthrough-label-compact" aria-hidden="true">PTY</span>
+              <button
+                class="passthrough-exit"
+                data-testid="passthrough-exit"
+                type="button"
+                aria-label="Exit terminal passthrough mode"
+                aria-keyshortcuts="Control+Alt+Shift+P"
+              >Exit</button>
+            </div>
+          </div>
+        </div>
+        <div
+          class="sr-only"
+          data-testid="appearance-profile-status"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+        ></div>
+        <div
+          class="sr-only"
+          data-testid="passthrough-announcement"
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+        ></div>
+      </header>
       <div
         class="terminal"
         data-testid="terminal"
@@ -132,70 +236,32 @@ function createTerminalElements(container: HTMLElement): TerminalElements {
             spellcheck="false"
           ></textarea>
         </div>
-        <div
-          class="connection-status"
-          data-testid="connection-status"
-          data-state="connecting"
-          role="status"
-          aria-live="polite"
-        >Initializing</div>
-        <div
-          class="paste-status"
-          data-testid="paste-status"
-          role="status"
-          aria-live="polite"
-          hidden
-        ></div>
       </div>
-      <div
-        class="appearance-profile-control"
-        data-testid="appearance-profile-control"
-        hidden
-      >
-        <label for="appearance-profile-select">Appearance</label>
-        <select
-          id="appearance-profile-select"
-          data-testid="appearance-profile-select"
-          aria-label="Appearance profile"
-          aria-keyshortcuts="Control+Alt+Shift+A"
-        ></select>
-      </div>
-      <div
-        class="sr-only"
-        data-testid="appearance-profile-status"
-        role="status"
-        aria-live="polite"
-      ></div>
-      <div
-        class="passthrough-indicator"
-        data-testid="passthrough-indicator"
-        hidden
-      >
-        <span>Terminal passthrough active</span>
-        <button
-          class="passthrough-exit"
-          data-testid="passthrough-exit"
-          type="button"
-          aria-label="Exit terminal passthrough mode"
-          aria-keyshortcuts="Control+Alt+Shift+P"
-        >Exit</button>
-      </div>
-      <div
-        class="sr-only"
-        data-testid="passthrough-announcement"
-        role="status"
-        aria-live="polite"
-      ></div>
     </section>
   `;
 
   const shell = container.querySelector<HTMLElement>(".terminal-shell");
+  const statusBar = container.querySelector<HTMLElement>(
+    ".terminal-status-bar",
+  );
   const root = container.querySelector<HTMLElement>(".terminal");
   const backgroundSource = container.querySelector<HTMLElement>(
     ".terminal-background-source",
   );
   const backgroundShade = container.querySelector<HTMLElement>(
     ".terminal-background-shade",
+  );
+  const sessionContext = container.querySelector<HTMLElement>(
+    ".terminal-session-context",
+  );
+  const sessionShell = container.querySelector<HTMLElement>(
+    ".terminal-session-shell",
+  );
+  const sessionLocation = container.querySelector<HTMLElement>(
+    ".terminal-session-location",
+  );
+  const sessionTitle = container.querySelector<HTMLElement>(
+    ".terminal-session-title",
   );
   const profileControl = container.querySelector<HTMLElement>(
     ".appearance-profile-control",
@@ -214,6 +280,9 @@ function createTerminalElements(container: HTMLElement): TerminalElements {
   const keyboardHelp = container.querySelector<HTMLElement>(
     "#terminal-keyboard-help",
   );
+  const keyboardMode = container.querySelector<HTMLElement>(
+    ".keyboard-mode-status",
+  );
   const passthroughIndicator =
     container.querySelector<HTMLElement>(".passthrough-indicator");
   const passthroughExit =
@@ -223,9 +292,14 @@ function createTerminalElements(container: HTMLElement): TerminalElements {
   );
   if (
     !shell ||
+    !statusBar ||
     !root ||
     !backgroundSource ||
     !backgroundShade ||
+    !sessionContext ||
+    !sessionShell ||
+    !sessionLocation ||
+    !sessionTitle ||
     !profileControl ||
     !profileSelect ||
     !profileStatus ||
@@ -235,6 +309,7 @@ function createTerminalElements(container: HTMLElement): TerminalElements {
     !status ||
     !pasteStatus ||
     !keyboardHelp ||
+    !keyboardMode ||
     !passthroughIndicator ||
     !passthroughExit ||
     !passthroughAnnouncement
@@ -243,9 +318,14 @@ function createTerminalElements(container: HTMLElement): TerminalElements {
   }
   return {
     shell,
+    statusBar,
     root,
     backgroundSource,
     backgroundShade,
+    sessionContext,
+    sessionShell,
+    sessionLocation,
+    sessionTitle,
     profileControl,
     profileSelect,
     profileStatus,
@@ -255,6 +335,7 @@ function createTerminalElements(container: HTMLElement): TerminalElements {
     status,
     pasteStatus,
     keyboardHelp,
+    keyboardMode,
     passthroughIndicator,
     passthroughExit,
     passthroughAnnouncement,
@@ -275,11 +356,28 @@ export function composeClipboardPaste(
   return `${text}${/\s$/u.test(text) ? "" : " "}${quotedPaths}`;
 }
 
+const MAX_STATUS_TEXT_LENGTH = 256;
+
 function safeTitlePart(value: string): string {
   return value.replace(
     /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu,
     "�",
   );
+}
+
+function boundedStatusText(value: string): string {
+  const safe = safeTitlePart(value);
+  if (safe.length <= MAX_STATUS_TEXT_LENGTH) return safe;
+  return `${safe.slice(0, MAX_STATUS_TEXT_LENGTH - 1)}…`;
+}
+
+export function terminalShellLabel(shell: string): string {
+  const safe = safeTitlePart(shell).trim();
+  if (safe.length === 0) return "Shell";
+  const normalized = safe.length === 1 ? safe : safe.replace(/\/+$/u, "");
+  const separator = normalized.lastIndexOf("/");
+  const label = normalized.slice(separator + 1);
+  return boundedStatusText(label.length === 0 ? normalized : label);
 }
 
 export function terminalDocumentTitle(cwd: string, home?: string): string {
@@ -318,6 +416,10 @@ export class BrowserTerminal {
   private pasteStatusTimer: ReturnType<typeof setTimeout> | undefined;
   private workingDirectory: string | undefined;
   private homeDirectory: string | undefined;
+  private launchShell: string | undefined;
+  private sessionPid: number | undefined;
+  private applicationTitle: string | undefined;
+  private displayedSessionId: string | undefined;
   private appearanceSessionId: string | undefined;
 
   public constructor(container: HTMLElement) {
@@ -332,6 +434,7 @@ export class BrowserTerminal {
         root: this.elements.shell,
       },
       (appearance) => this.onAppearanceApplied(appearance),
+      { onProfileControlHidden: () => this.input?.focus() },
     );
     this.socket = new TerminalSocket({
       onData: (data) => this.write(data),
@@ -349,6 +452,10 @@ export class BrowserTerminal {
     this.elements.root.addEventListener("wheel", this.onWheel, {
       passive: false,
     });
+    this.elements.statusBar.addEventListener(
+      "pointerdown",
+      this.onStatusBarPointerDown,
+    );
     this.elements.passthroughExit.addEventListener(
       "click",
       this.onPassthroughExit,
@@ -417,6 +524,7 @@ export class BrowserTerminal {
               ? this.renderer?.hitTestCell(clientX, clientY)
               : undefined,
           sendProtocol: (data) => this.socket.sendInput(data),
+          ownedKeyboardRoots: [this.elements.statusBar],
           paste: (text, images) => this.pasteClipboard(text, images),
           onPasteError: (message) => this.showPasteStatus(message, true),
           onPassthroughModeChange: (active) =>
@@ -481,6 +589,10 @@ export class BrowserTerminal {
     this.renderer?.destroy();
     this.renderer = undefined;
     this.elements.root.removeEventListener("wheel", this.onWheel);
+    this.elements.statusBar.removeEventListener(
+      "pointerdown",
+      this.onStatusBarPointerDown,
+    );
     this.elements.passthroughExit.removeEventListener(
       "click",
       this.onPassthroughExit,
@@ -500,8 +612,13 @@ export class BrowserTerminal {
     window.removeEventListener("hashchange", this.onNavigation);
     window.removeEventListener("popstate", this.onNavigation);
     document.removeEventListener("visibilitychange", this.onVisibilityChange);
-    if (this.pasteStatusTimer !== undefined)
+    if (this.pasteStatusTimer !== undefined) {
       clearTimeout(this.pasteStatusTimer);
+      this.pasteStatusTimer = undefined;
+    }
+    this.elements.pasteStatus.hidden = true;
+    this.elements.pasteStatus.textContent = "";
+    delete this.elements.statusBar.dataset.messageActive;
     this.socket.close();
   }
 
@@ -534,6 +651,19 @@ export class BrowserTerminal {
     event.preventDefault();
   };
 
+  private readonly onStatusBarPointerDown = (event: PointerEvent): void => {
+    const target = event.target;
+    if (
+      target instanceof Element &&
+      target.closest("button, select, label") !== null
+    ) {
+      return;
+    }
+    // Passive status chrome must not blur the terminal or generate DEC focus
+    // transitions. Interactive native controls retain their usual behavior.
+    event.preventDefault();
+  };
+
   private readonly onAppearanceShortcut = (event: KeyboardEvent): void => {
     if (
       !isAppearanceProfileShortcut(event) ||
@@ -560,6 +690,13 @@ export class BrowserTerminal {
     const mode = active ? "passthrough" : "browser";
     if (this.elements.root.dataset.keyboardMode === mode) return;
     this.elements.root.dataset.keyboardMode = mode;
+    this.elements.keyboardMode.dataset.mode = mode;
+    this.elements.keyboardMode.setAttribute(
+      "aria-label",
+      active
+        ? "Keyboard mode: terminal passthrough"
+        : "Keyboard mode: browser shortcuts",
+    );
     this.elements.passthroughIndicator.hidden = !active;
     this.elements.keyboardHelp.textContent = active
       ? "Terminal passthrough is active. Ctrl, Alt, and Super shortcuts are sent to the terminal. Press Ctrl+Alt+Shift+P or use the Exit button to return to browser shortcut mode."
@@ -718,7 +855,10 @@ export class BrowserTerminal {
 
     const title = core.getTitle();
     if (title !== null) {
-      this.elements.root.dataset.terminalTitle = safeTitlePart(title);
+      const safeTitle = boundedStatusText(title);
+      this.elements.root.dataset.terminalTitle = safeTitle;
+      this.applicationTitle = safeTitle.length === 0 ? undefined : safeTitle;
+      this.updateSessionContext();
     }
   }
 
@@ -729,6 +869,50 @@ export class BrowserTerminal {
         this.homeDirectory,
       );
     }
+  }
+
+  private updateSessionContext(): void {
+    const launchShell = this.launchShell;
+    const sessionPid = this.sessionPid;
+    if (launchShell === undefined || sessionPid === undefined) {
+      this.elements.sessionContext.hidden = true;
+      return;
+    }
+
+    const safeShell = boundedStatusText(launchShell);
+    const shellLabel = terminalShellLabel(safeShell);
+    const location =
+      this.workingDirectory === undefined
+        ? "Session ready"
+        : boundedStatusText(
+            terminalDocumentTitle(this.workingDirectory, this.homeDirectory),
+          );
+    const fullLocation =
+      this.workingDirectory === undefined
+        ? location
+        : boundedStatusText(this.workingDirectory);
+    const applicationTitle = this.applicationTitle;
+
+    this.elements.sessionShell.textContent = `${shellLabel} · ${sessionPid}`;
+    this.elements.sessionLocation.textContent = location;
+    this.elements.sessionLocation.title = fullLocation;
+    this.elements.sessionTitle.hidden = applicationTitle === undefined;
+    this.elements.sessionTitle.textContent =
+      applicationTitle === undefined ? "" : `· ${applicationTitle}`;
+    this.elements.sessionTitle.title = applicationTitle ?? "";
+    this.elements.sessionContext.hidden = false;
+    this.elements.sessionContext.title = [
+      `Shell: ${safeShell}`,
+      `PID: ${sessionPid}`,
+      `Directory: ${fullLocation}`,
+      ...(applicationTitle === undefined
+        ? []
+        : [`Application title: ${applicationTitle}`]),
+    ].join(" · ");
+    this.elements.sessionContext.setAttribute(
+      "aria-label",
+      this.elements.sessionContext.title,
+    );
   }
 
   private flushCoreResponse(): void {
@@ -763,12 +947,14 @@ export class BrowserTerminal {
     text: string,
     images: readonly Blob[],
   ): Promise<void> {
+    if (this.destroyed) return;
     const paths: string[] = [];
     if (images.length > 0)
       this.showPasteStatus("Saving clipboard image…", false);
     try {
       for (const image of images)
         paths.push(await this.socket.uploadImage(image));
+      if (this.destroyed) return;
       const pasted = composeClipboardPaste(text, paths);
       if (pasted.length > 0) {
         this.sendUserInput(
@@ -786,19 +972,24 @@ export class BrowserTerminal {
         error instanceof Error
           ? error.message
           : "Clipboard image paste failed.";
-      this.showPasteStatus(message, true);
+      if (!this.destroyed) this.showPasteStatus(message, true);
       throw error;
     }
   }
 
   private showPasteStatus(message: string, error: boolean): void {
+    if (this.destroyed) return;
     if (this.pasteStatusTimer !== undefined)
       clearTimeout(this.pasteStatusTimer);
     this.elements.pasteStatus.hidden = false;
+    this.elements.statusBar.dataset.messageActive = "true";
     this.elements.pasteStatus.dataset.state = error ? "error" : "active";
-    this.elements.pasteStatus.textContent = message;
+    this.elements.pasteStatus.textContent = error
+      ? `Paste error: ${message}`
+      : message;
     this.pasteStatusTimer = setTimeout(() => {
       this.elements.pasteStatus.hidden = true;
+      delete this.elements.statusBar.dataset.messageActive;
       this.elements.pasteStatus.textContent = "";
       this.pasteStatusTimer = undefined;
     }, 4_000);
@@ -1017,9 +1208,30 @@ export class BrowserTerminal {
   private handleControl(control: ServerControl): void {
     switch (control.type) {
       case "ready":
-        this.homeDirectory = control.home;
+        {
+          const sessionId = this.socket.sessionCredentials()?.sessionId;
+          if (
+            sessionId !== undefined &&
+            this.displayedSessionId !== undefined &&
+            sessionId !== this.displayedSessionId
+          ) {
+            this.workingDirectory = undefined;
+            this.applicationTitle = undefined;
+            delete this.elements.root.dataset.terminalTitle;
+          }
+          if (sessionId !== undefined) this.displayedSessionId = sessionId;
+        }
+        this.homeDirectory =
+          typeof control.home === "string" ? control.home : undefined;
+        this.launchShell =
+          typeof control.shell === "string" ? control.shell : "Shell";
+        this.sessionPid =
+          Number.isSafeInteger(control.pid) && control.pid > 0
+            ? control.pid
+            : undefined;
         this.updateDocumentTitle();
-        this.setConnectionState("connected", control.shell);
+        this.updateSessionContext();
+        this.setConnectionState("connected");
         {
           const sessionId = this.socket.sessionCredentials()?.sessionId;
           if (sessionId !== undefined && sessionId !== this.appearanceSessionId) {
@@ -1031,6 +1243,7 @@ export class BrowserTerminal {
       case "working-directory":
         this.workingDirectory = control.cwd;
         this.updateDocumentTitle();
+        this.updateSessionContext();
         break;
       case "exit":
         if (this.appearanceSessionId !== undefined) {
@@ -1077,10 +1290,12 @@ export class BrowserTerminal {
       error: "Connection error",
       exited: "Exited",
     };
-    this.elements.status.textContent = detail
-      ? `${label[state]} · ${detail}`
+    const safeDetail =
+      detail === undefined ? undefined : boundedStatusText(detail);
+    this.elements.status.textContent = safeDetail
+      ? `${label[state]} · ${safeDetail}`
       : label[state];
-    this.elements.status.title = detail ?? label[state];
+    this.elements.status.title = safeDetail ?? label[state];
   }
 
   private changeAlternateScreen(usingAltScreen: boolean): void {
