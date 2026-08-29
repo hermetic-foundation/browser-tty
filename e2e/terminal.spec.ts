@@ -1,6 +1,7 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import WebSocket from "ws";
+import WebSocket, { type RawData } from "ws";
 import {
+  decodeSequencedBytes,
   encodeSequencedBytes,
   SEQUENCE_HEADER_BYTES,
 } from "../shared/session-protocol.js";
@@ -89,6 +90,13 @@ interface KeydownObservation {
   key: string;
   metaKey: boolean;
   shiftKey: boolean;
+}
+
+interface ProtocolSessionReady {
+  readonly inputSequence: number;
+  readonly pid: number;
+  readonly sessionCapability: string;
+  readonly sessionId: string;
 }
 
 async function expectTerminalTitle(
@@ -534,6 +542,66 @@ async function terminalUpgradeStatus(
   });
 }
 
+function waitForProtocolSessionReady(
+  socket: WebSocket,
+): Promise<ProtocolSessionReady> {
+  return new Promise((resolve, reject) => {
+    const deadline = setTimeout(
+      () => reject(new Error("Terminal session did not become ready")),
+      5_000,
+    );
+    deadline.unref();
+    const cleanup = () => {
+      clearTimeout(deadline);
+      socket.off("error", onError);
+      socket.off("close", onClose);
+      socket.off("message", onMessage);
+    };
+    const onError = (error: Error) => {
+      cleanup();
+      reject(error);
+    };
+    const onClose = (code: number, reason: Buffer) => {
+      cleanup();
+      reject(
+        new Error(
+          `Terminal session closed before ready (${code}): ${reason.toString()}`,
+        ),
+      );
+    };
+    const onMessage = (data: RawData, binary: boolean) => {
+      if (binary) return;
+      let control: unknown;
+      try {
+        control = JSON.parse(data.toString());
+      } catch {
+        return;
+      }
+      if (
+        typeof control !== "object" ||
+        control === null ||
+        (control as { type?: unknown }).type !== "ready"
+      ) {
+        return;
+      }
+      const ready = control as Partial<ProtocolSessionReady>;
+      if (
+        !Number.isSafeInteger(ready.pid) ||
+        !Number.isSafeInteger(ready.inputSequence) ||
+        typeof ready.sessionId !== "string" ||
+        typeof ready.sessionCapability !== "string"
+      ) {
+        return;
+      }
+      cleanup();
+      resolve(ready as ProtocolSessionReady);
+    };
+    socket.on("error", onError);
+    socket.on("close", onClose);
+    socket.on("message", onMessage);
+  });
+}
+
 test("connects to the real PTY and renders ANSI styled output", async ({
   page,
 }) => {
@@ -686,6 +754,123 @@ test("retains one PTY across repeated gateway process replacements", async ({
     await expect(terminal).toContainText(pid!);
     await expect(terminal).toContainText("PTY_CWD:");
     await expect(terminal).toContainText("PTY_ENV:isolated-worker-environment");
+  }
+});
+
+test("reconnects the same PTY after a stale post-suspend socket", async ({
+  page,
+}) => {
+  let dropHeartbeatAcknowledgement = false;
+  let routedConnections = 0;
+  await page.routeWebSocket(/\/terminal\?/, (browserSocket) => {
+    routedConnections += 1;
+    const serverSocket = browserSocket.connectToServer();
+    serverSocket.onMessage((message) => {
+      if (dropHeartbeatAcknowledgement && typeof message === "string") {
+        try {
+          const control = JSON.parse(message) as { type?: unknown };
+          if (control.type === "heartbeat-ack") {
+            dropHeartbeatAcknowledgement = false;
+            return;
+          }
+        } catch {}
+      }
+      browserSocket.send(message);
+    });
+  });
+
+  const { input, terminal } = await openTerminal(page);
+  await sendCommand(page, input, "identity");
+  await expect(terminal).toContainText(/PTY_PID:\d+/);
+  const pid = /PTY_PID:\d+/.exec(await terminal.innerText())?.[0];
+  expect(pid).toBeTruthy();
+  const initialIdentityCount =
+    (await terminal.innerText()).split(pid!).length - 1;
+
+  dropHeartbeatAcknowledgement = true;
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+
+  await expect
+    .poll(() => routedConnections, { timeout: 15_000 })
+    .toBeGreaterThan(1);
+  await expect(page.getByTestId("connection-status")).toContainText(
+    /^Connected/i,
+  );
+  await sendCommand(page, input, "identity");
+  await expect
+    .poll(
+      async () => (await terminal.innerText()).split(pid!).length - 1,
+      { timeout: 5_000 },
+    )
+    .toBeGreaterThan(initialIdentityCount);
+});
+
+test("resumes the same PTY after an abnormal transport loss", async () => {
+  const owner = new WebSocket(`${TERMINAL_WEBSOCKET_URL}&protocol=2`, [
+    "browser-tty",
+  ], {
+    headers: { Origin: TERMINAL_ORIGIN },
+  });
+  let replacement: WebSocket | undefined;
+  try {
+    const ready = await waitForProtocolSessionReady(owner);
+    const ownerClosed = new Promise<void>((resolve) =>
+      owner.once("close", () => resolve()),
+    );
+    owner.terminate();
+    await ownerClosed;
+
+    const resumeUrl = new URL(TERMINAL_WEBSOCKET_URL);
+    resumeUrl.searchParams.set("protocol", "2");
+    resumeUrl.searchParams.set("sessionId", ready.sessionId);
+    resumeUrl.searchParams.set(
+      "sessionCapability",
+      ready.sessionCapability,
+    );
+    resumeUrl.searchParams.set("outputSequence", "0");
+    resumeUrl.searchParams.set("inputSequence", String(ready.inputSequence));
+    replacement = new WebSocket(resumeUrl, ["browser-tty"], {
+      headers: { Origin: TERMINAL_ORIGIN },
+    });
+    const resumed = await waitForProtocolSessionReady(replacement);
+    expect(resumed.pid).toBe(ready.pid);
+
+    const marker = "PTY_ECHO:AFTER_ABNORMAL_RECONNECT";
+    const output = new Promise<string>((resolve, reject) => {
+      const deadline = setTimeout(
+        () => reject(new Error("Resumed terminal did not respond")),
+        5_000,
+      );
+      deadline.unref();
+      let received = "";
+      replacement?.on("message", (data, binary) => {
+        if (!binary) return;
+        const decoded = decodeSequencedBytes(Buffer.from(data));
+        if (decoded === null) return;
+        received += Buffer.from(decoded.payload).toString();
+        if (!received.includes(marker)) return;
+        clearTimeout(deadline);
+        resolve(received);
+      });
+    });
+    const command = Buffer.from("echo AFTER_ABNORMAL_RECONNECT\r");
+    replacement.send(encodeSequencedBytes(resumed.inputSequence, command));
+    await expect(output).resolves.toContain(marker);
+    replacement.send(
+      encodeSequencedBytes(
+        resumed.inputSequence + command.byteLength,
+        Buffer.from("exit\r"),
+      ),
+    );
+  } finally {
+    if (owner.readyState !== WebSocket.CLOSED) owner.terminate();
+    if (
+      replacement !== undefined &&
+      replacement.readyState !== WebSocket.CLOSING &&
+      replacement.readyState !== WebSocket.CLOSED
+    ) {
+      replacement.close(1000);
+    }
   }
 });
 
