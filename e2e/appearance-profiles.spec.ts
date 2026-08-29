@@ -29,6 +29,7 @@ const CUSTOM_BUNDLES = [
   join(DATA_ROOT, "backgrounds/e2e-profiles-video"),
   join(DATA_ROOT, "themes/e2e-profiles-ember"),
   join(DATA_ROOT, "themes/e2e-profiles-ocean"),
+  join(DATA_ROOT, "themes/e2e-profiles-paper"),
 ] as const;
 let temporarySequence = 0;
 
@@ -154,6 +155,44 @@ palette = [
 ]
 `,
   );
+}
+
+async function installLightTheme(): Promise<void> {
+  await atomicWrite(
+    join(DATA_ROOT, "themes/e2e-profiles-paper/theme.toml"),
+    `version = 1
+foreground = "#17191d"
+background = "#f2f3f5"
+cursor = "#20242a"
+muted = "#59616c"
+border = "#aeb4bc"
+palette = [
+  "#17191d", "#9f2435", "#287a3c", "#866812",
+  "#285fa8", "#7b3b9c", "#21758a", "#d5d8dc",
+  "#59616c", "#bd3447", "#3a9651", "#aa8519",
+  "#3b78c5", "#9654b8", "#3291a8", "#ffffff",
+]
+`,
+  );
+}
+
+function lightProfileConfig(includeLight = true): string {
+  return `version = 2
+
+[appearance]
+default_profile = "default"
+theme = "default"
+
+[appearance.background]
+preset = "solid"
+
+[appearance.profiles.default]
+label = "Default"
+${includeLight ? `
+[appearance.profiles.paper]
+label = "Paper"
+theme = "e2e-profiles-paper"
+` : ""}`;
 }
 
 async function installImage(): Promise<string> {
@@ -865,6 +904,65 @@ test.describe("named appearance profiles", () => {
       .toBeGreaterThan(beforePassthroughShortcut);
     await page.keyboard.press("Control+Alt+Shift+P");
     await expect(page.getByTestId("passthrough-indicator")).toBeHidden();
+  });
+
+  test("matches native controls to light themes and returns focus when the picker disappears", async ({
+    page,
+    request,
+  }) => {
+    await installLightTheme();
+    await writeConfig(lightProfileConfig());
+    await waitForCatalogProfiles(request, ["default", "paper"]);
+    const terminal = await openTerminal(page);
+    const control = page.getByTestId("appearance-profile-control");
+    const bar = page.getByTestId("terminal-status-bar");
+    await expect(control).toBeVisible();
+    expect(
+      await control.evaluate(
+        (element) =>
+          element.closest("[data-testid='terminal-status-bar']") !== null,
+      ),
+    ).toBe(true);
+
+    await selectProfile(terminal, "paper");
+    const lightScheme = await terminal.shell.evaluate((shell) => {
+      const bar = shell.querySelector<HTMLElement>(".terminal-status-bar");
+      const select = shell.querySelector<HTMLSelectElement>(
+        ".appearance-profile-control select",
+      );
+      if (bar === null || select === null) {
+        throw new Error("The themed status controls are missing");
+      }
+      return {
+        bar: getComputedStyle(bar).colorScheme,
+        select: getComputedStyle(select).colorScheme,
+        shell: getComputedStyle(shell).colorScheme,
+      };
+    });
+    expect(lightScheme).toEqual({ bar: "light", select: "light", shell: "light" });
+
+    await sendCommand(page, terminal.input, "dimensions");
+    await expect(terminal.terminal).toContainText(/PTY_DIMENSIONS:\d+x\d+/u);
+    const baselineText = (await terminal.terminal.textContent()) ?? "";
+    const baselineHeight = (await bar.boundingBox())?.height;
+    expect(baselineHeight).toBeDefined();
+    const revision = await terminal.shell.getAttribute(
+      "data-appearance-revision",
+    );
+    if (revision === null) throw new Error("The light revision is unavailable");
+
+    await terminal.profileSelect.focus();
+    await expect(terminal.profileSelect).toBeFocused();
+    await writeConfig(lightProfileConfig(false));
+    await waitForNewRevision(terminal.shell, revision);
+    await expect(control).toBeHidden();
+    await expect(terminal.input).toBeFocused();
+    await expect(terminal.shell).toHaveCSS("color-scheme", "dark");
+    expect((await bar.boundingBox())?.height).toBeCloseTo(baselineHeight ?? 0, 3);
+    const afterText = (await terminal.terminal.textContent()) ?? "";
+    expect(resizeReports(afterText)).toBe(resizeReports(baselineText));
+    await sendCommand(page, terminal.input, "ping");
+    await expect(terminal.terminal).toContainText("PTY_RESPONSE:pong");
   });
 
   test("keeps two PTYs, grids, focus, scrollback, and opaque ANSI cells independent while profiles change", async ({
