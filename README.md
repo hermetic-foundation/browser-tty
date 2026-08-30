@@ -609,7 +609,11 @@ The same ordinary NixOS rebuild installs or updates
 existing user service when that package changes. Remote access introduces no
 declarative secret, listener, firewall, or SSH-daemon option; runtime
 gateway credentials remain generated under the user's private runtime
-directory.
+directory. New terminal sessions resolve commands through the stable gateway
+executable directory, so a lossless daemon reload does not leave them pinned to
+the previous NixOS generation's command set. As with any terminal, a shell
+process that was already running before the rebuild retains its existing
+environment.
 
 ### Discovery and local security
 

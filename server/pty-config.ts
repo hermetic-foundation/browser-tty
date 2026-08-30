@@ -1,3 +1,5 @@
+import { delimiter, dirname, isAbsolute } from "node:path";
+
 export interface PtyLaunchConfig {
   command: string;
   args: string[];
@@ -48,6 +50,28 @@ export function childEnvironment(
         entry[1] !== undefined,
     ),
   );
+
+  // The NixOS service deliberately survives declarative rebuilds so existing
+  // terminal sessions can reconnect. Its inherited PATH can therefore name an
+  // immutable system profile from an older generation. The gateway command is
+  // configured through a stable executable path, so put that executable's
+  // directory first for newly created sessions. This also makes the companion
+  // launch/connect commands available without restarting the supervisor.
+  const gatewayCommand = environment.BROWSER_TTY_GATEWAY_COMMAND;
+  if (gatewayCommand !== undefined && isAbsolute(gatewayCommand)) {
+    const gatewayDirectory = dirname(gatewayCommand);
+    if (!gatewayDirectory.includes(delimiter)) {
+      const inheritedPath = sanitized.PATH;
+      sanitized.PATH = [
+        gatewayDirectory,
+        ...(inheritedPath === undefined
+          ? []
+          : inheritedPath
+              .split(delimiter)
+              .filter((entry) => entry !== gatewayDirectory)),
+      ].join(delimiter);
+    }
+  }
 
   return {
     ...sanitized,

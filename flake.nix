@@ -714,6 +714,7 @@
             assert moduleWithoutSettings.config.systemd.user.services.browser-tty.reloadIfChanged;
             assert defaultModuleServiceEnvironment.HOST == "127.0.0.1";
             assert defaultModuleServiceEnvironment.PORT == "0";
+            assert defaultModuleServiceEnvironment.PATH == "/run/current-system/sw/bin:/run/current-system/sw/sbin";
             assert !(defaultModuleServiceEnvironment ? BROWSER_TTY_TOKEN);
             pkgs.runCommand "browser-tty-nixos-module-security-check" { } ''
               package=${self.packages.${system}.default}
@@ -875,7 +876,8 @@
               machine.succeed(
                 "pid=$(systemctl --machine=terminal@ --user show browser-tty.service -p MainPID --value); "
                 "path=$(tr '\\0' '\\n' < /proc/$pid/environ | sed -n 's/^PATH=//p'); "
-                "PATH=$path command -v jq"
+                "test \"$path\" = /run/current-system/sw/bin:/run/current-system/sw/sbin; "
+                "PATH=$path command -v jq; PATH=$path command -v browser-tty-connect"
               )
               machine.succeed("test $(stat -c %a /run/user/1000/browser-tty) = 700")
               machine.succeed("test $(stat -c %a /run/user/1000/browser-tty/endpoint.json) = 600")

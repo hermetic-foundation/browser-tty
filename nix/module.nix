@@ -199,11 +199,12 @@ in
       # leaking another environment variable into terminal sessions.
       unitConfig.X-BrowserTTY-ConfigMode =
         if cfg.settings == null then "user-starter" else "system-layer";
-      # NixOS otherwise gives user services only its minimal default utility
-      # path. The PTY must see the same declarative system packages as a local
-      # login shell, while user-profile and direnv additions remain the shell's
-      # responsibility.
-      path = [ config.system.path ];
+      # Keep the service and newly spawned PTYs on a stable profile path. A
+      # store-resolved config.system.path would remain pinned in the
+      # long-lived supervisor when an ordinary rebuild performs a lossless
+      # gateway reload.
+      enableDefaultPath = false;
+      path = [ "/run/current-system/sw" ];
       environment = {
         HOST = "127.0.0.1";
         PORT = "0";

@@ -58,4 +58,55 @@ describe("childEnvironment", () => {
       TERM: "xterm-256color",
     });
   });
+
+  it("uses the stable gateway directory before an inherited generation PATH", () => {
+    expect(
+      childEnvironment({
+        BROWSER_TTY_GATEWAY_COMMAND: "/run/current-system/sw/bin/browser-tty",
+        PATH: "/nix/store/old-system-path/bin:/usr/bin:/run/current-system/sw/bin",
+      }),
+    ).toEqual({
+      COLORTERM: "truecolor",
+      PATH: "/run/current-system/sw/bin:/nix/store/old-system-path/bin:/usr/bin",
+      TERM: "xterm-256color",
+    });
+  });
+
+  it("does not derive a PATH entry from a relative gateway command", () => {
+    expect(
+      childEnvironment({
+        BROWSER_TTY_GATEWAY_COMMAND: "browser-tty",
+        PATH: "/usr/bin",
+      }),
+    ).toEqual({
+      COLORTERM: "truecolor",
+      PATH: "/usr/bin",
+      TERM: "xterm-256color",
+    });
+  });
+
+  it("creates a PATH without an implicit working-directory entry", () => {
+    expect(
+      childEnvironment({
+        BROWSER_TTY_GATEWAY_COMMAND: "/opt/browser-tty/bin/browser-tty",
+      }),
+    ).toEqual({
+      COLORTERM: "truecolor",
+      PATH: "/opt/browser-tty/bin",
+      TERM: "xterm-256color",
+    });
+  });
+
+  it("does not split a gateway directory containing the PATH delimiter", () => {
+    expect(
+      childEnvironment({
+        BROWSER_TTY_GATEWAY_COMMAND: "/opt/browser:tty/bin/browser-tty",
+        PATH: "/usr/bin",
+      }),
+    ).toEqual({
+      COLORTERM: "truecolor",
+      PATH: "/usr/bin",
+      TERM: "xterm-256color",
+    });
+  });
 });
