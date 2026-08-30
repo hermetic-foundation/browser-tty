@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import WebSocket from "ws";
+import { writeRemoteBootstrap } from "../launcher/remote-bootstrap.js";
 
 interface Endpoint {
   version: 1;
@@ -35,6 +36,19 @@ function launcherInvocation(): { command: string; args: string[] } {
   return packaged
     ? { command: join(dirname(packaged), "browser-tty-launch"), args: [] }
     : { command: process.execPath, args: ["dist/launcher/index.js"] };
+}
+
+function remoteLauncherInvocation(): { command: string; args: string[] } {
+  const packaged = process.env.BROWSER_TTY_E2E_GATEWAY_COMMAND;
+  return packaged
+    ? {
+        command: join(dirname(packaged), "browser-tty-remote-launch"),
+        args: ["--json"],
+      }
+    : {
+        command: process.execPath,
+        args: ["dist/launcher/remote-launch.js", "--json"],
+      };
 }
 
 function supervisorInvocation(): { command: string; args: string[] } {
@@ -370,6 +384,131 @@ test("desktop flow discovers, authenticates, launches, and uses an ephemeral ser
   }
 
   await expect(stat(endpointPath)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+test("remote helper ticket opens one terminal without exposing the gateway bearer", async ({
+  context,
+  page,
+}) => {
+  const root = await mkdtemp(join(tmpdir(), "browser-tty-remote-launch-e2e-"));
+  const runtimeRoot = join(root, "runtime");
+  const runtimeDirectory = join(runtimeRoot, "browser-tty");
+  const endpointPath = join(runtimeDirectory, "endpoint.json");
+  await mkdir(runtimeRoot, { recursive: true, mode: 0o700 });
+  const invocation = serverInvocation();
+  const child = spawn(invocation.command, invocation.args, {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      HOST: "127.0.0.1",
+      PORT: "0",
+      BROWSER_TTY_RUNTIME_DIR: runtimeDirectory,
+      BROWSER_TTY_WORKER_LAUNCHER: "",
+    },
+    stdio: "ignore",
+  });
+
+  try {
+    const endpoint = await waitForEndpoint(endpointPath);
+    const origin = `http://${endpoint.host}:${endpoint.port}`;
+    const systemctl = join(root, "systemctl-noop");
+    await writeFile(
+      systemctl,
+      `#!${process.execPath}\nprocess.exit(0);\n`,
+      { mode: 0o700 },
+    );
+    const opener = join(root, "opener-must-not-run");
+    const openerMarker = join(root, "unexpected-opener-invocation");
+    await writeFile(
+      opener,
+      `#!${process.execPath}\nrequire("node:fs").writeFileSync(${JSON.stringify(openerMarker)}, "invoked");\nprocess.exit(97);\n`,
+      { mode: 0o700 },
+    );
+    const helperInvocation = remoteLauncherInvocation();
+    const helper = spawn(helperInvocation.command, helperInvocation.args, {
+      cwd: process.cwd(),
+      env: {
+        ...process.env,
+        XDG_RUNTIME_DIR: runtimeRoot,
+        BROWSER_TTY_RUNTIME_DIR: runtimeDirectory,
+        BROWSER_TTY_SYSTEMCTL: systemctl,
+        BROWSER_TTY_OPEN_COMMAND: opener,
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let helperStdout = "";
+    let helperStderr = "";
+    helper.stdout?.on("data", (chunk) => (helperStdout += String(chunk)));
+    helper.stderr?.on("data", (chunk) => (helperStderr += String(chunk)));
+    expect(await waitForChildExit(helper)).toEqual({ code: 0, signal: null });
+    expect(helperStdout).not.toContain(endpoint.token);
+    expect(helperStdout).not.toContain(endpoint.nonce);
+    expect(helperStderr).not.toContain(endpoint.token);
+    expect(helperStderr).not.toContain(endpoint.nonce);
+    await expect(stat(openerMarker)).rejects.toMatchObject({ code: "ENOENT" });
+    const launch = JSON.parse(helperStdout) as {
+      version: number;
+      host: string;
+      port: number;
+      ticket: string;
+      expiresAt: number;
+    };
+    expect(launch).toMatchObject({
+      version: 1,
+      host: "127.0.0.1",
+      port: endpoint.port,
+    });
+    expect(launch.ticket).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(launch.expiresAt).toBeGreaterThan(Date.now());
+
+    const address = `${origin}/#remote-launch-ticket=${launch.ticket}`;
+    const bootstrapDirectory = await mkdtemp(join(root, "connect-"));
+    await chmod(bootstrapDirectory, 0o700);
+    const bootstrapUrl = await writeRemoteBootstrap(
+      bootstrapDirectory,
+      address,
+    );
+    expect(bootstrapUrl).not.toContain(launch.ticket);
+    const response = await page.goto(bootstrapUrl);
+    expect(response?.ok()).toBe(true);
+    await expect(page.getByTestId("connection-status")).toContainText(
+      /connected/i,
+    );
+    await expect(page).not.toHaveURL(/remote-launch-ticket=/);
+    expect(
+      await page.evaluate(() => ({
+        gateway: window.sessionStorage.getItem("browser-tty.token"),
+        remoteLaunch: window.sessionStorage.getItem(
+          "browser-tty.remote-launch",
+        ),
+        values: Object.values(window.sessionStorage),
+      })),
+    ).toEqual({
+      gateway: null,
+      remoteLaunch: null,
+      values: expect.not.arrayContaining([endpoint.token, endpoint.nonce]),
+    });
+    await expect(page.getByTestId("appearance-profile-select")).toHaveValue(
+      "default",
+    );
+    const input = page.getByTestId("terminal-input");
+    await input.focus();
+    await page.keyboard.type("echo REMOTE_LAUNCH_E2E_OK");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("terminal")).toContainText(
+      "REMOTE_LAUNCH_E2E_OK",
+    );
+
+    const replay = await context.newPage();
+    await replay.goto(address);
+    await expect(replay).not.toHaveURL(/remote-launch-ticket=/);
+    await expect(replay.getByTestId("connection-status")).toContainText(
+      /expired|already used/i,
+    );
+  } finally {
+    await stop(child);
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test("one-time actions open distinct terminal sessions", async ({

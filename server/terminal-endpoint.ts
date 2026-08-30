@@ -7,6 +7,8 @@ import { parseInitialTerminalSize, type TerminalSize } from "./protocol.js";
 import { readPtyLaunchConfig } from "./pty-config.js";
 import { TerminalProxy } from "./terminal-proxy.js";
 import type { NewSessionTicketStore } from "./new-session-tickets.js";
+import type { RemoteLaunchTicketStore } from "./remote-launch-tickets.js";
+import { authorizeRemoteLaunchUpgrade } from "./remote-launch-endpoint.js";
 import { NEW_SESSION_LAUNCH_QUERY_KEY } from "../shared/new-session-ticket.js";
 import {
   evaluateWebSocketAccess,
@@ -83,6 +85,7 @@ export function attachTerminalEndpoint(
   accessConfig: AccessConfig,
   runtimeDirectory: string,
   newSessionTickets?: NewSessionTicketStore,
+  remoteLaunchTickets?: RemoteLaunchTicketStore,
 ): TerminalEndpoint {
   const webSocketServer = new WebSocketServer({
     noServer: true,
@@ -214,21 +217,35 @@ export function attachTerminalEndpoint(
       ...(request.url === undefined ? {} : { url: request.url }),
     };
     const accessDecision = evaluateWebSocketAccess(accessRequest, accessConfig);
-    if (!accessDecision.allow && !isAuthenticatedResume(request)) {
-      rejectUpgrade(socket, 403, "Forbidden");
-      return;
-    }
-
     if (initialSize(request) === null) {
       rejectUpgrade(socket, 400, "Bad Request");
       return;
     }
-
+    const remoteLaunch =
+      remoteLaunchTickets === undefined
+        ? { kind: "absent" as const }
+        : authorizeRemoteLaunchUpgrade(
+            request,
+            accessConfig,
+            remoteLaunchTickets,
+          );
+    if (
+      remoteLaunch.kind === "denied" ||
+      (remoteLaunch.kind === "absent" &&
+        !accessDecision.allow &&
+        !isAuthenticatedResume(request))
+    ) {
+      rejectUpgrade(socket, 403, "Forbidden");
+      return;
+    }
     try {
       // Resume credentials are verified only after the 101 response by the
-      // session worker. Mint the asset cookie solely for requests that already
-      // proved possession of the gateway token at the HTTP upgrade boundary.
-      if (accessConfig.token !== undefined && accessDecision.allow) {
+      // session worker. Mint the asset cookie only for requests that proved a
+      // gateway-wide bearer or consumed a one-use remote launch capability.
+      if (
+        accessConfig.token !== undefined &&
+        (accessDecision.allow || remoteLaunch.kind === "allowed")
+      ) {
         appearanceCookieRequests.add(request);
       }
       webSocketServer.handleUpgrade(request, socket, head, (webSocket) => {

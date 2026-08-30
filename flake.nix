@@ -169,6 +169,12 @@
               run_esbuild launcher/gateway-supervisor.ts \
                 --bundle --platform=node --format=esm --minify \
                 --legal-comments=none --outfile=dist/launcher/gateway-supervisor.js
+              run_esbuild launcher/remote-launch.ts \
+                --bundle --platform=node --format=esm --minify \
+                --legal-comments=none --outfile=dist/launcher/remote-launch.js
+              run_esbuild launcher/ssh-connect.ts \
+                --bundle --platform=node --format=esm --minify \
+                --legal-comments=none --outfile=dist/launcher/ssh-connect.js
               cmp "$BROWSER_TTY_WTERM_WASM" dist/client/wterm.wasm
               runHook postBuild
             '';
@@ -193,6 +199,16 @@
                 --set-default BROWSER_TTY_SYSTEMCTL ${pkgs.systemd}/bin/systemctl \
                 --set-default BROWSER_TTY_OPEN_COMMAND ${pkgs.xdg-utils}/bin/xdg-open \
                 --set-default BROWSER_TTY_NOTIFY_COMMAND ${pkgs.libnotify}/bin/notify-send
+              makeWrapper ${runtimeNodejs}/bin/node $out/bin/browser-tty-remote-launch \
+                --add-flags "$out/lib/browser-tty/dist/launcher/remote-launch.js" \
+                --unset NODE_DEBUG \
+                --set-default BROWSER_TTY_SYSTEMCTL ${pkgs.systemd}/bin/systemctl
+              makeWrapper ${runtimeNodejs}/bin/node $out/bin/browser-tty-connect \
+                --add-flags "$out/lib/browser-tty/dist/launcher/ssh-connect.js" \
+                --unset NODE_DEBUG \
+                --set-default BROWSER_TTY_SSH_COMMAND ${pkgs.openssh}/bin/ssh \
+                --set-default BROWSER_TTY_OPEN_COMMAND ${pkgs.xdg-utils}/bin/xdg-open \
+                --set-default BROWSER_TTY_REMOTE_LAUNCH_COMMAND browser-tty-remote-launch
               makeWrapper ${runtimeNodejs}/bin/node $out/bin/browser-tty-worker \
                 --add-flags "$out/lib/browser-tty/dist/server/worker-main.js" \
                 --set NODE_ENV production
@@ -213,6 +229,22 @@
               install -Dm444 nix/browser-tty-sessions.target \
                 $out/share/systemd/user/browser-tty-sessions.target
               desktop-file-validate $out/share/applications/browser-tty.desktop
+              for command in \
+                browser-tty-connect \
+                browser-tty-launch \
+                browser-tty-remote-launch \
+                browser-tty-stop
+              do
+                test -x "$out/bin/$command"
+              done
+              grep -Fx 'unset NODE_DEBUG' $out/bin/browser-tty-connect
+              grep -Fx 'unset NODE_DEBUG' $out/bin/browser-tty-remote-launch
+              grep -Fx 'Environment=HOST=127.0.0.1' \
+                "$out/share/systemd/user/browser-tty.service"
+              grep -Fx 'Environment=PORT=0' \
+                "$out/share/systemd/user/browser-tty.service"
+              ! grep -F 'BROWSER_TTY_TOKEN' \
+                "$out/share/systemd/user/browser-tty.service"
               runHook postInstall
             '';
           };
@@ -285,6 +317,11 @@
           omittedModuleHasAppearanceConfig = builtins.hasAttr
             "xdg/browser-tty/config.toml"
             moduleWithoutSettings.config.environment.etc;
+          defaultModuleServiceEnvironment =
+            moduleWithoutSettings.config.systemd.user.services.browser-tty.environment;
+          defaultModuleOpensNoFirewallPorts =
+            moduleWithoutSettings.config.networking.firewall.allowedTCPPorts == [ ]
+            && moduleWithoutSettings.config.networking.firewall.allowedUDPPorts == [ ];
           legacyModuleAppearanceConfig = evaluatedModuleConfig {
             version = 1;
             terminal.font.size = 13;
@@ -455,6 +492,16 @@
               installPhase = "touch $out";
             };
           e2eCheck = mkCheck "e2e" ''
+            # Playwright starts worker processes which must resolve the same
+            # module identity as its CLI. A whole-tree importNpmLock symlink
+            # gives them distinct paths, so materialize this small test-only
+            # dependency tree in the build directory.
+            if test -L node_modules; then
+              unlink node_modules
+            else
+              mv node_modules node_modules.source
+            fi
+            cp -r ${nodeModules}/node_modules node_modules
             mkdir -p "$TMPDIR/chromium-config" "$TMPDIR/chromium-cache" "$TMPDIR/chromium-runtime"
             export XDG_CONFIG_HOME="$TMPDIR/chromium-config"
             export XDG_CACHE_HOME="$TMPDIR/chromium-cache"
@@ -466,7 +513,9 @@
             export BROWSER_TTY_COMMAND=${nodejs}/bin/node
             export BROWSER_TTY_ARGS="[\"$PWD/e2e/fixtures/terminal-fixture.mjs\"]"
             export BROWSER_TTY_CWD="$PWD"
-            npm run test:e2e
+            # The package dependency above is the production build under test;
+            # avoid rebuilding it through immutable importNpmLock shebangs.
+            node e2e/run-playwright.mjs
           '' [ playwrightBrowsers ];
         in {
           build = self.packages.${system}.default;
@@ -660,6 +709,26 @@
             node_modules/.bin/tsx nix/check-appearance-assets.ts \
               "${appearanceProfile}/share/browser-tty" profile-solid
           '' [ ];
+          nixos-module-security =
+            assert defaultModuleOpensNoFirewallPorts;
+            assert moduleWithoutSettings.config.systemd.user.services.browser-tty.reloadIfChanged;
+            assert defaultModuleServiceEnvironment.HOST == "127.0.0.1";
+            assert defaultModuleServiceEnvironment.PORT == "0";
+            assert !(defaultModuleServiceEnvironment ? BROWSER_TTY_TOKEN);
+            pkgs.runCommand "browser-tty-nixos-module-security-check" { } ''
+              package=${self.packages.${system}.default}
+              test -x "$package/bin/browser-tty-connect"
+              test -x "$package/bin/browser-tty-remote-launch"
+              grep -Fx 'unset NODE_DEBUG' "$package/bin/browser-tty-connect"
+              grep -Fx 'unset NODE_DEBUG' "$package/bin/browser-tty-remote-launch"
+              grep -Fx 'Environment=HOST=127.0.0.1' \
+                "$package/share/systemd/user/browser-tty.service"
+              grep -Fx 'Environment=PORT=0' \
+                "$package/share/systemd/user/browser-tty.service"
+              ! grep -F 'BROWSER_TTY_TOKEN' \
+                "$package/share/systemd/user/browser-tty.service"
+              touch "$out"
+            '';
         } // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
           nixos-module = pkgs.testers.runNixOSTest {
             name = "browser-tty-user-service";
@@ -731,8 +800,13 @@
               defaults.wait_for_unit("user@1000.service")
               defaults.fail("test -e /etc/xdg/browser-tty/config.toml")
               defaults.fail("test -e /home/terminal/.config/browser-tty/config.toml")
-              defaults.succeed("systemctl --machine=terminal@ --user start browser-tty.service")
+              defaults.succeed("command -v browser-tty-connect")
+              defaults.succeed("command -v browser-tty-remote-launch")
+              defaults.succeed("runuser -u terminal -- env XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus PATH=/run/current-system/sw/bin browser-tty-remote-launch --json > /tmp/browser-tty-remote-launch.json 2> /tmp/browser-tty-remote-launch.stderr || { status=$?; cat /tmp/browser-tty-remote-launch.stderr >&2; exit $status; }")
               defaults.wait_until_succeeds("test -s /run/user/1000/browser-tty/endpoint.json", timeout=10)
+              defaults.succeed("test $(wc -l < /tmp/browser-tty-remote-launch.json) = 1")
+              defaults.succeed("jq -e '(keys | sort) == [\"expiresAt\", \"host\", \"port\", \"ticket\", \"version\"] and .version == 1 and .host == \"127.0.0.1\" and (.port | type == \"number\" and . >= 1 and . <= 65535) and (.ticket | type == \"string\" and test(\"^[A-Za-z0-9_-]{43}$\")) and (.expiresAt | type == \"number\" and . > 0)' /tmp/browser-tty-remote-launch.json")
+              defaults.succeed("endpoint=/run/user/1000/browser-tty/endpoint.json; test $(jq -r .port $endpoint) = $(jq -r .port /tmp/browser-tty-remote-launch.json); token=$(jq -r .token $endpoint); nonce=$(jq -r .nonce $endpoint); ! grep -F -- \"$token\" /tmp/browser-tty-remote-launch.json /tmp/browser-tty-remote-launch.stderr; ! grep -F -- \"$nonce\" /tmp/browser-tty-remote-launch.json /tmp/browser-tty-remote-launch.stderr")
               defaults.succeed("test -f /home/terminal/.config/browser-tty/config.toml")
               defaults.succeed("test $(stat -c %a /home/terminal/.config/browser-tty) = 700")
               defaults.succeed("test $(stat -c %a /home/terminal/.config/browser-tty/config.toml) = 600")
@@ -860,6 +934,8 @@
               pkgs.nodejs_24.passthru.python
               playwrightBrowsers
               pkgs.jq
+              pkgs.openssh
+              pkgs.xdg-utils
             ];
             PLAYWRIGHT_BROWSERS_PATH = "${playwrightBrowsers}";
             PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = "1";

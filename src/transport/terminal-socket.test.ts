@@ -4,6 +4,7 @@ import {
   TERMINAL_HEARTBEAT_INTERVAL_MS,
   TERMINAL_HEARTBEAT_TIMEOUT_MS,
   TERMINAL_LAUNCH_STORAGE_KEY,
+  TERMINAL_REMOTE_LAUNCH_STORAGE_KEY,
   TERMINAL_TOKEN_STORAGE_KEY,
   TerminalSocket,
   consumeTerminalToken,
@@ -186,7 +187,7 @@ function socketFixture() {
     onControl: vi.fn(),
     onState: vi.fn(),
   };
-  return { client: new TerminalSocket(callbacks), callbacks };
+  return { client: new TerminalSocket(callbacks), callbacks, storage };
 }
 
 afterEach(() => {
@@ -289,6 +290,29 @@ describe("terminal input queue", () => {
     expect(
       window.sessionStorage.getItem(TERMINAL_LAUNCH_STORAGE_KEY),
     ).toBeNull();
+  });
+
+  it("uses only a redeemed remote capability and removes it after opening", () => {
+    const { client, storage } = socketFixture();
+    const remoteLaunchToken = "R".repeat(43);
+    storage.setItem(TERMINAL_REMOTE_LAUNCH_STORAGE_KEY, remoteLaunchToken);
+    storage.setItem(TERMINAL_TOKEN_STORAGE_KEY, "gateway-token-must-not-leave");
+    storage.setItem(TERMINAL_LAUNCH_STORAGE_KEY, "L".repeat(43));
+    client.resize(80, 24);
+    client.connect();
+
+    const socket = sockets[0]!;
+    expect(new URL(socket.url).searchParams.get("remoteLaunch")).toBe(
+      remoteLaunchToken,
+    );
+    expect(new URL(socket.url).searchParams.has("newSessionLaunch")).toBe(false);
+    expect(socket.protocols).toEqual(["browser-tty"]);
+    expect(storage.getItem(TERMINAL_TOKEN_STORAGE_KEY)).toBeNull();
+    expect(storage.getItem(TERMINAL_REMOTE_LAUNCH_STORAGE_KEY)).toBe(
+      remoteLaunchToken,
+    );
+    socket.open();
+    expect(storage.getItem(TERMINAL_REMOTE_LAUNCH_STORAGE_KEY)).toBeNull();
   });
 
   it("keeps an active connection alive with acknowledged heartbeats", () => {

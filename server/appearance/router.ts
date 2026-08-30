@@ -321,6 +321,11 @@ export function attachAppearanceRoutes(
       return;
     }
     if (!bearerTokenMatches(request, access.token)) {
+      const cookie = appearanceCookie(access.token);
+      if (secretsMatch(requestCookie(request, cookie.name), cookie.value)) {
+        response.status(204).end();
+        return;
+      }
       response.status(403).type("text/plain").send("forbidden");
       return;
     }

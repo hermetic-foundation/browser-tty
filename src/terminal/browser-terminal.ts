@@ -38,6 +38,7 @@ import {
   openNewSessionTab,
   redeemNewSessionTicket,
 } from "../transport/new-session-auth.js";
+import { redeemRemoteLaunchTicket } from "../transport/remote-access.js";
 
 interface TerminalElements {
   shell: HTMLElement;
@@ -479,6 +480,11 @@ export class BrowserTerminal {
 
   public async start(): Promise<void> {
     try {
+      await redeemRemoteLaunchTicket(
+        window.location,
+        window.sessionStorage,
+        window.history,
+      );
       await redeemNewSessionTicket(
         window.location,
         window.sessionStorage,

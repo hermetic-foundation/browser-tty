@@ -14,6 +14,7 @@ import { attachAppearanceRoutes } from "./appearance/router.js";
 import { resolveAppearancePaths } from "./appearance/xdg-paths.js";
 import { readListenConfig } from "./config.js";
 import { attachNewSessionEndpoint } from "./new-session-endpoint.js";
+import { attachRemoteLaunchEndpoint } from "./remote-launch-endpoint.js";
 import { createRuntimeState } from "./runtime-state.js";
 import { attachTerminalEndpoint } from "./terminal-endpoint.js";
 
@@ -101,6 +102,10 @@ app.get("/healthz", (request, response) => {
 const newSessionTickets = attachNewSessionEndpoint(app, {
   accessConfig: () => accessConfig,
 });
+const remoteLaunchTickets = attachRemoteLaunchEndpoint(app, {
+  accessConfig: () => accessConfig,
+  runtimeCredentials: runtimeState,
+});
 
 if (process.env.BROWSER_TTY_E2E_RESTART === "1") {
   app.post("/__browser_tty_e2e/restart", (_request, response) => {
@@ -173,6 +178,7 @@ const terminalEndpoint = attachTerminalEndpoint(
   accessConfig,
   sessionRuntimeDirectory,
   newSessionTickets,
+  remoteLaunchTickets,
 );
 let isShuttingDown = false;
 const shutdown = (terminateSessions: boolean) => {

@@ -132,6 +132,10 @@ describe("appearance HTTP routes", () => {
     expect(setCookie).not.toContain("Secure");
     expect(setCookie).not.toContain(token);
     const cookie = setCookie.split(";", 1)[0] ?? "";
+    expect((await fetch(`${baseUrl}/api/v1/appearance/auth`, {
+      method: "POST",
+      headers: { Cookie: cookie },
+    })).status).toBe(204);
 
     for (const version of ["v1", "v2"]) {
       const catalog = await fetch(

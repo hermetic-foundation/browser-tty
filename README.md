@@ -431,7 +431,46 @@ The browser tab title is the foreground PTY process's current directory name,
 uses `~` for its home directory, and refreshes after terminal activity or a
 gateway reconnection.
 
-### External binding
+### SSH-tunneled remote access
+
+For personal access from another computer, install the package on both
+machines and connect through an existing SSH login:
+
+```sh
+browser-tty-connect user@workstation.example
+```
+
+Use ordinary `~/.ssh/config` entries for identities, nondefault ports, and
+`ProxyJump`. A local SSH agent can authenticate the connection normally, but
+browser-tty explicitly disables forwarding that agent to the destination.
+
+The command authenticates with the system OpenSSH client, asks the remote
+user's private browser-tty service for a single-use launch ticket, forwards the
+remote loopback listener to the same numeric port on local loopback, and opens
+the authenticated local address in the default browser. It remains in the
+foreground for the lifetime of the tunnel; press Ctrl+C to disconnect. The
+command exits with a clear error if that local port is already occupied.
+
+No browser-tty port is exposed on the remote network by this mode. HTTP and
+WebSocket traffic cross the encrypted SSH connection, while the gateway
+continues to listen only on `127.0.0.1` at its kernel-selected port. The
+long-lived gateway token and startup nonce never leave the remote host and are
+never emitted through SSH or returned to the browser; only a bounded,
+short-lived, single-use ticket crosses SSH and reaches the browser fragment.
+The local opener receives only the path of an owner-only bootstrap file, not
+that ticket; the file remains inside the private tunnel directory until the
+tunnel closes and is then removed with the OpenSSH control socket.
+`browser-tty-remote-launch` is the internal machine-readable SSH helper and is
+not an address or credential to save or invoke as an interactive shell.
+
+The destination must already accept SSH connections, and the destination's
+SSH account must be the Unix user whose browser-tty service and shell should be
+used. The browser-tty package and NixOS module do not enable `sshd`, open a
+firewall port, install SSH keys, or add a browser-level user database. Everyone
+who authenticates as the same destination account receives that account's
+shell authority; this is personal remote access, not multi-user isolation.
+
+### Direct external binding
 
 An external terminal is remote code execution as the account running the
 server. `browser-tty` deliberately refuses a non-loopback bind unless an origin
@@ -482,7 +521,8 @@ systemctl --user daemon-reload
 browser-tty-launch
 ```
 
-The package installs `browser-tty-launch`, `browser-tty-stop`,
+The package installs `browser-tty-launch`, `browser-tty-connect`, the private
+`browser-tty-remote-launch` SSH helper, `browser-tty-stop`,
 `share/applications/browser-tty.desktop`, and systemd user units. Desktop
 environments expose the entry as **Browser Terminal**. Starting it is
 idempotent: the launcher asks the user manager to start `browser-tty.service`,
@@ -564,6 +604,13 @@ defaults to the flake's `xdg-open` path. After applying the configuration, log
 into a new graphical session so it has the configured session environment,
 then select the desktop entry or run `browser-tty-launch`.
 
+The same ordinary NixOS rebuild installs or updates
+`browser-tty-connect` and its remote helper through `package` and reloads the
+existing user service when that package changes. Remote access introduces no
+declarative secret, listener, firewall, or SSH-daemon option; runtime
+gateway credentials remain generated under the user's private runtime
+directory.
+
 ### Discovery and local security
 
 The user service starts a small supervisor which lets the kernel choose a free
@@ -596,6 +643,17 @@ The source PTY reports its kernel-observed working directory over its private,
 capability-authenticated worker socket. Redemption exchanges that directory for
 a second short-lived, single-use opaque launch token, so neither a filesystem
 path nor the source session capability is accepted from the browser URL.
+
+SSH remote launch uses a separate ticket namespace. The remote helper reads the
+mode-`0600` discovery document as the authenticated Unix user and presents its
+token and startup nonce only to a private loopback mint endpoint. It emits one
+strict, bounded JSON response through SSH containing the loopback port and
+remote-launch ticket. The gateway retains only the ticket digest. Redemption at
+that exact loopback origin exchanges it for a distinct, short-lived, one-use
+launch capability; the WebSocket consumes that capability when it creates the
+terminal. The browser receives only scoped HttpOnly appearance cookies, never
+the gateway bearer. No endpoint token, nonce, ticket, launch capability, or
+generated cookie is embedded in the Nix store or systemd unit.
 
 The endpoint file is intentionally a capability: any process already running
 as the same Unix user can read that user's files and control that user's shell.
@@ -673,8 +731,9 @@ normal use.
 - Sessions are ephemeral but tolerate gateway replacement. Closing or
   reloading the owning page terminates the PTY; there is no named-session UI or
   persistence across logout and intentional full shutdown.
-- This is a local process bridge, not an SSH client, shell sandbox, TLS
-  terminator, or multi-user authorization service.
+- The browser application is not an SSH implementation, shell sandbox, TLS
+  terminator, or multi-user authorization service. The personal remote-access
+  command delegates authentication and transport to the system OpenSSH client.
 - The current core advertises `xterm-256color` plus `COLORTERM=truecolor` and
   limits the grid to 256 columns by 200 rows. Complete parity with every
   terminal extension is not a goal.

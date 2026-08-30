@@ -1,14 +1,21 @@
 import { execFile } from "node:child_process";
-import { lstat, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { parseEndpointState, type EndpointState } from "../server/runtime-state.js";
+import type { EndpointState } from "../server/runtime-state.js";
+import {
+  probeEndpoint,
+  readPrivateEndpoint,
+} from "./endpoint-discovery.js";
+
+export { probeEndpoint, readPrivateEndpoint };
 
 const execFileAsync = promisify(execFile);
 const DEFAULT_TIMEOUT_MS = 10_000;
 const POLL_INTERVAL_MS = 50;
+const OPENER_TIMEOUT_MS = 5_000;
+const OPENER_MAX_BUFFER_BYTES = 16 * 1024;
 
 export interface LauncherDependencies {
   startService(): Promise<void>;
@@ -33,41 +40,19 @@ export function endpointUrl(endpoint: EndpointState): string {
   return `http://${endpoint.host}:${endpoint.port}/#token=${encodeURIComponent(endpoint.token)}`;
 }
 
-export async function readPrivateEndpoint(
-  endpointPath: string,
-): Promise<EndpointState | undefined> {
+export async function openDesktopBrowser(
+  opener: string,
+  url: string,
+): Promise<void> {
   try {
-    const status = await lstat(endpointPath);
-    if (
-      !status.isFile() ||
-      status.isSymbolicLink() ||
-      status.uid !== process.getuid?.() ||
-      (status.mode & 0o077) !== 0 ||
-      status.size > 16 * 1024
-    ) {
-      return undefined;
-    }
-    return parseEndpointState(
-      JSON.parse(await readFile(endpointPath, "utf8")) as unknown,
-    );
-  } catch {
-    return undefined;
-  }
-}
-
-export async function probeEndpoint(endpoint: EndpointState): Promise<boolean> {
-  try {
-    const response = await fetch(`http://${endpoint.host}:${endpoint.port}/healthz`, {
-      headers: {
-        Authorization: `Bearer ${endpoint.token}`,
-        "X-Browser-TTY-Nonce": endpoint.nonce,
-      },
-      redirect: "error",
-      signal: AbortSignal.timeout(1_000),
+    await execFileAsync(opener, [url], {
+      timeout: OPENER_TIMEOUT_MS,
+      maxBuffer: OPENER_MAX_BUFFER_BYTES,
     });
-    return response.status === 200 && (await response.text()) === "ok";
   } catch {
-    return false;
+    // execFile errors include argv and captured stderr. The fragment contains
+    // the long-lived gateway bearer, so never propagate the original error.
+    throw new Error("Unable to open the browser terminal.");
   }
 }
 
@@ -112,9 +97,7 @@ async function run(): Promise<void> {
     readEndpoint: () => readPrivateEndpoint(endpointPath),
     processExists,
     probe: probeEndpoint,
-    open: async (url) => {
-      await execFileAsync(opener, [url]);
-    },
+    open: (url) => openDesktopBrowser(opener, url),
     delay: (milliseconds) =>
       new Promise((resolve) => setTimeout(resolve, milliseconds)),
     now: Date.now,

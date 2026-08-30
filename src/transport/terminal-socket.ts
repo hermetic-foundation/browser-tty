@@ -3,6 +3,10 @@ import {
   NEW_SESSION_LAUNCH_QUERY_KEY,
 } from "../../shared/new-session-ticket.js";
 import {
+  REMOTE_LAUNCH_CAPABILITY_PATTERN,
+  REMOTE_LAUNCH_QUERY_KEY,
+} from "../../shared/remote-access.js";
+import {
   IMAGE_UPLOAD_CHUNK_BYTES,
   MAX_IMAGE_UPLOAD_BYTES,
   isSupportedImageMimeType,
@@ -76,6 +80,7 @@ export const MAX_PENDING_INPUT_BYTES = 64 * 1024;
 export const TERMINAL_TOKEN_STORAGE_KEY = "browser-tty.token";
 export const TERMINAL_SESSION_STORAGE_KEY = "browser-tty.session";
 export const TERMINAL_LAUNCH_STORAGE_KEY = "browser-tty.new-session-launch";
+export const TERMINAL_REMOTE_LAUNCH_STORAGE_KEY = "browser-tty.remote-launch";
 const MAX_TERMINAL_TOKEN_BYTES = 8 * 1024;
 const MAX_WORKING_DIRECTORY_BYTES = 16 * 1024;
 const MAX_CONTROL_TEXT_BYTES = 16 * 1024;
@@ -387,13 +392,30 @@ export class TerminalSocket {
     }
     let socket: WebSocket;
     let launchToken: string | undefined;
+    let remoteLaunchToken: string | undefined;
     if (this.sessionId === undefined) {
       try {
-        const stored = window.sessionStorage.getItem(TERMINAL_LAUNCH_STORAGE_KEY);
-        if (stored !== null && NEW_SESSION_LAUNCH_PATTERN.test(stored)) {
-          launchToken = stored;
-        } else if (stored !== null) {
+        const remoteStored = window.sessionStorage.getItem(
+          TERMINAL_REMOTE_LAUNCH_STORAGE_KEY,
+        );
+        if (
+          remoteStored !== null &&
+          REMOTE_LAUNCH_CAPABILITY_PATTERN.test(remoteStored)
+        ) {
+          remoteLaunchToken = remoteStored;
+          token = undefined;
+          window.sessionStorage.removeItem(TERMINAL_TOKEN_STORAGE_KEY);
           window.sessionStorage.removeItem(TERMINAL_LAUNCH_STORAGE_KEY);
+        } else {
+          if (remoteStored !== null) {
+            window.sessionStorage.removeItem(TERMINAL_REMOTE_LAUNCH_STORAGE_KEY);
+          }
+          const stored = window.sessionStorage.getItem(TERMINAL_LAUNCH_STORAGE_KEY);
+          if (stored !== null && NEW_SESSION_LAUNCH_PATTERN.test(stored)) {
+            launchToken = stored;
+          } else if (stored !== null) {
+            window.sessionStorage.removeItem(TERMINAL_LAUNCH_STORAGE_KEY);
+          }
         }
       } catch {}
     }
@@ -406,6 +428,7 @@ export class TerminalSocket {
           outputSequence: String(this.outputSequence),
           inputSequence: String(this.acknowledgedInputSequence),
           [NEW_SESSION_LAUNCH_QUERY_KEY]: launchToken,
+          [REMOTE_LAUNCH_QUERY_KEY]: remoteLaunchToken,
         }),
         token === undefined
           ? ["browser-tty"]
@@ -429,6 +452,11 @@ export class TerminalSocket {
       if (launchToken !== undefined) {
         try {
           window.sessionStorage.removeItem(TERMINAL_LAUNCH_STORAGE_KEY);
+        } catch {}
+      }
+      if (remoteLaunchToken !== undefined) {
+        try {
+          window.sessionStorage.removeItem(TERMINAL_REMOTE_LAUNCH_STORAGE_KEY);
         } catch {}
       }
       this.flushResize();

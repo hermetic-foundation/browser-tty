@@ -6,6 +6,7 @@ import type { EndpointState } from "../server/runtime-state.js";
 import {
   endpointUrl,
   launchBrowserTerminal,
+  openDesktopBrowser,
   readPrivateEndpoint,
   type LauncherDependencies,
 } from "./index.js";
@@ -24,6 +25,22 @@ describe("desktop launcher", () => {
     expect(endpointUrl(endpoint)).toBe(
       `http://127.0.0.1:49152/#token=${endpoint.token}`,
     );
+  });
+
+  it("does not expose the gateway bearer when the browser opener fails", async () => {
+    const url = endpointUrl(endpoint);
+    let failure: unknown;
+    try {
+      await openDesktopBrowser(process.execPath, url);
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toBe(
+      "Unable to open the browser terminal.",
+    );
+    expect((failure as Error).message).not.toContain(endpoint.token);
+    expect((failure as Error).message).not.toContain(url);
   });
 
   it("opens an existing healthy service idempotently", async () => {

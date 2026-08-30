@@ -35,9 +35,13 @@ function runConfigCli(
     // must have clean stderr so assertions describe browser-tty alone.
     delete environment.FORCE_COLOR;
     delete environment.NO_COLOR;
+    const packaged = process.env.BROWSER_TTY_E2E_GATEWAY_COMMAND;
+    const invocation = packaged === undefined
+      ? { command: process.execPath, args: [serverEntry, "config", ...arguments_] }
+      : { command: packaged, args: ["config", ...arguments_] };
     const child = spawn(
-      process.execPath,
-      [serverEntry, "config", ...arguments_],
+      invocation.command,
+      invocation.args,
       {
         cwd: repositoryRoot,
         env: environment,
