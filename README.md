@@ -81,8 +81,9 @@ The standalone server binds `127.0.0.1` on an OS-assigned port and prints the
 selected address. Without `BROWSER_TTY_TOKEN`, this standalone mode deliberately
 trusts local clients that can reach the exact listener, including access to
 configured appearance assets; the desktop/user-service flow uses a random
-capability instead. The packaged application launches Bash by default. To select
-another command or working directory:
+capability instead. The packaged application launches the shell configured on
+the current user account by default. To select another command or working
+directory:
 
 ```sh
 BROWSER_TTY_COMMAND=/path/to/zsh \
@@ -130,7 +131,7 @@ installed browser-tty user service.
 | --- | --- | --- |
 | `HOST` | `127.0.0.1` | HTTP and WebSocket listen address. |
 | `PORT` | `0` | Listen port, from `0` through `65535`; `0` asks the OS for an available port. |
-| `BROWSER_TTY_COMMAND` | Packaged Bash; otherwise `$SHELL` or `/bin/sh` | Executable launched for every connection. |
+| `BROWSER_TTY_COMMAND` | Account-configured shell, then `$SHELL` or `/bin/sh` | Optional executable override launched for every connection. |
 | `BROWSER_TTY_ARGS` | `[]` | JSON array of argument strings; it is not parsed by a shell. |
 | `BROWSER_TTY_CWD` | Server working directory | Initial PTY working directory. |
 | `BROWSER_TTY_ALLOWED_ORIGINS` | Exact local listen origin on loopback | Nonempty JSON array of canonical HTTP/HTTPS origins. Required off loopback. |
@@ -557,8 +558,6 @@ shells as a system daemon or start them automatically at boot.
         {
           services.browser-tty = {
             enable = true;
-            command = "/run/current-system/sw/bin/zsh";
-            arguments = [ "-l" ];
             workingDirectory = "%h";
             settings = {
               version = 3;
@@ -609,11 +608,11 @@ The same ordinary NixOS rebuild installs or updates
 existing user service when that package changes. Remote access introduces no
 declarative secret, listener, firewall, or SSH-daemon option; runtime
 gateway credentials remain generated under the user's private runtime
-directory. New terminal sessions resolve commands through the stable gateway
-executable directory, so a lossless daemon reload does not leave them pinned to
-the previous NixOS generation's command set. As with any terminal, a shell
-process that was already running before the rebuild retains its existing
-environment.
+directory. The service does not generate or rewrite `PATH`; the gateway and new
+terminal sessions inherit it from the user's systemd manager unchanged. New
+terminals launch the shell configured for that user account unless `command` is
+set explicitly. As with any terminal, a shell process that was already running
+before the rebuild retains its existing environment.
 
 ### Discovery and local security
 

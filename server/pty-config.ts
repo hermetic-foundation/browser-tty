@@ -1,4 +1,5 @@
-import { delimiter, dirname, isAbsolute } from "node:path";
+import { userInfo } from "node:os";
+import { isAbsolute } from "node:path";
 
 export interface PtyLaunchConfig {
   command: string;
@@ -26,55 +27,57 @@ function readArguments(value: string | undefined): string[] {
   return parsed;
 }
 
-function defaultCommand(environment: NodeJS.ProcessEnv): string {
+interface CommandRuntime {
+  platform: NodeJS.Platform;
+  accountShell: () => string | undefined;
+}
+
+const commandRuntime: CommandRuntime = {
+  platform: process.platform,
+  accountShell: () => userInfo().shell ?? undefined,
+};
+
+export function defaultPtyCommand(
+  environment: NodeJS.ProcessEnv,
+  runtime: CommandRuntime = commandRuntime,
+): string {
   const configuredCommand = environment.BROWSER_TTY_COMMAND?.trim();
   if (configuredCommand) {
     return configuredCommand;
   }
 
-  if (process.platform === "win32") {
+  if (runtime.platform === "win32") {
     return environment.ComSpec?.trim() || "cmd.exe";
   }
 
-  return environment.SHELL?.trim() || "/bin/sh";
+  let accountShell: string | undefined;
+  try {
+    accountShell = runtime.accountShell()?.trim();
+  } catch {
+    accountShell = undefined;
+  }
+  if (accountShell && isAbsolute(accountShell)) {
+    return accountShell;
+  }
+
+  const environmentShell = environment.SHELL?.trim();
+  return environmentShell && isAbsolute(environmentShell)
+    ? environmentShell
+    : "/bin/sh";
 }
 
 export function childEnvironment(
   environment: NodeJS.ProcessEnv,
 ): Record<string, string> {
-  const sanitized = Object.fromEntries(
-    Object.entries(environment).filter(
-      (entry): entry is [string, string] =>
-        !entry[0].startsWith("BROWSER_TTY_") &&
-        entry[0] !== "COLORTERM" &&
-        entry[1] !== undefined,
-    ),
-  );
-
-  // The NixOS service deliberately survives declarative rebuilds so existing
-  // terminal sessions can reconnect. Its inherited PATH can therefore name an
-  // immutable system profile from an older generation. The gateway command is
-  // configured through a stable executable path, so put that executable's
-  // directory first for newly created sessions. This also makes the companion
-  // launch/connect commands available without restarting the supervisor.
-  const gatewayCommand = environment.BROWSER_TTY_GATEWAY_COMMAND;
-  if (gatewayCommand !== undefined && isAbsolute(gatewayCommand)) {
-    const gatewayDirectory = dirname(gatewayCommand);
-    if (!gatewayDirectory.includes(delimiter)) {
-      const inheritedPath = sanitized.PATH;
-      sanitized.PATH = [
-        gatewayDirectory,
-        ...(inheritedPath === undefined
-          ? []
-          : inheritedPath
-              .split(delimiter)
-              .filter((entry) => entry !== gatewayDirectory)),
-      ].join(delimiter);
-    }
-  }
-
   return {
-    ...sanitized,
+    ...Object.fromEntries(
+      Object.entries(environment).filter(
+        (entry): entry is [string, string] =>
+          !entry[0].startsWith("BROWSER_TTY_") &&
+          entry[0] !== "COLORTERM" &&
+          entry[1] !== undefined,
+      ),
+    ),
     COLORTERM: "truecolor",
     TERM: "xterm-256color",
   };
@@ -85,7 +88,7 @@ export function readPtyLaunchConfig(
   fallbackCwd: string = process.cwd(),
 ): PtyLaunchConfig {
   return {
-    command: defaultCommand(environment),
+    command: defaultPtyCommand(environment),
     args: readArguments(environment.BROWSER_TTY_ARGS),
     cwd: environment.BROWSER_TTY_CWD?.trim() || fallbackCwd,
     env: childEnvironment(environment),

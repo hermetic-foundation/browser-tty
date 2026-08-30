@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { childEnvironment, readPtyLaunchConfig } from "./pty-config.js";
+import {
+  childEnvironment,
+  defaultPtyCommand,
+  readPtyLaunchConfig,
+} from "./pty-config.js";
 
 describe("readPtyLaunchConfig", () => {
   it("uses an explicitly configured command, arguments, and directory", () => {
@@ -20,14 +24,11 @@ describe("readPtyLaunchConfig", () => {
     });
   });
 
-  it("uses the shell and current directory defaults", () => {
-    expect(readPtyLaunchConfig({ SHELL: "/bin/zsh" }, "/workspace")).toMatchObject(
-      {
-        command: process.platform === "win32" ? "cmd.exe" : "/bin/zsh",
-        args: [],
-        cwd: "/workspace",
-      },
-    );
+  it("uses the current directory and empty argument defaults", () => {
+    expect(readPtyLaunchConfig({}, "/workspace")).toMatchObject({
+      args: [],
+      cwd: "/workspace",
+    });
   });
 
   it.each(["not json", "{}", '["ok",42]'])(
@@ -38,6 +39,63 @@ describe("readPtyLaunchConfig", () => {
       ).toThrow("BROWSER_TTY_ARGS must be a JSON array of strings.");
     },
   );
+});
+
+describe("defaultPtyCommand", () => {
+  const linuxRuntime = (accountShell: () => string | undefined) => ({
+    platform: "linux" as const,
+    accountShell,
+  });
+
+  it("prefers an explicitly configured command", () => {
+    expect(
+      defaultPtyCommand(
+        { BROWSER_TTY_COMMAND: "/opt/custom-shell", SHELL: "/bin/bash" },
+        linuxRuntime(() => "/bin/zsh"),
+      ),
+    ).toBe("/opt/custom-shell");
+  });
+
+  it("uses the user account's configured shell instead of SHELL", () => {
+    expect(
+      defaultPtyCommand(
+        { SHELL: "/bin/bash" },
+        linuxRuntime(() => "/run/current-system/sw/bin/zsh"),
+      ),
+    ).toBe("/run/current-system/sw/bin/zsh");
+  });
+
+  it("falls back safely when the account shell is unavailable or invalid", () => {
+    expect(
+      defaultPtyCommand(
+        { SHELL: "/bin/fish" },
+        linuxRuntime(() => undefined),
+      ),
+    ).toBe("/bin/fish");
+    expect(
+      defaultPtyCommand(
+        { SHELL: "relative-shell" },
+        linuxRuntime(() => "also-relative"),
+      ),
+    ).toBe("/bin/sh");
+    expect(
+      defaultPtyCommand(
+        { SHELL: "/bin/bash" },
+        linuxRuntime(() => {
+          throw new Error("account lookup failed");
+        }),
+      ),
+    ).toBe("/bin/bash");
+  });
+
+  it("uses ComSpec on Windows", () => {
+    expect(
+      defaultPtyCommand(
+        { ComSpec: "C:\\Windows\\System32\\cmd.exe" },
+        { platform: "win32", accountShell: () => undefined },
+      ),
+    ).toBe("C:\\Windows\\System32\\cmd.exe");
+  });
 });
 
 describe("childEnvironment", () => {
@@ -59,53 +117,26 @@ describe("childEnvironment", () => {
     });
   });
 
-  it("uses the stable gateway directory before an inherited generation PATH", () => {
+  it("preserves PATH exactly when an internal gateway command is configured", () => {
     expect(
       childEnvironment({
         BROWSER_TTY_GATEWAY_COMMAND: "/run/current-system/sw/bin/browser-tty",
-        PATH: "/nix/store/old-system-path/bin:/usr/bin:/run/current-system/sw/bin",
+        PATH: ":/custom/bin:/custom/bin:",
       }),
     ).toEqual({
       COLORTERM: "truecolor",
-      PATH: "/run/current-system/sw/bin:/nix/store/old-system-path/bin:/usr/bin",
+      PATH: ":/custom/bin:/custom/bin:",
       TERM: "xterm-256color",
     });
   });
 
-  it("does not derive a PATH entry from a relative gateway command", () => {
-    expect(
-      childEnvironment({
-        BROWSER_TTY_GATEWAY_COMMAND: "browser-tty",
-        PATH: "/usr/bin",
-      }),
-    ).toEqual({
-      COLORTERM: "truecolor",
-      PATH: "/usr/bin",
-      TERM: "xterm-256color",
-    });
-  });
-
-  it("creates a PATH without an implicit working-directory entry", () => {
+  it("does not create PATH when the parent environment omits it", () => {
     expect(
       childEnvironment({
         BROWSER_TTY_GATEWAY_COMMAND: "/opt/browser-tty/bin/browser-tty",
       }),
     ).toEqual({
       COLORTERM: "truecolor",
-      PATH: "/opt/browser-tty/bin",
-      TERM: "xterm-256color",
-    });
-  });
-
-  it("does not split a gateway directory containing the PATH delimiter", () => {
-    expect(
-      childEnvironment({
-        BROWSER_TTY_GATEWAY_COMMAND: "/opt/browser:tty/bin/browser-tty",
-        PATH: "/usr/bin",
-      }),
-    ).toEqual({
-      COLORTERM: "truecolor",
-      PATH: "/usr/bin",
       TERM: "xterm-256color",
     });
   });

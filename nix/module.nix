@@ -82,9 +82,14 @@ in
     };
 
     command = lib.mkOption {
-      type = lib.types.str;
-      default = "${pkgs.bashInteractive}/bin/bash";
-      description = "Absolute path of the shell or command spawned for each terminal.";
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "/run/current-system/sw/bin/fish";
+      description = ''
+        Optional absolute path of the shell or command spawned for each
+        terminal. When null, browser-tty uses the shell configured on the
+        current user account.
+      '';
     };
 
     arguments = lib.mkOption {
@@ -190,8 +195,10 @@ in
       description = "Browser terminal service";
       documentation = [ "https://github.com/hermetic-foundation/browser-tty" ];
       after = [ "graphical-session-pre.target" ];
-      restartIfChanged = false;
-      reloadIfChanged = true;
+      # Package-only upgrades can replace the gateway without disrupting live
+      # session workers. Changes to the unit's environment or execution policy
+      # restart the supervisor so it cannot retain stale inherited state.
+      reloadTriggers = [ cfg.package ];
       # The stable /etc/xdg path is watched for ordinary declarative edits, but
       # switching between an absent user-starter policy and a system layer must
       # also replace the gateway so first-start initialization runs. This
@@ -199,17 +206,18 @@ in
       # leaking another environment variable into terminal sessions.
       unitConfig.X-BrowserTTY-ConfigMode =
         if cfg.settings == null then "user-starter" else "system-layer";
-      # Keep the service and newly spawned PTYs on a stable profile path. A
-      # store-resolved config.system.path would remain pinned in the
-      # long-lived supervisor when an ordinary rebuild performs a lossless
-      # gateway reload.
+      # Introducing or changing this policy requires a supervisor restart. A
+      # gateway-only reload cannot remove environment inherited by the already
+      # running supervisor.
+      unitConfig.X-BrowserTTY-EnvironmentPolicy = "inherit-user-v1";
+      # Do not generate Environment=PATH for the unit. The service and its PTYs
+      # inherit the user manager's session environment unchanged; browser-tty's
+      # own helpers are configured with absolute executable paths.
       enableDefaultPath = false;
-      path = [ "/run/current-system/sw" ];
       environment = {
         HOST = "127.0.0.1";
         PORT = "0";
         BROWSER_TTY_RUNTIME_DIR = "%t/browser-tty";
-        BROWSER_TTY_COMMAND = cfg.command;
         BROWSER_TTY_ARGS = builtins.toJSON cfg.arguments;
         BROWSER_TTY_IPC_DIR = "%t/browser-tty-ipc";
         # User XDG data is searched before this stable system-generation root;
@@ -218,11 +226,13 @@ in
         # This symlink advances atomically with the system generation. The
         # long-lived supervisor follows it only when the unit is reloaded.
         BROWSER_TTY_GATEWAY_COMMAND = "/run/current-system/sw/bin/browser-tty";
+      } // lib.optionalAttrs (cfg.command != null) {
+        BROWSER_TTY_COMMAND = cfg.command;
       };
       serviceConfig = {
         Type = "simple";
-        ExecStart = "${cfg.package}/bin/browser-tty-supervisor";
-        ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
+        ExecStart = "/run/current-system/sw/bin/browser-tty-supervisor";
+        ExecReload = "/run/current-system/sw/bin/kill -HUP $MAINPID";
         WorkingDirectory = cfg.workingDirectory;
         RuntimeDirectory = "browser-tty";
         RuntimeDirectoryMode = "0700";

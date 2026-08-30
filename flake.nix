@@ -187,7 +187,6 @@
               makeWrapper ${runtimeNodejs}/bin/node $out/bin/browser-tty \
                 --add-flags "$out/lib/browser-tty/dist/server/index.js" \
                 --set NODE_ENV production \
-                --set-default BROWSER_TTY_COMMAND ${pkgs.bashInteractive}/bin/bash \
                 --set-default BROWSER_TTY_WORKER_LAUNCHER "$out/bin/browser-tty-worker-launch" \
                 --set-default BROWSER_TTY_WORKER_COMMAND "$out/bin/browser-tty-worker" \
                 --set BROWSER_TTY_PUBLIC_DIR "$out/lib/browser-tty/dist/client" \
@@ -317,8 +316,9 @@
           omittedModuleHasAppearanceConfig = builtins.hasAttr
             "xdg/browser-tty/config.toml"
             moduleWithoutSettings.config.environment.etc;
-          defaultModuleServiceEnvironment =
-            moduleWithoutSettings.config.systemd.user.services.browser-tty.environment;
+          defaultModuleService =
+            moduleWithoutSettings.config.systemd.user.services.browser-tty;
+          defaultModuleServiceEnvironment = defaultModuleService.environment;
           defaultModuleOpensNoFirewallPorts =
             moduleWithoutSettings.config.networking.firewall.allowedTCPPorts == [ ]
             && moduleWithoutSettings.config.networking.firewall.allowedUDPPorts == [ ];
@@ -472,6 +472,74 @@
             npmRoot = ./.;
             inherit nodejs;
           };
+          shellEnvironmentProbe = pkgs.writeText "browser-tty-shell-environment-probe.mjs" ''
+            import { readFile } from "node:fs/promises";
+            import WebSocket from "${nodeModules}/node_modules/ws/wrapper.mjs";
+
+            const [endpointPath, expectedShell, expectedPath] = process.argv.slice(2);
+            if (!endpointPath || !expectedShell || expectedPath === undefined) {
+              throw new Error("endpoint path, shell, and PATH are required");
+            }
+            const endpoint = JSON.parse(await readFile(endpointPath, "utf8"));
+            const origin = `http://''${endpoint.host}:''${endpoint.port}`;
+            const tokenProtocol =
+              `browser-tty.auth.''${Buffer.from(endpoint.token, "utf8").toString("base64url")}`;
+
+            await new Promise((resolve, reject) => {
+              const socket = new WebSocket(
+                `ws://''${endpoint.host}:''${endpoint.port}/terminal?cols=80&rows=24`,
+                ["browser-tty", tokenProtocol],
+                { origin },
+              );
+              const timer = setTimeout(() => {
+                socket.terminate();
+                reject(new Error("terminal did not become ready"));
+              }, 15_000);
+              const fail = (error) => {
+                clearTimeout(timer);
+                socket.terminate();
+                reject(error);
+              };
+              socket.once("error", fail);
+              socket.on("message", async (data, binary) => {
+                if (binary) return;
+                let message;
+                try {
+                  message = JSON.parse(data.toString());
+                } catch {
+                  return;
+                }
+                if (message.type === "error") {
+                  fail(new Error(message.message));
+                  return;
+                }
+                if (message.type !== "ready") return;
+                try {
+                  if (message.shell !== expectedShell) {
+                    throw new Error(
+                      `terminal used ''${message.shell}; expected ''${expectedShell}`,
+                    );
+                  }
+                  const environment = await readFile(
+                    `/proc/''${message.pid}/environ`,
+                    "utf8",
+                  );
+                  const path = environment
+                    .split("\0")
+                    .find((entry) => entry.startsWith("PATH="))
+                    ?.slice(5);
+                  if (path !== expectedPath) {
+                    throw new Error(`terminal PATH was ''${path}; expected ''${expectedPath}`);
+                  }
+                  clearTimeout(timer);
+                  socket.close();
+                  resolve();
+                } catch (error) {
+                  fail(error);
+                }
+              });
+            });
+          '';
           mkCheck = name: command: extraInputs:
             pkgs.stdenvNoCC.mkDerivation {
               pname = "browser-tty-${name}";
@@ -711,10 +779,15 @@
           '' [ ];
           nixos-module-security =
             assert defaultModuleOpensNoFirewallPorts;
-            assert moduleWithoutSettings.config.systemd.user.services.browser-tty.reloadIfChanged;
+            assert defaultModuleService.restartIfChanged;
+            assert !(defaultModuleService.reloadIfChanged);
+            assert builtins.length defaultModuleService.reloadTriggers == 1;
+            assert defaultModuleService.unitConfig.X-BrowserTTY-EnvironmentPolicy == "inherit-user-v1";
+            assert defaultModuleService.serviceConfig.ExecStart == "/run/current-system/sw/bin/browser-tty-supervisor";
             assert defaultModuleServiceEnvironment.HOST == "127.0.0.1";
             assert defaultModuleServiceEnvironment.PORT == "0";
-            assert defaultModuleServiceEnvironment.PATH == "/run/current-system/sw/bin:/run/current-system/sw/sbin";
+            assert !(defaultModuleServiceEnvironment ? PATH);
+            assert !(defaultModuleServiceEnvironment ? BROWSER_TTY_COMMAND);
             assert !(defaultModuleServiceEnvironment ? BROWSER_TTY_TOKEN);
             pkgs.runCommand "browser-tty-nixos-module-security-check" { } ''
               package=${self.packages.${system}.default}
@@ -728,6 +801,7 @@
                 "$package/share/systemd/user/browser-tty.service"
               ! grep -F 'BROWSER_TTY_TOKEN' \
                 "$package/share/systemd/user/browser-tty.service"
+              ! grep -F 'BROWSER_TTY_COMMAND' "$package/bin/browser-tty"
               touch "$out"
             '';
         } // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
@@ -738,7 +812,6 @@
               services.browser-tty = {
                 enable = true;
                 package = self.packages.${system}.default;
-                command = "${pkgs.bashInteractive}/bin/bash";
                 assetPackages = [ profileAppearanceAsset ];
                 settings = {
                   version = 3;
@@ -777,7 +850,9 @@
                 isNormalUser = true;
                 uid = 1000;
                 linger = true;
+                shell = pkgs.zsh;
               };
+              programs.zsh.enable = true;
               environment.systemPackages = [ pkgs.curl pkgs.jq pkgs.iproute2 ];
             };
             nodes.defaults = { pkgs, ... }: {
@@ -785,7 +860,6 @@
               services.browser-tty = {
                 enable = true;
                 package = self.packages.${system}.default;
-                command = "${pkgs.bashInteractive}/bin/bash";
               };
               users.users.terminal = {
                 isNormalUser = true;
@@ -874,10 +948,16 @@
               machine.succeed("jq -e '.defaultProfile == \"system-solid\" and any(.profiles[]; .id == \"system-solid\" and .background.shade == 0.91) and any(.profiles[]; .id == \"system-canvas\" and .background.kind == \"program\" and .background.backend == \"canvas2d\" and .background.shade == 0.64)' /tmp/browser-tty-live-catalog.json")
               machine.succeed("endpoint=/run/user/1000/browser-tty/endpoint.json; port=$(jq -r .port $endpoint); token=$(jq -r .token $endpoint); nonce=$(jq -r .nonce $endpoint); asset=$(jq -r '.font.faces[0].url' /tmp/browser-tty-live-appearance.json); curl -fsS -D /tmp/browser-tty-font-headers -o /tmp/browser-tty-font.woff2 -H \"Authorization: Bearer $token\" -H \"X-Browser-TTY-Nonce: $nonce\" http://127.0.0.1:$port$asset; test -s /tmp/browser-tty-font.woff2; grep -i '^content-type: font/woff2' /tmp/browser-tty-font-headers")
               machine.succeed(
+                "! systemctl --machine=terminal@ --user show browser-tty.service -p Environment --value | grep -o 'PATH=[^ ]*'; "
+                "manager_path=$(systemctl --machine=terminal@ --user show-environment | sed -n 's/^PATH=//p'); "
                 "pid=$(systemctl --machine=terminal@ --user show browser-tty.service -p MainPID --value); "
-                "path=$(tr '\\0' '\\n' < /proc/$pid/environ | sed -n 's/^PATH=//p'); "
-                "test \"$path\" = /run/current-system/sw/bin:/run/current-system/sw/sbin; "
-                "PATH=$path command -v jq; PATH=$path command -v browser-tty-connect"
+                "process_path=$(tr '\\0' '\\n' < /proc/$pid/environ | sed -n 's/^PATH=//p'); "
+                "test -n \"$manager_path\"; test \"$process_path\" = \"$manager_path\""
+              )
+              machine.succeed(
+                "manager_path=$(systemctl --machine=terminal@ --user show-environment | sed -n 's/^PATH=//p'); "
+                "account_shell=$(getent passwd terminal | cut -d: -f7); "
+                "${nodejs}/bin/node ${shellEnvironmentProbe} /run/user/1000/browser-tty/endpoint.json \"$account_shell\" \"$manager_path\""
               )
               machine.succeed("test $(stat -c %a /run/user/1000/browser-tty) = 700")
               machine.succeed("test $(stat -c %a /run/user/1000/browser-tty/endpoint.json) = 600")
