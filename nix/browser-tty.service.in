@@ -16,6 +16,7 @@ RuntimeDirectory=browser-tty
 RuntimeDirectoryMode=0700
 RuntimeDirectoryPreserve=restart
 KillMode=mixed
+RestartKillSignal=SIGUSR2
 TimeoutStopSec=10s
 Restart=always
 RestartSec=1s

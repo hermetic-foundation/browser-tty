@@ -780,10 +780,13 @@
           nixos-module-security =
             assert defaultModuleOpensNoFirewallPorts;
             assert defaultModuleService.restartIfChanged;
+            assert !(defaultModuleService.stopIfChanged);
             assert !(defaultModuleService.reloadIfChanged);
-            assert builtins.length defaultModuleService.reloadTriggers == 1;
+            assert defaultModuleService.reloadTriggers == [ ];
+            assert builtins.length defaultModuleService.restartTriggers == 1;
             assert defaultModuleService.unitConfig.X-BrowserTTY-EnvironmentPolicy == "inherit-user-v1";
             assert defaultModuleService.serviceConfig.ExecStart == "/run/current-system/sw/bin/browser-tty-supervisor";
+            assert defaultModuleService.serviceConfig.RestartKillSignal == "SIGUSR2";
             assert defaultModuleServiceEnvironment.HOST == "127.0.0.1";
             assert defaultModuleServiceEnvironment.PORT == "0";
             assert !(defaultModuleServiceEnvironment ? PATH);
@@ -798,6 +801,8 @@
               grep -Fx 'Environment=HOST=127.0.0.1' \
                 "$package/share/systemd/user/browser-tty.service"
               grep -Fx 'Environment=PORT=0' \
+                "$package/share/systemd/user/browser-tty.service"
+              grep -Fx 'RestartKillSignal=SIGUSR2' \
                 "$package/share/systemd/user/browser-tty.service"
               ! grep -F 'BROWSER_TTY_TOKEN' \
                 "$package/share/systemd/user/browser-tty.service"
@@ -978,9 +983,10 @@
               machine.wait_until_succeeds("test $(systemctl --machine=terminal@ --user is-active browser-tty.service) = active; test $(systemctl --machine=terminal@ --user show browser-tty.service -p MainPID --value) != $(sed -n 5p /tmp/browser-tty-before-supervisor-crash)")
               machine.wait_until_succeeds("endpoint=/run/user/1000/browser-tty/endpoint.json; test $(jq -r .pid $endpoint) != $(sed -n 1p /tmp/browser-tty-before-supervisor-crash)")
               machine.succeed("endpoint=/run/user/1000/browser-tty/endpoint.json; test $(jq -r .port $endpoint) = $(sed -n 2p /tmp/browser-tty-before-supervisor-crash); test $(jq -r .token $endpoint) = $(sed -n 3p /tmp/browser-tty-before-supervisor-crash); test $(jq -r .nonce $endpoint) = $(sed -n 4p /tmp/browser-tty-before-supervisor-crash)")
-              machine.succeed("endpoint=/run/user/1000/browser-tty/endpoint.json; jq -r '.token, .nonce' $endpoint > /tmp/browser-tty-before-direct-restart")
+              machine.succeed("endpoint=/run/user/1000/browser-tty/endpoint.json; jq -r '.pid, .port, .token, .nonce' $endpoint > /tmp/browser-tty-before-direct-restart")
               machine.succeed("systemctl --machine=terminal@ --user restart browser-tty.service")
-              machine.wait_until_succeeds("endpoint=/run/user/1000/browser-tty/endpoint.json; test -s $endpoint; test $(jq -r .token $endpoint) != $(sed -n 1p /tmp/browser-tty-before-direct-restart); test $(jq -r .nonce $endpoint) != $(sed -n 2p /tmp/browser-tty-before-direct-restart)", timeout=10)
+              machine.wait_until_succeeds("endpoint=/run/user/1000/browser-tty/endpoint.json; test -s $endpoint; test $(jq -r .pid $endpoint) != $(sed -n 1p /tmp/browser-tty-before-direct-restart)", timeout=10)
+              machine.succeed("endpoint=/run/user/1000/browser-tty/endpoint.json; test $(jq -r .port $endpoint) = $(sed -n 2p /tmp/browser-tty-before-direct-restart); test $(jq -r .token $endpoint) = $(sed -n 3p /tmp/browser-tty-before-direct-restart); test $(jq -r .nonce $endpoint) = $(sed -n 4p /tmp/browser-tty-before-direct-restart)")
               machine.succeed("endpoint=/run/user/1000/browser-tty/endpoint.json; jq -r '.token, .nonce' $endpoint > /tmp/browser-tty-before-stop")
               machine.succeed("systemctl --machine=terminal@ --user stop browser-tty.service")
               machine.wait_until_succeeds("test ! -e /run/user/1000/browser-tty", timeout=10)

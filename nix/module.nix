@@ -195,10 +195,14 @@ in
       description = "Browser terminal service";
       documentation = [ "https://github.com/hermetic-foundation/browser-tty" ];
       after = [ "graphical-session-pre.target" ];
-      # Package-only upgrades can replace the gateway without disrupting live
-      # session workers. Changes to the unit's environment or execution policy
-      # restart the supervisor so it cannot retain stale inherited state.
-      reloadTriggers = [ cfg.package ];
+      # Upgrade the supervisor as well as the gateway so lifecycle fixes take
+      # effect immediately. Its managed restart preserves the browser origin
+      # and live session workers.
+      restartTriggers = [ cfg.package ];
+      # NixOS must issue RestartUnit after loading the new unit. A stop/start
+      # transition would use the old unit's signal policy and defeat the
+      # compatibility handoff on the first upgrade.
+      stopIfChanged = false;
       # The stable /etc/xdg path is watched for ordinary declarative edits, but
       # switching between an absent user-starter policy and a system layer must
       # also replace the gateway so first-start initialization runs. This
@@ -238,6 +242,10 @@ in
         RuntimeDirectoryMode = "0700";
         RuntimeDirectoryPreserve = "restart";
         KillMode = "mixed";
+        # The previous supervisor did not handle SIGUSR2, so the first upgrade
+        # leaves its recovery document intact. Current supervisors handle it as
+        # a graceful, endpoint-preserving restart.
+        RestartKillSignal = "SIGUSR2";
         TimeoutStopSec = "10s";
         Restart = "always";
         RestartSec = "1s";

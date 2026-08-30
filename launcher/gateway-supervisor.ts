@@ -20,10 +20,14 @@ const gatewayCommand = requiredEnvironment("BROWSER_TTY_GATEWAY_COMMAND");
 const runtimeDirectory = requiredEnvironment("BROWSER_TTY_RUNTIME_DIR");
 const endpointPath = join(runtimeDirectory, "endpoint.json");
 const recoveryPath = join(runtimeDirectory, "supervisor-endpoint.json");
+const managedRuntimeDirectory = (process.env.RUNTIME_DIRECTORY ?? "")
+  .split(":")
+  .includes(runtimeDirectory);
 
 let child: ChildProcess | undefined;
 let stopping = false;
 let replacing = false;
+let retainRecoveryWhenStopping = false;
 let preservedEndpoint: EndpointState | undefined;
 let recoveryOperations: Promise<void> = Promise.resolve();
 
@@ -85,11 +89,14 @@ function serializeRecoveryOperation<T>(
   return result;
 }
 
-function preserveEndpoint(endpoint: EndpointState): Promise<void> {
+function preserveEndpoint(
+  endpoint: EndpointState,
+  duringShutdown = false,
+): Promise<void> {
   return serializeRecoveryOperation(async () => {
-    if (stopping) return;
-    preservedEndpoint = endpoint;
+    if (stopping && !duringShutdown) return;
     await writeRecoveryEndpoint(endpoint);
+    preservedEndpoint = endpoint;
   });
 }
 
@@ -183,7 +190,8 @@ async function handleGatewayExit(
   if (child === gateway) child = undefined;
   if (stopping) {
     try {
-      await clearRecoveryEndpoint();
+      if (retainRecoveryWhenStopping) await recoveryOperations;
+      else await clearRecoveryEndpoint();
       process.exit(code ?? (signal === null ? 1 : 0));
     } catch (error) {
       reportSupervisorError("cleanup failed", error);
@@ -220,20 +228,55 @@ async function replaceGateway(): Promise<void> {
   target.kill("SIGTERM");
 }
 
-function stop(signal: NodeJS.Signals): void {
+async function stop(
+  signal: NodeJS.Signals,
+  retainRecovery: boolean,
+): Promise<void> {
   if (stopping) return;
   stopping = true;
-  if (child !== undefined) {
-    child.kill(signal);
+  retainRecoveryWhenStopping = retainRecovery;
+  const target = child;
+  if (target !== undefined) {
+    let gatewaySignal = signal;
+    if (retainRecovery) {
+      try {
+        const endpoint = await readPrivateEndpoint(endpointPath);
+        if (endpoint !== undefined && endpoint.pid === target.pid) {
+          await preserveEndpoint(endpoint, true);
+        } else {
+          await recoveryOperations;
+        }
+        const recovery = await readPrivateEndpoint(recoveryPath);
+        if (
+          recovery === undefined ||
+          recovery.pid !== target.pid ||
+          (endpoint !== undefined &&
+            (recovery.host !== endpoint.host ||
+              recovery.port !== endpoint.port ||
+              recovery.token !== endpoint.token ||
+              recovery.nonce !== endpoint.nonce))
+        ) {
+          throw new Error("no durable endpoint is available for restart");
+        }
+      } catch (error) {
+        reportSupervisorError("restart state update failed", error);
+        // A hard gateway stop deliberately leaves endpoint.json and its stale
+        // lock behind. The replacement supervisor can validate and reclaim
+        // that state even when the dedicated recovery write is unavailable.
+        gatewaySignal = "SIGKILL";
+      }
+    }
+    if (child === target) target.kill(gatewaySignal);
     return;
   }
-  void clearRecoveryEndpoint().then(
-    () => process.exit(0),
-    (error: unknown) => {
-      reportSupervisorError("cleanup failed", error);
-      process.exit(1);
-    },
-  );
+  try {
+    if (retainRecovery) await recoveryOperations;
+    else await clearRecoveryEndpoint();
+    process.exit(0);
+  } catch (error) {
+    reportSupervisorError("cleanup failed", error);
+    process.exit(1);
+  }
 }
 
 process.on("SIGHUP", () => {
@@ -241,8 +284,21 @@ process.on("SIGHUP", () => {
     reportSupervisorError("reload failed", error),
   );
 });
-process.once("SIGINT", () => stop("SIGINT"));
-process.once("SIGTERM", () => stop("SIGTERM"));
+// SIGTERM is a true service stop and removes discovery state immediately.
+process.once("SIGTERM", () => {
+  void stop("SIGTERM", false);
+});
+// RestartKillSignal uses a signal the pre-handoff supervisor did not handle.
+// During the first upgrade that process exits without deleting its recovery
+// document; current supervisors turn the same signal into a graceful gateway
+// handoff when systemd owns the runtime directory.
+process.once("SIGUSR2", () => {
+  void stop("SIGTERM", managedRuntimeDirectory);
+});
+// SIGINT remains an explicit standalone shutdown with immediate state cleanup.
+process.once("SIGINT", () => {
+  void stop("SIGINT", false);
+});
 void (async () => {
   const endpoint =
     (await readPrivateEndpoint(endpointPath)) ??

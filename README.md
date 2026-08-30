@@ -617,15 +617,17 @@ before the rebuild retains its existing environment.
 ### Discovery and local security
 
 The user service starts a small supervisor which lets the kernel choose a free
-`127.0.0.1` port for the first gateway. NixOS reloads that supervisor when a
-changed generation is activated; it replaces only the gateway and preserves
-the selected port and browser capability, so loaded pages reconnect to the
-same origin without a fixed port. The gateway creates
+`127.0.0.1` port for the first gateway. Package and unit updates replace the
+supervisor through a managed handoff whose private recovery document survives
+the restart. Explicit gateway reloads use the same endpoint. Both paths
+preserve the port and browser capability, so loaded pages reconnect to the same
+origin without a fixed port. The gateway creates
 `$XDG_RUNTIME_DIR/browser-tty` with mode `0700`, holds an exclusive service
 lock, and atomically replaces a mode-`0600` `endpoint.json` after listening.
 The document contains the loopback address, port, gateway PID, random startup
-nonce, and a 256-bit URL-safe token. An explicit service restart creates a new
-endpoint; a declarative rebuild uses the lossless reload path.
+nonce, and a 256-bit URL-safe token. An explicit service restart preserves that
+endpoint so loaded clients recover; stopping and later starting the service
+removes the runtime directory and creates fresh credentials.
 
 The launcher rejects malformed, oversized, non-private, wrong-owner, stale-PID,
 or unhealthy endpoint state. Its health probe must present both the token and
@@ -661,7 +663,9 @@ generated cookie is embedded in the Nix store or systemd unit.
 The endpoint file is intentionally a capability: any process already running
 as the same Unix user can read that user's files and control that user's shell.
 Other users cannot traverse the private runtime directory. The endpoint file
-is removed during gateway shutdown; stale locks and discovery documents are
+is removed during gateway shutdown. A mode-`0600` recovery document is retained
+only inside the systemd-managed runtime directory across a restart; systemd
+removes that directory on a true stop. Stale locks and discovery documents are
 recovered only after their recorded process is no longer alive. The service
 never binds `0.0.0.0`, `[::]`, or a fixed port in desktop mode.
 
