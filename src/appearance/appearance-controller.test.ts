@@ -329,7 +329,6 @@ interface Harness {
   readonly document: FakeDocument;
   readonly errors: unknown[];
   readonly host: FakeHost;
-  readonly profileControlHidden: unknown[];
   readonly programFrame: FakeProgramFrame;
   readonly root: FakeElement;
   readonly select: FakeSelect;
@@ -362,7 +361,6 @@ function harness(
   const createdFaces: FakeFace[] = [];
   const applied: AppliedAppearance[] = [];
   const errors: unknown[] = [];
-  const profileControlHidden: unknown[] = [];
   const appearanceClient: AppearanceClientPlatform = {
     baseUrl: "http://127.0.0.1:3000/",
     fetch: async () => new Response(JSON.stringify(initial), { status: 200 }),
@@ -413,7 +411,6 @@ function harness(
       background,
       font,
       profileStorage: storage,
-      onProfileControlHidden: () => profileControlHidden.push(true),
       onError: (error) => errors.push(error),
     },
   );
@@ -426,7 +423,6 @@ function harness(
     document,
     errors,
     host,
-    profileControlHidden,
     programFrame,
     root,
     select,
@@ -479,6 +475,7 @@ describe("AppearanceController", () => {
     expect(state.root.dataset.appearanceRevision).toBe("a".repeat(64));
     expect(state.root.dataset.appearanceProfile).toBe("default");
     expect(state.control.hidden).toBe(false);
+    expect(state.select.disabled).toBe(false);
     expect(state.select.children.map(({ value, textContent }) => [value, textContent])).toEqual([
       ["default", "Default"],
       ["light", "Paper Light"],
@@ -567,8 +564,9 @@ describe("AppearanceController", () => {
     state.stream.send(rawCatalog("c", [defaultProfile]));
     await settle();
     expect(state.controller.selectedProfileId()).toBe("default");
-    expect(state.control.hidden).toBe(true);
-    expect(state.profileControlHidden).toEqual([true]);
+    expect(state.control.hidden).toBe(false);
+    expect(state.select.disabled).toBe(false);
+    expect(state.document.activeElement).toBe(state.select);
     expect(state.status.textContent).toContain("no longer available");
   });
 

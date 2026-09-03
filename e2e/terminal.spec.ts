@@ -1234,10 +1234,17 @@ test("leaves clipboard shortcuts native in external controls", async ({
 test("routes modified keys only in terminal passthrough", async ({ page }) => {
   const inputFrames = recordPtyInputFrames(page);
   const { input, terminal } = await openTerminal(page);
+  const passthroughToggle = page.getByTestId("passthrough-toggle");
   await observeKeydowns(page);
   await sendCommand(page, input, "keyboard-on");
   await expect(terminal).toContainText("KEYBOARD_ON_READY");
   await input.focus();
+
+  await expect(passthroughToggle).toBeVisible();
+  await expect(passthroughToggle).toBeEnabled();
+  await expect(passthroughToggle).toHaveAccessibleName(
+    "Enter terminal passthrough mode",
+  );
 
   await page.keyboard.press("Control+Enter");
   await page.keyboard.press("Alt+Enter");
@@ -1251,6 +1258,9 @@ test("routes modified keys only in terminal passthrough", async ({ page }) => {
   const framesBeforeEntry = inputFrames.length;
   await page.keyboard.press(PASSTHROUGH_TOGGLE);
   await expect(page.getByTestId("passthrough-indicator")).toBeVisible();
+  await expect(passthroughToggle).toHaveAccessibleName(
+    "Exit terminal passthrough mode",
+  );
   await expect(page.getByTestId("passthrough-indicator")).toContainText(
     "Terminal passthrough active",
   );
@@ -1400,11 +1410,14 @@ test("routes modified keys only in terminal passthrough", async ({ page }) => {
   await page.keyboard.press(PASSTHROUGH_TOGGLE);
   await expect(page.getByTestId("passthrough-indicator")).toBeVisible();
   const framesBeforeClickExit = inputFrames.length;
-  await page.getByTestId("passthrough-exit").click();
+  await passthroughToggle.click();
   await expect(page.getByTestId("passthrough-indicator")).toBeHidden();
   await expect(terminal).toHaveAttribute("data-keyboard-mode", "browser");
   await expect(page.getByTestId("passthrough-announcement")).toHaveText(
-    "Browser shortcut mode active.",
+    "Terminal passthrough mode inactive.",
+  );
+  await expect(passthroughToggle).toHaveAccessibleName(
+    "Enter terminal passthrough mode",
   );
   await expect(input).toBeFocused();
   await page.waitForTimeout(50);

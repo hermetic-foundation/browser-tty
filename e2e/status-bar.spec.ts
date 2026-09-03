@@ -125,6 +125,7 @@ test("consolidates status and controls into one named non-overlapping bar", asyn
     "appearance-profile-status",
     "keyboard-mode-status",
     "passthrough-indicator",
+    "passthrough-toggle",
     "passthrough-announcement",
   ]) {
     const element = page.getByTestId(testId);
@@ -141,7 +142,24 @@ test("consolidates status and controls into one named non-overlapping bar", asyn
   await expect(terminalPage.connection).toHaveAttribute("aria-atomic", "true");
   await expect(terminalPage.sessionContext).toHaveAttribute(
     "aria-label",
-    /Shell: .+ · PID: \d+ · Directory:/u,
+    /^PID: \d+$/u,
+  );
+  await expect(page.getByTestId("session-pid")).toHaveText(/^PID \d+$/u);
+  await expect(page.getByTestId("session-shell")).toHaveCount(0);
+  await expect(page.getByTestId("session-location")).toHaveCount(0);
+  await expect(terminalPage.bar).not.toContainText("Browser keys");
+  await expect(page.locator(".keyboard-mode-browser")).toHaveCount(0);
+  const profileControl = page.getByTestId("appearance-profile-control");
+  const profileSelect = page.getByTestId("appearance-profile-select");
+  await expect(profileControl).toBeVisible();
+  await expect(profileSelect).toBeEnabled();
+  await expect(profileSelect).toHaveValue("default");
+  await expect(profileSelect.locator("option:checked")).toHaveText("Default");
+  const passthroughToggle = page.getByTestId("passthrough-toggle");
+  await expect(passthroughToggle).toBeVisible();
+  await expect(passthroughToggle).toBeEnabled();
+  await expect(passthroughToggle).toHaveAccessibleName(
+    "Enter terminal passthrough mode",
   );
   await expect(page.getByTestId("paste-status")).toHaveAttribute(
     "aria-atomic",
@@ -183,13 +201,12 @@ test("consolidates status and controls into one named non-overlapping bar", asyn
   await expect(terminalPage.input).toBeFocused();
 });
 
-test("shows shell, PID, directory, and application title without resizing the PTY", async ({
+test("shows PID and application title while keeping the directory in the tab title", async ({
   page,
 }) => {
   await page.setViewportSize({ width: 1_280, height: 720 });
   const terminalPage = await openTerminal(page);
-  const sessionShell = page.getByTestId("session-shell");
-  const sessionLocation = page.getByTestId("session-location");
+  const sessionPid = page.getByTestId("session-pid");
   const sessionTitle = page.getByTestId("session-title");
 
   await sendCommand(page, terminalPage.input, "identity");
@@ -203,20 +220,22 @@ test("shows shell, PID, directory, and application title without resizing the PT
   const cwd = /PTY_CWD:(\/.*)$/u.exec((await cwdRow.innerText()).trimEnd())?.[1];
   expect(pid).toBeDefined();
   expect(cwd).toBeDefined();
-  await expect(sessionShell).toContainText(new RegExp(`node · ${pid}$`, "u"));
+  await expect(sessionPid).toHaveText(`PID ${pid}`);
+  await expect(terminalPage.sessionContext).toHaveText(`PID ${pid}`);
   await expect(terminalPage.sessionContext).toHaveAttribute(
     "aria-label",
-    new RegExp(`PID: ${pid}`, "u"),
+    `PID: ${pid}`,
   );
-  await expect(sessionLocation).toHaveAttribute("title", cwd ?? "");
+  await expect(page.getByTestId("session-shell")).toHaveCount(0);
+  await expect(page.getByTestId("session-location")).toHaveCount(0);
 
   await sendCommand(page, terminalPage.input, "dimensions");
   await expect(terminalPage.terminal).toContainText(/PTY_DIMENSIONS:\d+x\d+/u);
   const baseline = await stableLayout(terminalPage);
 
   await sendCommand(page, terminalPage.input, "chdir /tmp");
-  await expect(sessionLocation).toHaveText("tmp");
-  await expect(sessionLocation).toHaveAttribute("title", "/tmp");
+  await expect(page).toHaveTitle("tmp");
+  await expect(terminalPage.sessionContext).toHaveText(`PID ${pid}`);
   await expectStableLayout(page, terminalPage, baseline);
 
   await sendCommand(page, terminalPage.input, "osc-title");
@@ -264,9 +283,13 @@ test("shows shell, PID, directory, and application title without resizing the PT
   await expect(terminalPage.connection).toContainText(/^Connected/u, {
     timeout: 15_000,
   });
-  await expect(sessionShell).toContainText(new RegExp(`· ${pid}$`, "u"));
-  await expect(sessionLocation).toHaveAttribute("title", "/tmp");
+  await expect(sessionPid).toHaveText(`PID ${pid}`);
+  await expect(page).toHaveTitle("tmp");
   await expect(sessionTitle).toContainText("APPLICATION_TITLE");
+  await expect(terminalPage.sessionContext).toHaveAttribute(
+    "aria-label",
+    `PID: ${pid} · Application title: APPLICATION_TITLE`,
+  );
   await expectStableLayout(page, terminalPage, baseline);
 });
 
@@ -275,116 +298,131 @@ test("keeps every visible item in one responsive bar slice without viewport over
 }) => {
   await page.setViewportSize({ width: 1_280, height: 720 });
   const terminalPage = await openTerminal(page);
-  await page.getByTestId("appearance-profile-control").evaluate((control) => {
-    const select = control.querySelector<HTMLSelectElement>("select");
-    if (select === null) throw new Error("The appearance selector is missing");
-    control.hidden = false;
-    select.disabled = false;
-  });
-  await page.keyboard.press(PASSTHROUGH_TOGGLE);
-  await expect(page.getByTestId("passthrough-indicator")).toBeVisible();
-
+  const profileControl = page.getByTestId("appearance-profile-control");
+  const profileSelect = page.getByTestId("appearance-profile-select");
+  await expect(profileControl).toBeVisible();
+  await expect(profileSelect).toBeEnabled();
+  await expect(profileSelect).toHaveValue("default");
   let expectedHeight: number | undefined;
-  for (const viewport of [
-    { width: 1_280, height: 720 },
-    { width: 640, height: 520 },
-    { width: 320, height: 480 },
-  ]) {
-    await page.setViewportSize(viewport);
-    await waitForLayoutFrames(page);
-    const layout = await page.evaluate(() => {
-      const bar = document.querySelector<HTMLElement>(
-        "[data-testid='terminal-status-bar']",
+  const passthroughIndicator = page.getByTestId("passthrough-indicator");
+  for (const passthroughActive of [false, true]) {
+    if (passthroughActive) {
+      await page.keyboard.press(PASSTHROUGH_TOGGLE);
+      await expect(passthroughIndicator).toBeVisible();
+    } else {
+      await expect(passthroughIndicator).toBeHidden();
+      await expect(page.getByTestId("passthrough-toggle")).toHaveText(
+        "Enter passthrough",
       );
-      const terminal = document.querySelector<HTMLElement>(
-        "[data-testid='terminal']",
-      );
-      if (bar === null || terminal === null) {
-        throw new Error("The status bar layout is unavailable");
-      }
-      const rectangle = (element: Element) => {
-        const bounds = element.getBoundingClientRect();
-        return {
-          bottom: bounds.bottom,
-          height: bounds.height,
-          left: bounds.left,
-          right: bounds.right,
-          top: bounds.top,
-          width: bounds.width,
-        };
-      };
-      const visibleItems = [
-        "connection-status",
-        "session-context",
-        "paste-status",
-        "appearance-profile-control",
-        "keyboard-mode-status",
-        "passthrough-indicator",
-      ]
-        .map((testId) =>
-          document.querySelector<HTMLElement>(`[data-testid='${testId}']`),
-        )
-        .filter((element): element is HTMLElement => {
-          if (element === null) return false;
-          const style = getComputedStyle(element);
-          return (
-            !element.hidden &&
-            style.display !== "none" &&
-            style.visibility !== "hidden" &&
-            element.getBoundingClientRect().width > 0
-          );
-        })
-        .map((element) => ({
-          id: element.dataset.testid ?? element.className,
-          ...rectangle(element),
-        }));
-      const barStyle = getComputedStyle(bar);
-      return {
-        bar: rectangle(bar),
-        barOverflowX: barStyle.overflowX,
-        barWhiteSpace: barStyle.whiteSpace,
-        bodyScrollWidth: document.body.scrollWidth,
-        documentClientWidth: document.documentElement.clientWidth,
-        documentScrollWidth: document.documentElement.scrollWidth,
-        terminal: rectangle(terminal),
-        viewportWidth: window.innerWidth,
-        visibleItems,
-      };
-    });
+    }
 
-    expectedHeight ??= layout.bar.height;
-    expect(layout.bar.height).toBeCloseTo(expectedHeight, 3);
-    expect(layout.bar.left).toBeCloseTo(0, 3);
-    expect(layout.bar.right).toBeCloseTo(layout.viewportWidth, 3);
-    expect(layout.bar.bottom).toBeCloseTo(layout.terminal.top, 3);
-    expect(layout.barWhiteSpace).toBe("nowrap");
-    expect(layout.barOverflowX).toBe("hidden");
-    expect(layout.documentScrollWidth).toBeLessThanOrEqual(
-      layout.documentClientWidth,
-    );
-    expect(layout.bodyScrollWidth).toBeLessThanOrEqual(layout.viewportWidth);
-    expect(layout.visibleItems.map(({ id }) => id)).toEqual(
-      expect.arrayContaining([
-        "connection-status",
-        "session-context",
-        "keyboard-mode-status",
-        "passthrough-indicator",
-        "appearance-profile-control",
-      ]),
-    );
-    for (const item of layout.visibleItems) {
-      expect(item.top, `${item.id} starts above the bar`).toBeGreaterThanOrEqual(
-        layout.bar.top - 0.5,
+    for (const viewport of [
+      { width: 1_280, height: 720 },
+      { width: 640, height: 520 },
+      { width: 320, height: 480 },
+    ]) {
+      await page.setViewportSize(viewport);
+      await waitForLayoutFrames(page);
+      const layout = await page.evaluate(() => {
+        const bar = document.querySelector<HTMLElement>(
+          "[data-testid='terminal-status-bar']",
+        );
+        const terminal = document.querySelector<HTMLElement>(
+          "[data-testid='terminal']",
+        );
+        if (bar === null || terminal === null) {
+          throw new Error("The status bar layout is unavailable");
+        }
+        const rectangle = (element: Element) => {
+          const bounds = element.getBoundingClientRect();
+          return {
+            bottom: bounds.bottom,
+            height: bounds.height,
+            left: bounds.left,
+            right: bounds.right,
+            top: bounds.top,
+            width: bounds.width,
+          };
+        };
+        const visibleItems = [
+          "connection-status",
+          "session-context",
+          "paste-status",
+          "appearance-profile-control",
+          "keyboard-mode-status",
+          "passthrough-indicator",
+          "passthrough-toggle",
+        ]
+          .map((testId) =>
+            document.querySelector<HTMLElement>(`[data-testid='${testId}']`),
+          )
+          .filter((element): element is HTMLElement => {
+            if (element === null) return false;
+            const style = getComputedStyle(element);
+            return (
+              !element.hidden &&
+              style.display !== "none" &&
+              style.visibility !== "hidden" &&
+              element.getBoundingClientRect().width > 0
+            );
+          })
+          .map((element) => ({
+            id: element.dataset.testid ?? element.className,
+            ...rectangle(element),
+          }));
+        const barStyle = getComputedStyle(bar);
+        return {
+          bar: rectangle(bar),
+          barOverflowX: barStyle.overflowX,
+          barWhiteSpace: barStyle.whiteSpace,
+          bodyScrollWidth: document.body.scrollWidth,
+          documentClientWidth: document.documentElement.clientWidth,
+          documentScrollWidth: document.documentElement.scrollWidth,
+          terminal: rectangle(terminal),
+          viewportWidth: window.innerWidth,
+          visibleItems,
+        };
+      });
+
+      expectedHeight ??= layout.bar.height;
+      expect(layout.bar.height).toBeCloseTo(expectedHeight, 3);
+      expect(layout.bar.left).toBeCloseTo(0, 3);
+      expect(layout.bar.right).toBeCloseTo(layout.viewportWidth, 3);
+      expect(layout.bar.bottom).toBeCloseTo(layout.terminal.top, 3);
+      expect(layout.barWhiteSpace).toBe("nowrap");
+      expect(layout.barOverflowX).toBe("hidden");
+      expect(layout.documentScrollWidth).toBeLessThanOrEqual(
+        layout.documentClientWidth,
       );
-      expect(item.bottom, `${item.id} ends below the bar`).toBeLessThanOrEqual(
-        layout.bar.bottom + 0.5,
+      expect(layout.bodyScrollWidth).toBeLessThanOrEqual(layout.viewportWidth);
+      const visibleIds = layout.visibleItems.map(({ id }) => id);
+      expect(visibleIds).toEqual(
+        expect.arrayContaining([
+          "connection-status",
+          "session-context",
+          "keyboard-mode-status",
+          "passthrough-toggle",
+          "appearance-profile-control",
+          ...(passthroughActive ? ["passthrough-indicator"] : []),
+        ]),
       );
-      expect(item.left, `${item.id} starts left of the bar`).toBeGreaterThanOrEqual(
-        layout.bar.left - 0.5,
-      );
-      expect(item.right, `${item.id} ends right of the bar`).toBeLessThanOrEqual(
-        layout.bar.right + 0.5,
-      );
+      if (!passthroughActive) {
+        expect(visibleIds).not.toContain("passthrough-indicator");
+      }
+      for (const item of layout.visibleItems) {
+        expect(item.top, `${item.id} starts above the bar`).toBeGreaterThanOrEqual(
+          layout.bar.top - 0.5,
+        );
+        expect(item.bottom, `${item.id} ends below the bar`).toBeLessThanOrEqual(
+          layout.bar.bottom + 0.5,
+        );
+        expect(item.left, `${item.id} starts left of the bar`).toBeGreaterThanOrEqual(
+          layout.bar.left - 0.5,
+        );
+        expect(item.right, `${item.id} ends right of the bar`).toBeLessThanOrEqual(
+          layout.bar.right + 0.5,
+        );
+      }
     }
   }
 });
@@ -395,28 +433,38 @@ test("keeps shortcuts and passive pointer interaction focus-safe", async ({
   const terminalPage = await openTerminal(page);
   const keyboardMode = page.getByTestId("keyboard-mode-status");
   const passthrough = page.getByTestId("passthrough-indicator");
-  const exit = page.getByRole("button", {
-    name: "Exit terminal passthrough mode",
-  });
+  const toggle = page.getByTestId("passthrough-toggle");
 
   await expect(keyboardMode).toHaveAttribute("data-mode", "browser");
   await expect(keyboardMode).toHaveAttribute(
     "aria-label",
-    "Keyboard mode: browser shortcuts",
+    "Terminal passthrough inactive",
   );
+  await expect(toggle).toBeVisible();
+  await expect(toggle).toBeEnabled();
+  await expect(toggle).toHaveAccessibleName("Enter terminal passthrough mode");
+  await expect(toggle).toHaveText("Enter passthrough");
+  await expect(toggle).toHaveAttribute(
+    "aria-keyshortcuts",
+    PASSTHROUGH_TOGGLE,
+  );
+  await expect(page.locator(".keyboard-mode-browser")).toHaveCount(0);
+  await expect(terminalPage.bar).not.toContainText("Browser keys");
   await sendCommand(page, terminalPage.input, "interrupt-wait");
   await expect(terminalPage.terminal).toContainText("PTY_INTERRUPT_READY");
-  await page.keyboard.press(PASSTHROUGH_TOGGLE);
+  await toggle.click();
   await expect(passthrough).toBeVisible();
+  await expect(toggle).toBeVisible();
+  await expect(toggle).toHaveAccessibleName("Exit terminal passthrough mode");
+  await expect(toggle).toHaveText("Exit");
   await expect(keyboardMode).toHaveAttribute("data-mode", "passthrough");
   await expect(keyboardMode).toHaveAttribute(
     "aria-label",
-    "Keyboard mode: terminal passthrough",
+    "Terminal passthrough active",
   );
   await expect(
-    page.getByRole("group", { name: "Keyboard mode: terminal passthrough" }),
+    page.getByRole("group", { name: "Terminal passthrough active" }),
   ).toBeVisible();
-  await expect(page.locator(".keyboard-mode-browser")).toBeHidden();
   await expect(page.getByTestId("passthrough-announcement")).toHaveText(
     "Terminal passthrough mode active.",
   );
@@ -424,25 +472,24 @@ test("keeps shortcuts and passive pointer interaction focus-safe", async ({
 
   const profileControl = page.getByTestId("appearance-profile-control");
   const profileSelect = page.getByTestId("appearance-profile-select");
-  await profileControl.evaluate((control) => {
-    const select = control.querySelector<HTMLSelectElement>("select");
-    if (select === null) throw new Error("The appearance selector is missing");
-    control.hidden = false;
-    select.disabled = false;
-  });
+  await expect(profileControl).toBeVisible();
+  await expect(profileSelect).toBeEnabled();
   await profileSelect.focus();
   await expect(profileSelect).toBeFocused();
   await page.keyboard.press("Control+c");
   await expect(terminalPage.terminal).toContainText("PTY_INTERRUPT:SIGINT");
   await expect(terminalPage.input).toBeFocused();
 
-  await exit.focus();
-  await expect(exit).toBeFocused();
+  await toggle.focus();
+  await expect(toggle).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(passthrough).toBeHidden();
+  await expect(toggle).toBeVisible();
+  await expect(toggle).toHaveAccessibleName("Enter terminal passthrough mode");
+  await expect(toggle).toHaveText("Enter passthrough");
   await expect(keyboardMode).toHaveAttribute("data-mode", "browser");
   await expect(page.getByTestId("passthrough-announcement")).toHaveText(
-    "Browser shortcut mode active.",
+    "Terminal passthrough mode inactive.",
   );
   await expect(terminalPage.input).toBeFocused();
 
@@ -463,21 +510,23 @@ test("honors forced colors and reduced motion throughout the bar", async ({
 }) => {
   await page.emulateMedia({ forcedColors: "active", reducedMotion: "reduce" });
   const terminalPage = await openTerminal(page);
+  const toggle = page.getByTestId("passthrough-toggle");
+  await expect(toggle).toBeVisible();
+  await expect(toggle).toHaveAccessibleName("Enter terminal passthrough mode");
   await page.keyboard.press(PASSTHROUGH_TOGGLE);
-  const exit = page.getByTestId("passthrough-exit");
-  await expect(exit).toBeVisible();
-  await exit.focus();
-  await expect(exit).toBeFocused();
+  await expect(toggle).toHaveAccessibleName("Exit terminal passthrough mode");
+  await toggle.focus();
+  await expect(toggle).toBeFocused();
 
   const rendering = await terminalPage.bar.evaluate((bar) => {
     const barStyle = getComputedStyle(bar);
     const connection = bar.querySelector<HTMLElement>(".connection-status");
-    const exitButton = bar.querySelector<HTMLElement>(".passthrough-exit");
-    if (connection === null || exitButton === null) {
+    const toggleButton = bar.querySelector<HTMLElement>(".passthrough-toggle");
+    if (connection === null || toggleButton === null) {
       throw new Error("The forced-color controls are unavailable");
     }
     const connectionMarker = getComputedStyle(connection, "::before");
-    const exitStyle = getComputedStyle(exitButton);
+    const toggleStyle = getComputedStyle(toggleButton);
     const motion = [bar, ...bar.querySelectorAll<HTMLElement>("*")].map(
       (element) => {
         const style = getComputedStyle(element);
@@ -491,13 +540,13 @@ test("honors forced colors and reduced motion throughout the bar", async ({
       backgroundColor: barStyle.backgroundColor,
       borderBottomStyle: barStyle.borderBottomStyle,
       color: barStyle.color,
-      exitOutlineStyle: exitStyle.outlineStyle,
-      exitOutlineWidth: Number.parseFloat(exitStyle.outlineWidth),
       forcedColorAdjust: barStyle.forcedColorAdjust,
       markerBorderStyle: connectionMarker.borderStyle,
       markerBoxShadow: connectionMarker.boxShadow,
       motion,
       reducedMotion: matchMedia("(prefers-reduced-motion: reduce)").matches,
+      toggleOutlineStyle: toggleStyle.outlineStyle,
+      toggleOutlineWidth: Number.parseFloat(toggleStyle.outlineWidth),
       usesForcedColors: matchMedia("(forced-colors: active)").matches,
     };
   });
@@ -510,8 +559,8 @@ test("honors forced colors and reduced motion throughout the bar", async ({
   expect(rendering.borderBottomStyle).not.toBe("none");
   expect(rendering.markerBorderStyle).toBe("solid");
   expect(rendering.markerBoxShadow).toBe("none");
-  expect(rendering.exitOutlineStyle).not.toBe("none");
-  expect(rendering.exitOutlineWidth).toBeGreaterThanOrEqual(1);
+  expect(rendering.toggleOutlineStyle).not.toBe("none");
+  expect(rendering.toggleOutlineWidth).toBeGreaterThanOrEqual(1);
   for (const motion of rendering.motion) {
     expect(motion.animationDuration).toMatch(/^(?:0s)(?:, 0s)*$/u);
     expect(motion.transitionDuration).toMatch(/^(?:0s)(?:, 0s)*$/u);
@@ -519,5 +568,7 @@ test("honors forced colors and reduced motion throughout the bar", async ({
 
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("passthrough-indicator")).toBeHidden();
+  await expect(toggle).toBeVisible();
+  await expect(toggle).toHaveAccessibleName("Enter terminal passthrough mode");
   await expect(terminalPage.input).toBeFocused();
 });

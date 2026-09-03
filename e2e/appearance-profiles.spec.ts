@@ -813,17 +813,45 @@ test.describe("named appearance profiles", () => {
     const contextMenuProfilePicker = contextMenu.getByRole("menuitem", {
       name: "Choose appearance profile…",
     });
-    await expect(control).toBeHidden();
-    await expect(terminal.profileSelect).toBeDisabled();
+    await expect(control).toBeVisible();
+    await expect(terminal.profileSelect).toBeEnabled();
+    await expect(terminal.profileSelect).toHaveValue("default");
+    await expect(terminal.profileSelect.locator("option")).toHaveCount(1);
+    await expect(terminal.profileSelect.locator("option")).toHaveText("Default");
+    await terminal.profileSelect.evaluate((element) => {
+      const select = element as HTMLSelectElement & { showPicker?: () => void };
+      Object.defineProperty(select, "showPicker", {
+        configurable: true,
+        value: () => {
+          select.dataset.testPickerOpened = String(
+            Number(select.dataset.testPickerOpened ?? "0") + 1,
+          );
+          select.dataset.testPickerFocused = String(
+            document.activeElement === select,
+          );
+        },
+      });
+    });
     await terminal.terminal.click({
       button: "right",
       position: { x: 80, y: 80 },
     });
     await expect(contextMenu).toBeVisible();
     await expect(contextMenu).toHaveAttribute("aria-label", "Terminal actions");
-    await expect(contextMenuProfilePicker).toBeDisabled();
-    await page.keyboard.press("Escape");
+    await expect(contextMenuProfilePicker).toBeEnabled();
+    await contextMenuProfilePicker.click();
     await expect(contextMenu).toBeHidden();
+    await expect(terminal.profileSelect).toBeFocused();
+    await expect(terminal.profileSelect).toHaveAttribute(
+      "data-test-picker-opened",
+      "1",
+    );
+    await expect(terminal.profileSelect).toHaveAttribute(
+      "data-test-picker-focused",
+      "true",
+    );
+    await page.keyboard.press("Escape");
+    await expect(terminal.input).toBeFocused();
     const initialRevision = await terminal.shell.getAttribute(
       "data-appearance-revision",
     );
@@ -878,20 +906,6 @@ test.describe("named appearance profiles", () => {
       "default",
     );
 
-    await terminal.profileSelect.evaluate((element) => {
-      const select = element as HTMLSelectElement & { showPicker?: () => void };
-      Object.defineProperty(select, "showPicker", {
-        configurable: true,
-        value: () => {
-          select.dataset.testPickerOpened = String(
-            Number(select.dataset.testPickerOpened ?? "0") + 1,
-          );
-          select.dataset.testPickerFocused = String(
-            document.activeElement === select,
-          );
-        },
-      });
-    });
     await terminal.input.focus();
     const beforeContextMenuPicker = inputFrames.length;
     await terminal.terminal.click({
@@ -904,7 +918,7 @@ test.describe("named appearance profiles", () => {
     await expect(terminal.profileSelect).toBeFocused();
     await expect(terminal.profileSelect).toHaveAttribute(
       "data-test-picker-opened",
-      "1",
+      "2",
     );
     await expect(terminal.profileSelect).toHaveAttribute(
       "data-test-picker-focused",
@@ -924,7 +938,7 @@ test.describe("named appearance profiles", () => {
     await expect(terminal.profileSelect).toBeFocused();
     await expect(terminal.profileSelect).toHaveAttribute(
       "data-test-picker-opened",
-      "2",
+      "3",
     );
     await page.waitForTimeout(50);
     expect(inputFrames.slice(beforeKeyboardContextMenuPicker)).toEqual([]);
@@ -938,7 +952,7 @@ test.describe("named appearance profiles", () => {
     await expect(terminal.profileSelect).toBeFocused();
     await expect(terminal.profileSelect).toHaveAttribute(
       "data-test-picker-opened",
-      "3",
+      "4",
     );
     await expect
       .poll(() =>
@@ -984,26 +998,26 @@ test.describe("named appearance profiles", () => {
     await writeConfig(DEFAULT_CONFIG);
     await waitForCatalogProfiles(request, ["default"]);
     await waitForNewRevision(terminal.shell, profileRevision);
-    await expect(control).toBeHidden();
-    const beforeStaleContextMenuPicker = inputFrames.length;
+    await expect(control).toBeVisible();
+    await expect(terminal.profileSelect).toBeEnabled();
+    await expect(terminal.profileSelect).toHaveValue("default");
+    await expect(terminal.profileSelect.locator("option")).toHaveCount(1);
+    await expect(contextMenuProfilePicker).toBeEnabled();
+    const beforeSingleProfilePicker = inputFrames.length;
     await contextMenuProfilePicker.click();
-    await expect(contextMenu).toBeVisible();
-    await expect(contextMenuProfilePicker).toBeDisabled();
-    await expect(
-      contextMenu.getByRole("menuitem", { name: "Paste", exact: true }),
-    ).toBeFocused();
+    await expect(contextMenu).toBeHidden();
+    await expect(terminal.profileSelect).toBeFocused();
     await expect(terminal.profileSelect).toHaveAttribute(
       "data-test-picker-opened",
-      "3",
+      "5",
     );
     await page.waitForTimeout(50);
-    expect(inputFrames.slice(beforeStaleContextMenuPicker)).toEqual([]);
+    expect(inputFrames.slice(beforeSingleProfilePicker)).toEqual([]);
     await page.keyboard.press("Escape");
-    await expect(contextMenu).toBeHidden();
     await expect(terminal.input).toBeFocused();
   });
 
-  test("matches native controls to light themes and returns focus when the picker disappears", async ({
+  test("matches native controls to themes and keeps the single-profile picker available", async ({
     page,
     request,
   }) => {
@@ -1052,8 +1066,10 @@ test.describe("named appearance profiles", () => {
     await expect(terminal.profileSelect).toBeFocused();
     await writeConfig(lightProfileConfig(false));
     await waitForNewRevision(terminal.shell, revision);
-    await expect(control).toBeHidden();
-    await expect(terminal.input).toBeFocused();
+    await expect(control).toBeVisible();
+    await expect(terminal.profileSelect).toBeEnabled();
+    await expect(terminal.profileSelect).toHaveValue("default");
+    await expect(terminal.profileSelect).toBeFocused();
     await expect(terminal.shell).toHaveCSS("color-scheme", "dark");
     expect((await bar.boundingBox())?.height).toBeCloseTo(baselineHeight ?? 0, 3);
     const afterText = (await terminal.terminal.textContent()) ?? "";

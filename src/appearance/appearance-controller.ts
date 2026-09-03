@@ -43,7 +43,6 @@ export interface AppearanceControllerDependencies {
   readonly background?: BackgroundPlatform;
   readonly font?: FontPlatform;
   readonly onError?: (error: unknown) => void;
-  readonly onProfileControlHidden?: () => void;
   /** `null` deliberately disables persistence; omission uses sessionStorage. */
   readonly profileStorage?: AppearanceProfileStorage | null;
 }
@@ -93,7 +92,6 @@ export class AppearanceController {
   private readonly client: AppearanceClient;
   private readonly fonts: FontManager;
   private readonly reportError: (error: unknown) => void;
-  private readonly onProfileControlHidden: (() => void) | undefined;
   private readonly storage: AppearanceProfileStorage | undefined;
   private catalog: PublicAppearanceCatalog | undefined;
   private activeFontIdentity: string | undefined;
@@ -125,7 +123,6 @@ export class AppearanceController {
       },
     );
     this.fonts = new FontManager(elements.root.ownerDocument, dependencies.font);
-    this.onProfileControlHidden = dependencies.onProfileControlHidden;
     this.storage =
       dependencies.profileStorage === null
         ? undefined
@@ -528,30 +525,23 @@ export class AppearanceController {
       option.textContent = profile.label;
       return option;
     });
-    const hideControl = catalog.profiles.length < 2;
-    const controlOwnedFocus =
-      this.elements.profileSelect.ownerDocument.activeElement ===
-      this.elements.profileSelect;
     this.elements.profileSelect.replaceChildren(...options);
     this.elements.profileSelect.value = selectedProfileId;
-    this.elements.profileControl.hidden = hideControl;
-    this.elements.profileSelect.disabled = hideControl;
-    if (hideControl && controlOwnedFocus) this.onProfileControlHidden?.();
+    this.elements.profileControl.hidden = false;
+    this.elements.profileSelect.disabled = false;
   }
 
   private setBusy(busy: boolean): void {
     if (busy) {
       this.elements.profileSelect.setAttribute("aria-busy", "true");
-      // Keep an established multi-profile picker interactive so a newer real
-      // user choice can supersede slow image/video/GPU preparation. Initial
-      // loading remains disabled because no catalog is selectable yet.
-      this.elements.profileSelect.disabled =
-        (this.catalog?.profiles.length ?? 0) < 2;
+      // Keep an established picker interactive so a newer real user choice can
+      // supersede slow image/video/GPU preparation. Initial loading remains
+      // disabled because no catalog is selectable yet.
+      this.elements.profileSelect.disabled = this.catalog === undefined;
       return;
     }
     this.elements.profileSelect.removeAttribute("aria-busy");
-    this.elements.profileSelect.disabled =
-      (this.catalog?.profiles.length ?? 0) < 2;
+    this.elements.profileSelect.disabled = this.catalog === undefined;
   }
 
   private announce(message: string): void {

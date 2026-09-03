@@ -49,17 +49,17 @@ LF line endings.
 The terminal's right-click **Copy** and **Paste** actions use the same normalized
 behavior. **Copy without formatting** and **Paste without formatting** preserve
 the clipboard text without whitespace normalization. Safe bracketed-paste
-framing still applies to both paste actions. When multiple appearance profiles
-are configured, **Choose appearance profile…** opens the same live profile
-picker from that menu.
+framing still applies to both paste actions. **Choose appearance profile…**
+opens the same live profile picker from that menu, including when only the
+implicit **Default** profile is available.
 
-Press **Ctrl+Alt+Shift+P** to enter terminal passthrough. The top status bar
-changes from **Browser keys** to **Terminal passthrough active**; modified keys
-that reach the page are then encoded for the PTY, so Ctrl+C sends an interrupt.
-Press the same shortcut again or use the bar's **Exit** button to return to
-browser shortcut mode. The toggle itself is always local and never reaches the
-PTY. Passthrough is page-local and starts off after every reload, navigation,
-new tab, and new terminal session.
+Press **Ctrl+Alt+Shift+P** or use the status bar's **Enter passthrough** button
+to enter terminal passthrough. Modified keys that reach the page are then
+encoded for the PTY, so Ctrl+C sends an interrupt. Press the same shortcut
+again or use the bar's **Exit** button to return to browser shortcut mode. The
+toggle itself is always local and never reaches the PTY. Passthrough is
+page-local and starts off after every reload, navigation, new tab, and new
+terminal session.
 
 Browser- or operating-system-reserved shortcuts that are never delivered to a
 web page cannot be forwarded even in passthrough. AltGraph remains native
@@ -67,14 +67,14 @@ layout input rather than being treated as a Ctrl+Alt terminal shortcut.
 
 ## Status bar
 
-A single fixed-height bar above the terminal keeps connection state, launch
-shell and PID, working directory, application title, transient paste feedback,
-keyboard mode, and the appearance selector in one consistent row. Status and
-control changes never float over terminal output or change the terminal grid.
-Long session details are truncated visually while their complete bounded value
-remains available to assistive technology and as a tooltip. The terminal's
-right-click menu remains contextual to the cell where it was opened and is the
-only intentional popup.
+A single fixed-height bar above the terminal keeps connection state, PID,
+optional application title, transient paste feedback, the appearance selector,
+and passthrough controls in one consistent row. The working directory appears
+in the browser title instead of the bar. Status and control changes never float
+over terminal output or change the terminal grid. Long session details are
+truncated visually while their complete bounded value remains available to
+assistive technology and as a tooltip. The terminal's right-click menu remains
+contextual to the cell where it was opened and is the only intentional popup.
 
 ## Run
 

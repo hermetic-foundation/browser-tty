@@ -369,12 +369,11 @@ textarea {
   display: none;
 }
 
-.terminal-session-shell {
+.terminal-session-pid {
   flex: 0 0 auto;
   color: var(--terminal-fg);
 }
 
-.terminal-session-location,
 .terminal-session-title {
   min-width: 0;
   overflow: hidden;
@@ -451,12 +450,9 @@ textarea {
 .keyboard-mode-status {
   display: inline-flex;
   align-items: center;
+  gap: 0.45rem;
   min-width: 0;
   color: var(--terminal-muted);
-}
-
-.keyboard-mode-status[data-mode="passthrough"] .keyboard-mode-browser {
-  display: none;
 }
 
 .passthrough-indicator {
@@ -471,27 +467,31 @@ textarea {
   display: none;
 }
 
-.keyboard-mode-browser-short,
 .passthrough-label-short,
 .passthrough-label-compact {
   display: none;
 }
 
-.passthrough-exit {
+.passthrough-toggle {
   padding: 0.22rem 0.45rem;
   border: 1px solid color-mix(in srgb, var(--terminal-color-3) 58%, transparent);
   border-radius: 999px;
-  color: inherit;
+  color: var(--terminal-fg);
   background: color-mix(in srgb, var(--terminal-color-3) 18%, transparent);
   line-height: 1;
   cursor: pointer;
 }
 
-.passthrough-exit:hover {
+.passthrough-toggle:hover:not(:disabled) {
   background: color-mix(in srgb, var(--terminal-color-3) 28%, transparent);
 }
 
-.passthrough-exit:focus-visible {
+.passthrough-toggle:disabled {
+  cursor: wait;
+  opacity: 0.72;
+}
+
+.passthrough-toggle:focus-visible {
   outline: 2px solid var(--terminal-cursor);
   outline-offset: 2px;
 }
@@ -565,14 +565,6 @@ textarea {
     width: clamp(4.75rem, 25vw, 7rem);
   }
 
-  .keyboard-mode-browser-long {
-    display: none;
-  }
-
-  .keyboard-mode-browser-short {
-    display: inline;
-  }
-
   .passthrough-label-long {
     display: none;
   }
@@ -593,6 +585,7 @@ textarea {
   }
 
   .terminal-status-controls,
+  .keyboard-mode-status,
   .passthrough-indicator {
     gap: 0.25rem;
   }
@@ -625,7 +618,7 @@ textarea {
   }
 
   .appearance-profile-control select:focus-visible,
-  .passthrough-exit:focus-visible {
+  .passthrough-toggle:focus-visible {
     outline-color: Highlight;
   }
 

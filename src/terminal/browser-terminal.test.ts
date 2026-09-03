@@ -4,7 +4,6 @@ import {
   isAppearanceProfileShortcut,
   shellQuotePath,
   terminalDocumentTitle,
-  terminalShellLabel,
 } from "./browser-terminal.js";
 
 function appearanceShortcut(
@@ -81,16 +80,6 @@ describe("terminal document title", () => {
     expect(terminalDocumentTitle("/home/user", "/home/user/")).toBe("~");
     expect(terminalDocumentTitle("/home/user/project", "/home/user")).toBe(
       "project",
-    );
-  });
-
-  it("derives a bounded, control-safe shell label for the status bar", () => {
-    expect(terminalShellLabel("/run/current-system/sw/bin/zsh")).toBe("zsh");
-    expect(terminalShellLabel("bash")).toBe("bash");
-    expect(terminalShellLabel("   ")).toBe("Shell");
-    expect(terminalShellLabel("/tmp/line\n\u202ename")).toBe("line��name");
-    expect(terminalShellLabel(`/tmp/${"a".repeat(400)}`)).toBe(
-      `${"a".repeat(255)}…`,
     );
   });
 });
