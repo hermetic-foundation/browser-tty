@@ -450,26 +450,7 @@ textarea {
 .keyboard-mode-status {
   display: inline-flex;
   align-items: center;
-  gap: 0.45rem;
   min-width: 0;
-  color: var(--terminal-muted);
-}
-
-.passthrough-indicator {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.45rem;
-  min-width: 0;
-  color: var(--terminal-fg);
-}
-
-.passthrough-indicator[hidden] {
-  display: none;
-}
-
-.passthrough-label-short,
-.passthrough-label-compact {
-  display: none;
 }
 
 .passthrough-toggle {
@@ -565,13 +546,6 @@ textarea {
     width: clamp(4.75rem, 25vw, 7rem);
   }
 
-  .passthrough-label-long {
-    display: none;
-  }
-
-  .passthrough-label-short {
-    display: inline;
-  }
 }
 
 @media (max-width: 22rem) {
@@ -584,9 +558,7 @@ textarea {
     max-width: 4.75rem;
   }
 
-  .terminal-status-controls,
-  .keyboard-mode-status,
-  .passthrough-indicator {
+  .terminal-status-controls {
     gap: 0.25rem;
   }
 
@@ -595,13 +567,6 @@ textarea {
     padding-inline: 0.25rem 1rem;
   }
 
-  .passthrough-label-short {
-    display: none;
-  }
-
-  .passthrough-label-compact {
-    display: inline;
-  }
 }
 
 @media (forced-colors: active) {

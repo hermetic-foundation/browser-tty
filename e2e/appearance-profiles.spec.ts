@@ -973,7 +973,13 @@ test.describe("named appearance profiles", () => {
     await page.keyboard.press("Escape");
     await expect(terminal.input).toBeFocused();
     await page.keyboard.press("Control+Alt+Shift+P");
-    await expect(page.getByTestId("passthrough-indicator")).toBeVisible();
+    await expect(terminal.terminal).toHaveAttribute(
+      "data-keyboard-mode",
+      "passthrough",
+    );
+    await expect(page.getByTestId("passthrough-toggle")).toHaveAccessibleName(
+      "Exit terminal passthrough mode",
+    );
     await expect(terminal.input).toBeFocused();
     const beforePassthroughShortcut = inputFrames.length;
     await page.keyboard.press("Control+Alt+Shift+A");
@@ -982,7 +988,13 @@ test.describe("named appearance profiles", () => {
       .poll(() => inputFrames.length)
       .toBeGreaterThan(beforePassthroughShortcut);
     await page.keyboard.press("Control+Alt+Shift+P");
-    await expect(page.getByTestId("passthrough-indicator")).toBeHidden();
+    await expect(terminal.terminal).toHaveAttribute(
+      "data-keyboard-mode",
+      "browser",
+    );
+    await expect(page.getByTestId("passthrough-toggle")).toHaveAccessibleName(
+      "Enter terminal passthrough mode",
+    );
 
     const profileRevision = await terminal.shell.getAttribute(
       "data-appearance-revision",

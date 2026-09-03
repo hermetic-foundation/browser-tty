@@ -129,6 +129,28 @@ async function openTerminal(
   return { input, terminal };
 }
 
+async function expectPassthroughState(
+  page: Page,
+  terminal: Locator,
+  active: boolean,
+): Promise<void> {
+  const toggle = page.getByTestId("passthrough-toggle");
+  await expect(terminal).toHaveAttribute(
+    "data-keyboard-mode",
+    active ? "passthrough" : "browser",
+  );
+  await expect(toggle).toBeVisible();
+  await expect(toggle).toBeEnabled();
+  await expect(toggle).toHaveText(
+    active ? "Exit passthrough" : "Enter passthrough",
+  );
+  await expect(toggle).toHaveAccessibleName(
+    active
+      ? "Exit terminal passthrough mode"
+      : "Enter terminal passthrough mode",
+  );
+}
+
 async function clearDebugFrames(page: Page): Promise<void> {
   await page.evaluate(() => {
     const debug = (
@@ -1043,8 +1065,7 @@ test("fulfills browser clipboard shortcuts without forwarding control keys", asy
     });
   });
 
-  await expect(terminal).toHaveAttribute("data-keyboard-mode", "browser");
-  await expect(page.getByTestId("passthrough-indicator")).toBeHidden();
+  await expectPassthroughState(page, terminal, false);
   await expect(input).toHaveAttribute(
     "aria-keyshortcuts",
     "Control+Alt+Shift+P Control+Alt+Shift+A",
@@ -1240,11 +1261,7 @@ test("routes modified keys only in terminal passthrough", async ({ page }) => {
   await expect(terminal).toContainText("KEYBOARD_ON_READY");
   await input.focus();
 
-  await expect(passthroughToggle).toBeVisible();
-  await expect(passthroughToggle).toBeEnabled();
-  await expect(passthroughToggle).toHaveAccessibleName(
-    "Enter terminal passthrough mode",
-  );
+  await expectPassthroughState(page, terminal, false);
 
   await page.keyboard.press("Control+Enter");
   await page.keyboard.press("Alt+Enter");
@@ -1257,17 +1274,7 @@ test("routes modified keys only in terminal passthrough", async ({ page }) => {
 
   const framesBeforeEntry = inputFrames.length;
   await page.keyboard.press(PASSTHROUGH_TOGGLE);
-  await expect(page.getByTestId("passthrough-indicator")).toBeVisible();
-  await expect(passthroughToggle).toHaveAccessibleName(
-    "Exit terminal passthrough mode",
-  );
-  await expect(page.getByTestId("passthrough-indicator")).toContainText(
-    "Terminal passthrough active",
-  );
-  await expect(terminal).toHaveAttribute(
-    "data-keyboard-mode",
-    "passthrough",
-  );
+  await expectPassthroughState(page, terminal, true);
   await expect(page.getByTestId("passthrough-announcement")).toHaveText(
     "Terminal passthrough mode active.",
   );
@@ -1374,8 +1381,7 @@ test("routes modified keys only in terminal passthrough", async ({ page }) => {
   await expect(terminal).toContainText("FOCUS_ON_READY");
   const framesBeforeKeyboardExit = inputFrames.length;
   await page.keyboard.press(PASSTHROUGH_TOGGLE);
-  await expect(page.getByTestId("passthrough-indicator")).toBeHidden();
-  await expect(terminal).toHaveAttribute("data-keyboard-mode", "browser");
+  await expectPassthroughState(page, terminal, false);
   await expect(page.locator("#terminal-keyboard-help")).toContainText(
     "Ctrl, Alt, and Super shortcuts stay with the browser",
   );
@@ -1408,16 +1414,12 @@ test("routes modified keys only in terminal passthrough", async ({ page }) => {
   ).toBe(true);
 
   await page.keyboard.press(PASSTHROUGH_TOGGLE);
-  await expect(page.getByTestId("passthrough-indicator")).toBeVisible();
+  await expectPassthroughState(page, terminal, true);
   const framesBeforeClickExit = inputFrames.length;
   await passthroughToggle.click();
-  await expect(page.getByTestId("passthrough-indicator")).toBeHidden();
-  await expect(terminal).toHaveAttribute("data-keyboard-mode", "browser");
+  await expectPassthroughState(page, terminal, false);
   await expect(page.getByTestId("passthrough-announcement")).toHaveText(
     "Terminal passthrough mode inactive.",
-  );
-  await expect(passthroughToggle).toHaveAccessibleName(
-    "Enter terminal passthrough mode",
   );
   await expect(input).toBeFocused();
   await page.waitForTimeout(50);
@@ -1447,7 +1449,7 @@ test("reports all keys and associated text without leaking the toggle", async ({
 
   const framesBeforeEntry = inputFrames.length;
   await page.keyboard.press(PASSTHROUGH_TOGGLE);
-  await expect(page.getByTestId("passthrough-indicator")).toBeVisible();
+  await expectPassthroughState(page, terminal, true);
   await page.waitForTimeout(50);
   expect(inputFrames.slice(framesBeforeEntry)).toEqual([]);
 
@@ -1528,8 +1530,7 @@ test("reports all keys and associated text without leaking the toggle", async ({
 
   const framesBeforeExit = inputFrames.length;
   await page.keyboard.press(PASSTHROUGH_TOGGLE);
-  await expect(page.getByTestId("passthrough-indicator")).toBeHidden();
-  await expect(terminal).toHaveAttribute("data-keyboard-mode", "browser");
+  await expectPassthroughState(page, terminal, false);
   await page.waitForTimeout(50);
   expect(inputFrames.slice(framesBeforeExit)).toEqual([]);
 });
@@ -1542,7 +1543,7 @@ test("does not persist passthrough across reload or a new session", async ({
   let { input, terminal } = await openTerminal(page);
 
   await page.keyboard.press(PASSTHROUGH_TOGGLE);
-  await expect(page.getByTestId("passthrough-indicator")).toBeVisible();
+  await expectPassthroughState(page, terminal, true);
   await page.reload();
 
   input = page.getByTestId("terminal-input");
@@ -1551,8 +1552,7 @@ test("does not persist passthrough across reload or a new session", async ({
     /connected/i,
   );
   await expect(terminal).toContainText("PTY_READY");
-  await expect(page.getByTestId("passthrough-indicator")).toBeHidden();
-  await expect(terminal).toHaveAttribute("data-keyboard-mode", "browser");
+  await expectPassthroughState(page, terminal, false);
   await observeKeydowns(page);
   await input.focus();
 
@@ -1569,22 +1569,17 @@ test("does not persist passthrough across reload or a new session", async ({
     .toMatchObject({ defaultPrevented: false });
 
   await page.keyboard.press(PASSTHROUGH_TOGGLE);
-  await expect(page.getByTestId("passthrough-indicator")).toBeVisible();
+  await expectPassthroughState(page, terminal, true);
   await page.evaluate(() => {
     window.location.hash = "keyboard-navigation";
   });
-  await expect(page.getByTestId("passthrough-indicator")).toBeHidden();
-  await expect(terminal).toHaveAttribute("data-keyboard-mode", "browser");
+  await expectPassthroughState(page, terminal, false);
   await page.keyboard.press(PASSTHROUGH_TOGGLE);
-  await expect(page.getByTestId("passthrough-indicator")).toBeVisible();
+  await expectPassthroughState(page, terminal, true);
   const opened = await context.newPage();
   try {
     const { terminal: openedTerminal } = await openTerminal(opened);
-    await expect(opened.getByTestId("passthrough-indicator")).toBeHidden();
-    await expect(openedTerminal).toHaveAttribute(
-      "data-keyboard-mode",
-      "browser",
-    );
+    await expectPassthroughState(opened, openedTerminal, false);
   } finally {
     await opened.close();
   }
@@ -1718,7 +1713,7 @@ test("copies with Ctrl-C by default and interrupts in passthrough", async ({
   await expect(terminal).not.toContainText("PTY_INTERRUPT:SIGINT");
 
   await page.keyboard.press(PASSTHROUGH_TOGGLE);
-  await expect(page.getByTestId("passthrough-indicator")).toBeVisible();
+  await expectPassthroughState(page, terminal, true);
   await expect(input).toBeFocused();
   await page.keyboard.press("Control+c");
 
@@ -2420,7 +2415,7 @@ test("keeps modified context-menu navigation browser-first until passthrough", a
   await expect(menu).toBeHidden();
   await expect(input).toBeFocused();
   await page.keyboard.press(PASSTHROUGH_TOGGLE);
-  await expect(page.getByTestId("passthrough-indicator")).toBeVisible();
+  await expectPassthroughState(page, terminal, true);
   await page.keyboard.press("Shift+F10");
   await expect(menu).toBeVisible();
 

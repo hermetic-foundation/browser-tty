@@ -124,7 +124,6 @@ test("consolidates status and controls into one named non-overlapping bar", asyn
     "appearance-profile-control",
     "appearance-profile-status",
     "keyboard-mode-status",
-    "passthrough-indicator",
     "passthrough-toggle",
     "passthrough-announcement",
   ]) {
@@ -161,6 +160,8 @@ test("consolidates status and controls into one named non-overlapping bar", asyn
   await expect(passthroughToggle).toHaveAccessibleName(
     "Enter terminal passthrough mode",
   );
+  await expect(passthroughToggle).toHaveText("Enter passthrough");
+  await expect(page.getByTestId("passthrough-indicator")).toHaveCount(0);
   await expect(page.getByTestId("paste-status")).toHaveAttribute(
     "aria-atomic",
     "true",
@@ -208,6 +209,8 @@ test("shows PID and application title while keeping the directory in the tab tit
   const terminalPage = await openTerminal(page);
   const sessionPid = page.getByTestId("session-pid");
   const sessionTitle = page.getByTestId("session-title");
+  const keyboardMode = page.getByTestId("keyboard-mode-status");
+  const passthroughToggle = page.getByTestId("passthrough-toggle");
 
   await sendCommand(page, terminalPage.input, "identity");
   await expect(terminalPage.terminal).toContainText(/PTY_PID:\d+/u);
@@ -249,10 +252,12 @@ test("shows PID and application title while keeping the directory in the tab tit
   await expectStableLayout(page, terminalPage, baseline);
 
   await page.keyboard.press(PASSTHROUGH_TOGGLE);
-  await expect(page.getByTestId("passthrough-indicator")).toBeVisible();
+  await expect(keyboardMode).toHaveAttribute("data-mode", "passthrough");
+  await expect(passthroughToggle).toHaveText("Exit passthrough");
   await expectStableLayout(page, terminalPage, baseline);
   await page.keyboard.press(PASSTHROUGH_TOGGLE);
-  await expect(page.getByTestId("passthrough-indicator")).toBeHidden();
+  await expect(keyboardMode).toHaveAttribute("data-mode", "browser");
+  await expect(passthroughToggle).toHaveText("Enter passthrough");
   await expectStableLayout(page, terminalPage, baseline);
 
   await terminalPage.input.evaluate((element) => {
@@ -304,16 +309,17 @@ test("keeps every visible item in one responsive bar slice without viewport over
   await expect(profileSelect).toBeEnabled();
   await expect(profileSelect).toHaveValue("default");
   let expectedHeight: number | undefined;
-  const passthroughIndicator = page.getByTestId("passthrough-indicator");
+  const keyboardMode = page.getByTestId("keyboard-mode-status");
+  const passthroughToggle = page.getByTestId("passthrough-toggle");
+  await expect(page.getByTestId("passthrough-indicator")).toHaveCount(0);
   for (const passthroughActive of [false, true]) {
     if (passthroughActive) {
       await page.keyboard.press(PASSTHROUGH_TOGGLE);
-      await expect(passthroughIndicator).toBeVisible();
+      await expect(keyboardMode).toHaveAttribute("data-mode", "passthrough");
+      await expect(passthroughToggle).toHaveText("Exit passthrough");
     } else {
-      await expect(passthroughIndicator).toBeHidden();
-      await expect(page.getByTestId("passthrough-toggle")).toHaveText(
-        "Enter passthrough",
-      );
+      await expect(keyboardMode).toHaveAttribute("data-mode", "browser");
+      await expect(passthroughToggle).toHaveText("Enter passthrough");
     }
 
     for (const viewport of [
@@ -350,7 +356,6 @@ test("keeps every visible item in one responsive bar slice without viewport over
           "paste-status",
           "appearance-profile-control",
           "keyboard-mode-status",
-          "passthrough-indicator",
           "passthrough-toggle",
         ]
           .map((testId) =>
@@ -403,12 +408,8 @@ test("keeps every visible item in one responsive bar slice without viewport over
           "keyboard-mode-status",
           "passthrough-toggle",
           "appearance-profile-control",
-          ...(passthroughActive ? ["passthrough-indicator"] : []),
         ]),
       );
-      if (!passthroughActive) {
-        expect(visibleIds).not.toContain("passthrough-indicator");
-      }
       for (const item of layout.visibleItems) {
         expect(item.top, `${item.id} starts above the bar`).toBeGreaterThanOrEqual(
           layout.bar.top - 0.5,
@@ -432,7 +433,6 @@ test("keeps shortcuts and passive pointer interaction focus-safe", async ({
 }) => {
   const terminalPage = await openTerminal(page);
   const keyboardMode = page.getByTestId("keyboard-mode-status");
-  const passthrough = page.getByTestId("passthrough-indicator");
   const toggle = page.getByTestId("passthrough-toggle");
 
   await expect(keyboardMode).toHaveAttribute("data-mode", "browser");
@@ -453,10 +453,9 @@ test("keeps shortcuts and passive pointer interaction focus-safe", async ({
   await sendCommand(page, terminalPage.input, "interrupt-wait");
   await expect(terminalPage.terminal).toContainText("PTY_INTERRUPT_READY");
   await toggle.click();
-  await expect(passthrough).toBeVisible();
   await expect(toggle).toBeVisible();
   await expect(toggle).toHaveAccessibleName("Exit terminal passthrough mode");
-  await expect(toggle).toHaveText("Exit");
+  await expect(toggle).toHaveText("Exit passthrough");
   await expect(keyboardMode).toHaveAttribute("data-mode", "passthrough");
   await expect(keyboardMode).toHaveAttribute(
     "aria-label",
@@ -483,7 +482,6 @@ test("keeps shortcuts and passive pointer interaction focus-safe", async ({
   await toggle.focus();
   await expect(toggle).toBeFocused();
   await page.keyboard.press("Enter");
-  await expect(passthrough).toBeHidden();
   await expect(toggle).toBeVisible();
   await expect(toggle).toHaveAccessibleName("Enter terminal passthrough mode");
   await expect(toggle).toHaveText("Enter passthrough");
@@ -515,6 +513,7 @@ test("honors forced colors and reduced motion throughout the bar", async ({
   await expect(toggle).toHaveAccessibleName("Enter terminal passthrough mode");
   await page.keyboard.press(PASSTHROUGH_TOGGLE);
   await expect(toggle).toHaveAccessibleName("Exit terminal passthrough mode");
+  await expect(toggle).toHaveText("Exit passthrough");
   await toggle.focus();
   await expect(toggle).toBeFocused();
 
@@ -567,8 +566,12 @@ test("honors forced colors and reduced motion throughout the bar", async ({
   }
 
   await page.keyboard.press("Enter");
-  await expect(page.getByTestId("passthrough-indicator")).toBeHidden();
   await expect(toggle).toBeVisible();
+  await expect(page.getByTestId("keyboard-mode-status")).toHaveAttribute(
+    "data-mode",
+    "browser",
+  );
   await expect(toggle).toHaveAccessibleName("Enter terminal passthrough mode");
+  await expect(toggle).toHaveText("Enter passthrough");
   await expect(terminalPage.input).toBeFocused();
 });

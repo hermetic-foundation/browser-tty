@@ -59,7 +59,6 @@ interface TerminalElements {
   pasteStatus: HTMLElement;
   keyboardHelp: HTMLElement;
   keyboardMode: HTMLElement;
-  passthroughIndicator: HTMLElement;
   passthroughToggle: HTMLButtonElement;
   passthroughAnnouncement: HTMLElement;
 }
@@ -172,15 +171,6 @@ function createTerminalElements(container: HTMLElement): TerminalElements {
             role="group"
             aria-label="Terminal passthrough inactive"
           >
-            <div
-              class="passthrough-indicator"
-              data-testid="passthrough-indicator"
-              hidden
-            >
-              <span class="passthrough-label-long">Terminal passthrough active</span>
-              <span class="passthrough-label-short" aria-hidden="true">Passthrough</span>
-              <span class="passthrough-label-compact" aria-hidden="true">PTY</span>
-            </div>
             <button
               class="passthrough-toggle"
               data-testid="passthrough-toggle"
@@ -275,8 +265,6 @@ function createTerminalElements(container: HTMLElement): TerminalElements {
   const keyboardMode = container.querySelector<HTMLElement>(
     ".keyboard-mode-status",
   );
-  const passthroughIndicator =
-    container.querySelector<HTMLElement>(".passthrough-indicator");
   const passthroughToggle =
     container.querySelector<HTMLButtonElement>(".passthrough-toggle");
   const passthroughAnnouncement = container.querySelector<HTMLElement>(
@@ -301,7 +289,6 @@ function createTerminalElements(container: HTMLElement): TerminalElements {
     !pasteStatus ||
     !keyboardHelp ||
     !keyboardMode ||
-    !passthroughIndicator ||
     !passthroughToggle ||
     !passthroughAnnouncement
   ) {
@@ -326,7 +313,6 @@ function createTerminalElements(container: HTMLElement): TerminalElements {
     pasteStatus,
     keyboardHelp,
     keyboardMode,
-    passthroughIndicator,
     passthroughToggle,
     passthroughAnnouncement,
   };
@@ -703,9 +689,8 @@ export class BrowserTerminal {
         ? "Terminal passthrough active"
         : "Terminal passthrough inactive",
     );
-    this.elements.passthroughIndicator.hidden = !active;
     this.elements.passthroughToggle.textContent = active
-      ? "Exit"
+      ? "Exit passthrough"
       : "Enter passthrough";
     this.elements.passthroughToggle.setAttribute(
       "aria-label",
@@ -714,7 +699,7 @@ export class BrowserTerminal {
         : "Enter terminal passthrough mode",
     );
     this.elements.keyboardHelp.textContent = active
-      ? "Terminal passthrough is active. Ctrl, Alt, and Super shortcuts are sent to the terminal. Press Ctrl+Alt+Shift+P or use the Exit button to return to browser shortcut mode."
+      ? "Terminal passthrough is active. Ctrl, Alt, and Super shortcuts are sent to the terminal. Press Ctrl+Alt+Shift+P or use the Exit passthrough button to return to browser shortcut mode."
       : "Ctrl, Alt, and Super shortcuts stay with the browser. Ctrl+C copies selected terminal text, and Ctrl or Meta plus V pastes clipboard content. Copy and paste remove trailing whitespace and a shared indentation margin by default; the context menu provides unaltered actions. Press Ctrl+Alt+Shift+P to toggle terminal passthrough. Press Ctrl+Alt+Shift+A to open the appearance profile picker.";
     this.elements.passthroughAnnouncement.textContent = active
       ? "Terminal passthrough mode active."

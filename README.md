@@ -56,10 +56,10 @@ implicit **Default** profile is available.
 Press **Ctrl+Alt+Shift+P** or use the status bar's **Enter passthrough** button
 to enter terminal passthrough. Modified keys that reach the page are then
 encoded for the PTY, so Ctrl+C sends an interrupt. Press the same shortcut
-again or use the bar's **Exit** button to return to browser shortcut mode. The
-toggle itself is always local and never reaches the PTY. Passthrough is
-page-local and starts off after every reload, navigation, new tab, and new
-terminal session.
+again or use the bar's **Exit passthrough** button to return to browser shortcut
+mode. The single Enter/Exit control is always local and never reaches the PTY.
+Passthrough is page-local and starts off after every reload, navigation, new
+tab, and new terminal session.
 
 Browser- or operating-system-reserved shortcuts that are never delivered to a
 web page cannot be forwarded even in passthrough. AltGraph remains native

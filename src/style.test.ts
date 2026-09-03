@@ -52,7 +52,7 @@ describe("terminal cell and cursor styling", () => {
       /\.appearance-profile-control\[hidden\]\s*\{[^}]*display:\s*none;/s,
     );
     expect(stylesheet).not.toMatch(
-      /\.(?:connection-status|paste-status|passthrough-indicator|appearance-profile-control)\s*\{[^}]*(?:position:\s*(?:absolute|fixed)|backdrop-filter|box-shadow)/s,
+      /\.(?:connection-status|paste-status|passthrough-toggle|appearance-profile-control)\s*\{[^}]*(?:position:\s*(?:absolute|fixed)|backdrop-filter|box-shadow)/s,
     );
   });
 
@@ -71,7 +71,7 @@ describe("terminal cell and cursor styling", () => {
     )?.[0];
     expect(forcedColors).toContain(".terminal-status-bar");
     expect(forcedColors).not.toMatch(
-      /(?:connection-status|passthrough-indicator)[^{]*\{[^}]*forced-color-adjust:\s*none/s,
+      /(?:connection-status|passthrough-toggle)[^{]*\{[^}]*forced-color-adjust:\s*none/s,
     );
     expect(stylesheet).toMatch(
       /@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*?\.terminal-status-bar,[\s\S]*?animation:\s*none !important;[\s\S]*?transition:\s*none !important;/u,
