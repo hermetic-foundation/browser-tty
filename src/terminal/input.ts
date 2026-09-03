@@ -1,5 +1,6 @@
 import type { TerminalCore } from "@wterm/core";
 import {
+  normalizeClipboardText,
   TerminalContextMenu,
   terminalSelectionText,
   type TerminalClipboard,
@@ -1131,7 +1132,7 @@ export class TerminalInput {
     }
     const clipboard = event.clipboardData;
     if (clipboard === null) return;
-    const text = clipboard.getData("text/plain");
+    const text = normalizeClipboardText(clipboard.getData("text/plain"));
     const images = Array.from(clipboard.items)
       .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
       .map((item) => item.getAsFile())

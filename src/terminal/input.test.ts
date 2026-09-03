@@ -2038,7 +2038,10 @@ describe("terminal paste input", () => {
     const shortcut = keyboardEvent("v", { code: "KeyV", ctrlKey: true });
     const paste = clipboardEvent(
       "paste",
-      { getData: () => "browser clipboard", items: [] },
+      {
+        getData: () => "  browser clipboard  \n    nested\t\n  final ",
+        items: [],
+      },
       fixture.textarea,
     );
 
@@ -2048,7 +2051,7 @@ describe("terminal paste input", () => {
 
     expect(shortcut.defaultPrevented).toBe(false);
     expect(paste.defaultPrevented).toBe(true);
-    expect(fixture.sent).toEqual(["browser clipboard"]);
+    expect(fixture.sent).toEqual(["browser clipboard\n  nested\nfinal"]);
     fixture.input.destroy();
   });
 
@@ -2171,7 +2174,7 @@ describe("terminal paste input", () => {
 });
 
 describe("terminal copy input", () => {
-  it("copies normalized terminal-owned selection through the browser event", () => {
+  it("copies a dedented terminal-owned selection through the browser event", () => {
     const fixture = pointerInputFixture({ mode: 0, sgr: false, focus: false });
     const selectedNode = {} as Node;
     fixture.root.containedNodes.add(selectedNode);
@@ -2179,7 +2182,7 @@ describe("terminal copy input", () => {
       anchorNode: selectedNode,
       focusNode: selectedNode,
       isCollapsed: false,
-      toString: () => "first   \r\nsecond  ",
+      toString: () => "  first   \r\n    second  \r\n  third\t",
     } as Selection;
     const setData = vi.fn();
     const shortcut = keyboardEvent("c", { code: "KeyC", ctrlKey: true });
@@ -2191,7 +2194,10 @@ describe("terminal copy input", () => {
     expect(shortcut.defaultPrevented).toBe(false);
     expect(copy.defaultPrevented).toBe(true);
     expect(setData).toHaveBeenCalledOnce();
-    expect(setData).toHaveBeenCalledWith("text/plain", "first\nsecond");
+    expect(setData).toHaveBeenCalledWith(
+      "text/plain",
+      "first\n  second\nthird",
+    );
     expect(fixture.sent).toEqual([]);
     fixture.input.destroy();
   });

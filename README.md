@@ -40,11 +40,18 @@ unmodified keys and Shift-only terminal input continue to reach the PTY.
 Ctrl/Meta+C invokes the browser's copy command and copies selected terminal
 output instead of sending an interrupt. Ctrl/Meta+V invokes the browser's paste
 command and sends its text or images through the terminal paste path instead of
-sending a raw Ctrl+V byte.
-The terminal's right-click **Copy** and **Paste** actions provide the same
-clipboard operations without keyboard shortcuts. When multiple appearance
-profiles are configured, **Choose appearance profile…** opens the same live
-profile picker from that menu.
+sending a raw Ctrl+V byte. These default copy and paste paths remove trailing
+horizontal whitespace from every line, then remove the smallest leading
+space/tab margin present on every nonblank line. Line boundaries, blank lines,
+and indentation beyond that common margin are preserved; normalized text uses
+LF line endings.
+
+The terminal's right-click **Copy** and **Paste** actions use the same normalized
+behavior. **Copy without formatting** and **Paste without formatting** preserve
+the clipboard text without whitespace normalization. Safe bracketed-paste
+framing still applies to both paste actions. When multiple appearance profiles
+are configured, **Choose appearance profile…** opens the same live profile
+picker from that menu.
 
 Press **Ctrl+Alt+Shift+P** to enter terminal passthrough. The top status bar
 changes from **Browser keys** to **Terminal passthrough active**; modified keys

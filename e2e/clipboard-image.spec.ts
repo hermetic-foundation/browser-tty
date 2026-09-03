@@ -86,7 +86,7 @@ test("pastes a real clipboard PNG as an exact private session file", async ({
   await terminal.click({ button: "right", position: { x: 40, y: 40 } });
   await page
     .getByTestId("terminal-context-menu")
-    .getByRole("menuitem", { name: "Paste" })
+    .getByRole("menuitem", { name: "Paste", exact: true })
     .click();
   await expect(terminal).toContainText("PTY_PASTE:");
   const path = /PTY_PASTE:"'([^']+\.png)'"/.exec(

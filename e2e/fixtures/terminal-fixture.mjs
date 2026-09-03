@@ -887,6 +887,13 @@ function respond(line) {
     return;
   }
 
+  if (command === "clipboard-lines") {
+    process.stdout.write(
+      "  CLIPBOARD_ALPHA   \r\n    CLIPBOARD_BETA\t \r\n  CLIPBOARD_GAMMA  \r\n",
+    );
+    return;
+  }
+
   if (command === "mouse-1000") {
     setMouseReporting(1000);
     writeLine("MOUSE_1000_READY");

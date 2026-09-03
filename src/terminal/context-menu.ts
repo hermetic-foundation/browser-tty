@@ -14,6 +14,48 @@ type ContextMenuKey = Pick<
   "altKey" | "ctrlKey" | "key" | "metaKey"
 >;
 
+type TerminalSelection = Pick<
+  Selection,
+  "anchorNode" | "focusNode" | "isCollapsed" | "toString"
+> &
+  Partial<Pick<Selection, "getRangeAt" | "rangeCount">>;
+
+type ClipboardTextFormatting = "normalized" | "unaltered";
+
+/**
+ * Remove presentation whitespace without changing logical line boundaries.
+ *
+ * Blank lines do not constrain the margin. The smallest leading space/tab
+ * count across nonblank lines is removed from each one, preserving indentation
+ * beyond that margin. Line endings are normalized to LF so adjacent lone CR/LF
+ * separators cannot merge after a whitespace-only line is emptied.
+ */
+export function normalizeClipboardText(text: string): string {
+  const lines = text.split(/\r\n|[\r\n]/u);
+  let margin: number | undefined;
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = (lines[index] ?? "").replace(
+      /[\t\p{Zs}\uFEFF]+$/u,
+      "",
+    );
+    lines[index] = line;
+    if (line.length === 0) continue;
+    const indentation = /^[ \t]*/u.exec(line)?.[0].length ?? 0;
+    margin =
+      margin === undefined ? indentation : Math.min(margin, indentation);
+  }
+
+  if (margin !== undefined && margin > 0) {
+    for (let index = 0; index < lines.length; index += 1) {
+      const line = lines[index] ?? "";
+      if (line.length > 0) lines[index] = line.slice(margin);
+    }
+  }
+
+  return lines.join("\n");
+}
+
 export function isContextMenuNavigationKey(event: ContextMenuKey): boolean {
   if (event.altKey || event.ctrlKey || event.metaKey) return false;
   return (
@@ -25,10 +67,17 @@ export function isContextMenuNavigationKey(event: ContextMenuKey): boolean {
 
 export function terminalSelectionText(
   root: Pick<HTMLElement, "contains">,
-  selection: Pick<
-    Selection,
-    "anchorNode" | "focusNode" | "isCollapsed" | "toString"
-  > | null,
+  selection: TerminalSelection | null,
+): string | undefined {
+  const text = unalteredTerminalSelectionText(root, selection);
+  return text === undefined ? undefined : normalizeClipboardText(text);
+}
+
+/** Reconstruct visual terminal rows because absolutely positioned row nodes
+ * are flattened by Chromium's Selection.toString(). */
+export function unalteredTerminalSelectionText(
+  root: Pick<HTMLElement, "contains">,
+  selection: TerminalSelection | null,
 ): string | undefined {
   if (
     selection === null ||
@@ -41,15 +90,28 @@ export function terminalSelectionText(
     return undefined;
   }
 
-  const text = selection.toString().replaceAll("\r\n", "\n");
+  let text: string | undefined;
+  if (
+    selection.rangeCount !== undefined &&
+    selection.rangeCount > 0 &&
+    selection.getRangeAt !== undefined
+  ) {
+    try {
+      const fragment = selection.getRangeAt(0).cloneContents();
+      const rows = fragment.querySelectorAll<HTMLElement>(
+        ".terminal-row[data-row]",
+      );
+      if (rows.length > 0) {
+        text = Array.from(rows, (row) => row.textContent ?? "").join("\n");
+      }
+    } catch {
+      // A live selection can become stale while terminal rows are repainted.
+      // Its browser serialization remains the safest available fallback.
+    }
+  }
+  text ??= selection.toString();
   if (text.length === 0) return undefined;
-
-  // Terminal rows are rendered at full grid width. Browser selection can
-  // include those display-only blanks when a drag crosses row boundaries.
-  return text
-    .split("\n")
-    .map((line) => line.trimEnd())
-    .join("\n");
+  return text;
 }
 
 export interface TerminalContextMenuOptions {
@@ -67,7 +129,9 @@ export interface TerminalContextMenuOptions {
 export class TerminalContextMenu {
   private readonly menu: HTMLElement;
   private readonly copyButton: HTMLButtonElement;
+  private readonly copyWithoutFormattingButton: HTMLButtonElement;
   private readonly pasteButton: HTMLButtonElement;
+  private readonly pasteWithoutFormattingButton: HTMLButtonElement;
   private readonly appearanceButton: HTMLButtonElement;
   private readonly openNewSessionButton: HTMLButtonElement;
   private readonly newSessionButton: HTMLButtonElement;
@@ -87,7 +151,15 @@ export class TerminalContextMenu {
     this.menu.hidden = true;
 
     this.copyButton = this.makeItem("Copy", this.copy);
+    this.copyWithoutFormattingButton = this.makeItem(
+      "Copy without formatting",
+      this.copyWithoutFormatting,
+    );
     this.pasteButton = this.makeItem("Paste", this.paste);
+    this.pasteWithoutFormattingButton = this.makeItem(
+      "Paste without formatting",
+      this.pasteWithoutFormatting,
+    );
     this.appearanceButton = this.makeItem(
       "Choose appearance profile…",
       this.openAppearanceProfileSelector,
@@ -106,7 +178,9 @@ export class TerminalContextMenu {
     this.status.setAttribute("aria-live", "polite");
     this.menu.append(
       this.copyButton,
+      this.copyWithoutFormattingButton,
       this.pasteButton,
+      this.pasteWithoutFormattingButton,
       this.appearanceButton,
       this.openNewSessionButton,
       this.newSessionButton,
@@ -123,10 +197,14 @@ export class TerminalContextMenu {
   public open(clientX: number, clientY: number): void {
     if (this.destroyed) return;
     const selection = this.root.ownerDocument.getSelection();
-    this.copyButton.disabled =
+    const copyDisabled =
       this.options.clipboard === undefined ||
-      terminalSelectionText(this.root, selection) === undefined;
+      unalteredTerminalSelectionText(this.root, selection) === undefined;
+    this.copyButton.disabled = copyDisabled;
+    this.copyWithoutFormattingButton.disabled = copyDisabled;
     this.pasteButton.disabled = this.options.clipboard === undefined;
+    this.pasteWithoutFormattingButton.disabled =
+      this.options.clipboard === undefined;
     this.appearanceButton.disabled = !this.canOpenAppearanceProfileSelector();
     this.openNewSessionButton.disabled =
       this.options.onOpenNewSession === undefined;
@@ -214,12 +292,22 @@ export class TerminalContextMenu {
     }
   }
 
-  private readonly copy = async (): Promise<void> => {
+  private readonly copy = (): Promise<void> =>
+    this.copySelection("normalized", this.copyButton);
+
+  private readonly copyWithoutFormatting = (): Promise<void> =>
+    this.copySelection("unaltered", this.copyWithoutFormattingButton);
+
+  private async copySelection(
+    formatting: ClipboardTextFormatting,
+    button: HTMLButtonElement,
+  ): Promise<void> {
     const clipboard = this.options.clipboard;
-    const text = terminalSelectionText(
-      this.root,
-      this.root.ownerDocument.getSelection(),
-    );
+    const selection = this.root.ownerDocument.getSelection();
+    const text =
+      formatting === "normalized"
+        ? terminalSelectionText(this.root, selection)
+        : unalteredTerminalSelectionText(this.root, selection);
     if (clipboard === undefined || text === undefined) return;
     try {
       await clipboard.writeText(text);
@@ -227,11 +315,20 @@ export class TerminalContextMenu {
       this.options.focusTerminal();
     } catch {
       this.status.textContent = "Copy denied by the browser";
-      this.copyButton.focus({ preventScroll: true });
+      button.focus({ preventScroll: true });
     }
-  };
+  }
 
-  private readonly paste = async (): Promise<void> => {
+  private readonly paste = (): Promise<void> =>
+    this.pasteClipboard("normalized", this.pasteButton);
+
+  private readonly pasteWithoutFormatting = (): Promise<void> =>
+    this.pasteClipboard("unaltered", this.pasteWithoutFormattingButton);
+
+  private async pasteClipboard(
+    formatting: ClipboardTextFormatting,
+    button: HTMLButtonElement,
+  ): Promise<void> {
     const clipboard = this.options.clipboard;
     if (clipboard === undefined) return;
     try {
@@ -250,6 +347,7 @@ export class TerminalContextMenu {
       } else {
         text = await clipboard.readText();
       }
+      if (formatting === "normalized") text = normalizeClipboardText(text);
       if (text.length > 0 || images.length > 0) {
         await this.options.onPaste(text, images);
       }
@@ -258,9 +356,9 @@ export class TerminalContextMenu {
     } catch (error) {
       this.status.textContent =
         error instanceof Error ? error.message : "Paste denied by the browser";
-      this.pasteButton.focus({ preventScroll: true });
+      button.focus({ preventScroll: true });
     }
-  };
+  }
 
   private readonly copyNewSessionAddress = async (): Promise<void> => {
     const clipboard = this.options.clipboard;
@@ -298,7 +396,9 @@ export class TerminalContextMenu {
   private enabledItems(): HTMLButtonElement[] {
     return [
       this.copyButton,
+      this.copyWithoutFormattingButton,
       this.pasteButton,
+      this.pasteWithoutFormattingButton,
       this.appearanceButton,
       this.openNewSessionButton,
       this.newSessionButton,

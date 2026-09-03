@@ -1061,7 +1061,11 @@ test("fulfills browser clipboard shortcuts without forwarding control keys", asy
   );
 
   await input.focus();
-  await page.evaluate(() => navigator.clipboard.writeText("browser-owned paste"));
+  await page.evaluate(() =>
+    navigator.clipboard.writeText(
+      "  browser-owned paste  \n    nested\t \n  final   ",
+    ),
+  );
   const framesBeforePaste = inputFrames.length;
   await page.keyboard.press("Control+v");
   await expect
@@ -1084,10 +1088,10 @@ test("fulfills browser clipboard shortcuts without forwarding control keys", asy
     )
     .toMatchObject({ defaultPrevented: false });
   await expect(terminal).toContainText(
-    'PTY_PASTE:"browser-owned paste"',
+    'PTY_PASTE:"browser-owned paste\\n  nested\\nfinal"',
   );
   expect(inputFrames.slice(framesBeforePaste)).toEqual([
-    asciiHex("\u001b[200~browser-owned paste\u001b[201~"),
+    asciiHex("\u001b[200~browser-owned paste\n  nested\nfinal\u001b[201~"),
   ]);
   await expect(input).toHaveValue("");
 
@@ -2193,7 +2197,95 @@ test("copies selected Unicode text from the terminal context menu", async ({
     .toBe(WIDE_OUTPUT);
 });
 
-test("pastes clipboard text through bracketed paste from the context menu", async ({
+test("preserves selected terminal rows and offers normalized and unaltered copy", async ({
+  context,
+  page,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], {
+    origin: TERMINAL_ORIGIN,
+  });
+  const { input, terminal } = await openTerminal(page);
+  await sendCommand(page, input, "clipboard-lines");
+
+  const alphaRow = terminal.locator(".terminal-row", {
+    hasText: "CLIPBOARD_ALPHA",
+  });
+  const betaRow = terminal.locator(".terminal-row", {
+    hasText: "CLIPBOARD_BETA",
+  });
+  const gammaRow = terminal.locator(".terminal-row", {
+    hasText: "CLIPBOARD_GAMMA",
+  });
+  await expect(alphaRow).toHaveCount(1);
+  await expect(betaRow).toHaveCount(1);
+  await expect(gammaRow).toHaveCount(1);
+
+  const unaltered = await terminal.evaluate((root) => {
+    const markers = [
+      "  CLIPBOARD_ALPHA",
+      "    CLIPBOARD_BETA",
+      "  CLIPBOARD_GAMMA",
+    ];
+    const rows = markers.map((marker) => {
+      const row = Array.from(
+        root.querySelectorAll<HTMLElement>(".terminal-row[data-row]"),
+      ).find((candidate) => candidate.textContent?.includes(marker));
+      if (row === undefined) throw new Error(`Missing row for ${marker}`);
+      return row;
+    });
+    const pointAt = (row: HTMLElement, offset: number): [Node, number] => {
+      const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+      let remaining = offset;
+      let node: Node | null;
+      while ((node = walker.nextNode()) !== null) {
+        const length = node.textContent?.length ?? 0;
+        if (remaining <= length) return [node, remaining];
+        remaining -= length;
+      }
+      throw new Error("Selection offset exceeds terminal row text");
+    };
+    const firstText = rows[0]?.textContent ?? "";
+    const middleText = rows[1]?.textContent ?? "";
+    const lastText = rows[2]?.textContent ?? "";
+    const start = firstText.indexOf(markers[0] ?? "");
+    const end = lastText.indexOf("CLIPBOARD_GAMMA") +
+      "CLIPBOARD_GAMMA".length;
+    if (start < 0 || end < "CLIPBOARD_GAMMA".length) {
+      throw new Error("Clipboard selection markers are missing");
+    }
+    const range = document.createRange();
+    range.setStart(...pointAt(rows[0]!, start));
+    range.setEnd(...pointAt(rows[2]!, end));
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    return [firstText.slice(start), middleText, lastText.slice(0, end)].join(
+      "\n",
+    );
+  });
+
+  await page.keyboard.press("Control+c");
+  await expect
+    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+    .toBe("CLIPBOARD_ALPHA\n  CLIPBOARD_BETA\nCLIPBOARD_GAMMA");
+
+  await terminal.dispatchEvent("contextmenu", {
+    button: 2,
+    clientX: 40,
+    clientY: 40,
+  });
+  const menu = page.getByTestId("terminal-context-menu");
+  await expect(menu).toBeVisible();
+  await menu
+    .getByRole("menuitem", { name: "Copy without formatting", exact: true })
+    .click();
+  await expect
+    .poll(() => page.evaluate(() => navigator.clipboard.readText()))
+    .toBe(unaltered);
+  expect(unaltered.split("\n")).toHaveLength(3);
+});
+
+test("offers normalized and unaltered bracketed paste from the context menu", async ({
   context,
   page,
 }) => {
@@ -2201,7 +2293,8 @@ test("pastes clipboard text through bracketed paste from the context menu", asyn
     origin: TERMINAL_ORIGIN,
   });
   const { terminal } = await openTerminal(page);
-  const pastedText = "context first\nwide 界🙂 second";
+  const pastedText =
+    "  CONTEXT_FIRST  \n    wide 界🙂 second\t \n  CONTEXT_THIRD   ";
   await page.evaluate(
     (text) => navigator.clipboard.writeText(text),
     pastedText,
@@ -2210,8 +2303,30 @@ test("pastes clipboard text through bracketed paste from the context menu", asyn
   await terminal.click({ button: "right", position: { x: 40, y: 40 } });
   const menu = page.getByTestId("terminal-context-menu");
   await expect(menu).toBeVisible();
-  await menu.getByRole("menuitem", { name: "Paste" }).click();
+  await menu
+    .getByRole("menuitem", { name: "Paste", exact: true })
+    .click();
 
+  await expect(terminal).toContainText(
+    `PTY_PASTE:${JSON.stringify(
+      "CONTEXT_FIRST\n  wide 界🙂 second\nCONTEXT_THIRD",
+    )}`,
+  );
+  await expect(menu).toBeHidden();
+
+  await page.evaluate(
+    (text) => navigator.clipboard.writeText(text),
+    pastedText,
+  );
+  await terminal.dispatchEvent("contextmenu", {
+    button: 2,
+    clientX: 40,
+    clientY: 40,
+  });
+  await expect(menu).toBeVisible();
+  await menu
+    .getByRole("menuitem", { name: "Paste without formatting", exact: true })
+    .click();
   await expect(terminal).toContainText(
     `PTY_PASTE:${JSON.stringify(pastedText)}`,
   );
@@ -2251,7 +2366,9 @@ test("opens and dismisses clipboard actions from the keyboard", async ({
   await expect(
     menu.getByRole("menuitem", { name: "Copy", exact: true }),
   ).toBeDisabled();
-  await expect(menu.getByRole("menuitem", { name: "Paste" })).toBeFocused();
+  await expect(
+    menu.getByRole("menuitem", { name: "Paste", exact: true }),
+  ).toBeFocused();
 
   await page.keyboard.press("Escape");
   await expect(menu).toBeHidden();

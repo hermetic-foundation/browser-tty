@@ -990,7 +990,7 @@ test.describe("named appearance profiles", () => {
     await expect(contextMenu).toBeVisible();
     await expect(contextMenuProfilePicker).toBeDisabled();
     await expect(
-      contextMenu.getByRole("menuitem", { name: "Paste" }),
+      contextMenu.getByRole("menuitem", { name: "Paste", exact: true }),
     ).toBeFocused();
     await expect(terminal.profileSelect).toHaveAttribute(
       "data-test-picker-opened",
