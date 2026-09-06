@@ -1,3 +1,4 @@
+import { windowUrl } from "../../shared/window-url.js";
 import {
   NEW_SESSION_TICKET_FRAGMENT_KEY,
   NEW_SESSION_TICKET_ISSUE_PATH,
@@ -139,7 +140,7 @@ export async function createNewSessionAddress(
   const address =
     `${location.origin}${location.pathname}${location.search}` +
     `#${fragment.toString()}`;
-  return address;
+  return windowUrl(address);
 }
 
 export async function copyNewSessionAddress(

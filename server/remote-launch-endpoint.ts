@@ -9,7 +9,7 @@ import {
 } from "../shared/remote-access.js";
 import { NEW_SESSION_LAUNCH_QUERY_KEY } from "../shared/new-session-ticket.js";
 import { appearanceCookieHeaders } from "./appearance/auth-cookie.js";
-import { isLoopbackHost, type AccessConfig } from "./access-config.js";
+import { isAllowedOrigin, isLoopbackHost, type AccessConfig } from "./access-config.js";
 import { RemoteLaunchTicketStore } from "./remote-launch-tickets.js";
 import { hasSameOrigin } from "./websocket-policy.js";
 
@@ -71,7 +71,7 @@ export function attachRemoteLaunchEndpoint(
       runtime === undefined ||
       !isLoopbackHost(request.socket.remoteAddress ?? "") ||
       origin === undefined ||
-      !config.allowedOrigins.includes(origin) ||
+      !isAllowedOrigin(config, origin) ||
       !secretsMatch(config.token, runtime.token) ||
       !secretsMatch(bearerToken(request), runtime.token) ||
       !secretsMatch(request.header("x-browser-tty-nonce"), runtime.nonce)
@@ -89,7 +89,7 @@ export function attachRemoteLaunchEndpoint(
       return;
     }
 
-    response.status(201).json(tickets.issue(origin));
+    response.status(201).json(tickets.issue(origin, config.windowOrigin !== undefined));
   });
 
   app.post(REMOTE_LAUNCH_TICKET_REDEEM_PATH, parseJson, (request, response) => {
@@ -101,7 +101,7 @@ export function attachRemoteLaunchEndpoint(
       !config.loopback ||
       config.token === undefined ||
       origin === undefined ||
-      !config.allowedOrigins.includes(origin)
+      !isAllowedOrigin(config, origin)
     ) {
       response.status(403).type("text/plain").send("forbidden");
       return;
@@ -179,7 +179,7 @@ export function authorizeRemoteLaunchUpgrade(
   const origin = Array.isArray(request.headers.origin)
     ? undefined
     : request.headers.origin;
-  if (origin === undefined || !config.allowedOrigins.includes(origin)) {
+  if (origin === undefined || !isAllowedOrigin(config, origin)) {
     return { kind: "denied" };
   }
   return tickets.consumeLaunch(launchTokens[0], origin)

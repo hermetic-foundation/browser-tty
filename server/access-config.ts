@@ -9,6 +9,7 @@ export interface ListenAddress {
 }
 
 export interface AccessConfig {
+  readonly windowOrigin?: string;
   readonly allowedOrigins: readonly string[];
   readonly token: string | undefined;
   readonly loopback: boolean;
@@ -146,8 +147,25 @@ export function readAccessConfig(
   }
 
   return Object.freeze({
+    ...(configuredOrigins === undefined && (address.host === "127.0.0.1" || address.host === "localhost")
+      ? { windowOrigin: defaultLoopbackOrigin(address) } : {}),
     allowedOrigins: allowedOrigins ?? Object.freeze([]),
     token,
     loopback,
   });
+}
+
+/** Only our exact loopback aliases on the bound port supplement default policy.
+ * Explicit origin allowlists are never expanded. Authentication is unchanged. */
+export function isAllowedOrigin(config: Pick<AccessConfig, "allowedOrigins" | "windowOrigin">, origin: string): boolean {
+  if (config.allowedOrigins.includes(origin)) return true;
+  if (config.windowOrigin === undefined) return false;
+  try {
+    const url = new URL(origin);
+    const base = new URL(config.windowOrigin);
+    return url.origin === origin && url.protocol === "http:" && url.port === base.port &&
+      /^browser-tty-[a-f0-9]{32}\.localhost$/.test(url.hostname);
+  } catch {
+    return false;
+  }
 }

@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { AccessConfig } from "./access-config.js";
+import { isAllowedOrigin } from "./access-config.js";
 
 function singleHeader(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? undefined : value;
@@ -142,7 +143,7 @@ export function evaluateWebSocketAccess(
     return { allow: false, reason: "invalid-origin" };
   }
 
-  if (!config.allowedOrigins.includes(origin.origin)) {
+  if (!isAllowedOrigin(config, origin.origin)) {
     return { allow: false, reason: "origin-not-allowed" };
   }
 

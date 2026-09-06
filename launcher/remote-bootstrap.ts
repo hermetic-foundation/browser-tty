@@ -7,7 +7,7 @@ export const REMOTE_BOOTSTRAP_FILENAME = "launch.html";
 
 function validRemoteBrowserUrl(value: string): boolean {
   const match = new RegExp(
-    `^http://127\\.0\\.0\\.1:([1-9][0-9]{0,4})/#${REMOTE_LAUNCH_TICKET_FRAGMENT_KEY}=([A-Za-z0-9_-]{43})$`,
+    `^http://(?:127\\.0\\.0\\.1|browser-tty-[a-f0-9]{32}\\.localhost):([1-9][0-9]{0,4})/#${REMOTE_LAUNCH_TICKET_FRAGMENT_KEY}=([A-Za-z0-9_-]{43})$`,
   ).exec(value);
   if (match === null) return false;
   const port = Number(match[1]);

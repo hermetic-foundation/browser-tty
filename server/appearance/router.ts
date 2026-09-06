@@ -1,4 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
+import { isAllowedOrigin } from "../access-config.js";
 import type { Application, Request, Response } from "express";
 import {
   projectLegacyPublicAppearanceCatalog,
@@ -26,6 +27,7 @@ const LEGACY_APPEARANCE_CATALOG_ENDPOINT = "/api/v1/appearance/catalog";
 const APPEARANCE_CATALOG_ENDPOINT = "/api/v2/appearance/catalog";
 
 export interface AppearanceRouteAccess {
+  readonly windowOrigin?: string;
   readonly allowedOrigins: readonly string[];
   readonly loopback: boolean;
   readonly token: string | undefined;
@@ -104,10 +106,10 @@ function requestOriginAllowed(
 ): boolean {
   if (access.allowedOrigins.length === 0) return true;
   const origin = request.header("origin");
-  if (origin !== undefined) return access.allowedOrigins.includes(origin);
+  if (origin !== undefined) return isAllowedOrigin(access, origin);
   const host = request.header("host");
   if (host === undefined) return false;
-  return access.allowedOrigins.some((allowed) => new URL(allowed).host === host);
+  return isAllowedOrigin(access, `http://${host}`) || access.allowedOrigins.some((allowed) => new URL(allowed).host === host);
 }
 
 function requestUsesSecureOrigin(
@@ -115,7 +117,7 @@ function requestUsesSecureOrigin(
   access: AppearanceRouteAccess,
 ): boolean {
   const origin = request.header("origin");
-  if (origin !== undefined && access.allowedOrigins.includes(origin)) {
+  if (origin !== undefined && isAllowedOrigin(access, origin)) {
     return new URL(origin).protocol === "https:";
   }
   const host = request.header("host");

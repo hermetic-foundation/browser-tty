@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   AccessConfigError,
+  isAllowedOrigin,
   isLoopbackHost,
   readAccessConfig,
 } from "./access-config.js";
@@ -22,9 +23,22 @@ describe("isLoopbackHost", () => {
 });
 
 describe("readAccessConfig", () => {
+  it("allows only exact app window aliases on the bound port under default policy", () => {
+    const config = readAccessConfig({ host: "127.0.0.1", port: 3000 }, {});
+    const origin = `http://browser-tty-${"a".repeat(32)}.localhost:3000`;
+    expect(isAllowedOrigin(config, origin)).toBe(true);
+    for (const invalid of [origin + "/", origin.replace(":3000", ":3001"), origin.replace("http:", "https:"),
+      origin.replace(".localhost", ".localhost.evil.example"), origin.replace("browser-tty", "browser-nvim"),
+      origin.replace("a".repeat(32), "short")]) expect(isAllowedOrigin(config, invalid)).toBe(false);
+    const explicit = readAccessConfig({ host: "127.0.0.1", port: 3000 }, {
+      BROWSER_TTY_ALLOWED_ORIGINS: '["http://127.0.0.1:3000"]',
+    });
+    expect(isAllowedOrigin(explicit, origin)).toBe(false);
+  });
   it("defaults to the exact configured loopback HTTP origin", () => {
     expect(readAccessConfig({ host: "127.0.0.1", port: 3000 }, {})).toEqual({
       allowedOrigins: ["http://127.0.0.1:3000"],
+      windowOrigin: "http://127.0.0.1:3000",
       token: undefined,
       loopback: true,
     });

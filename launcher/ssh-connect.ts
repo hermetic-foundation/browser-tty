@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { remoteWindowUrl } from "../shared/remote-window-url.js";
 import {
   REMOTE_LAUNCH_PROTOCOL_VERSION,
-  REMOTE_LAUNCH_TICKET_FRAGMENT_KEY,
   REMOTE_LAUNCH_TICKET_PATTERN,
   type RemoteLaunchMaterial,
 } from "../shared/remote-access.js";
@@ -245,7 +245,7 @@ export function stopSshArguments(
 }
 
 export function remoteBrowserUrl(material: RemoteLaunchMaterial): string {
-  return `http://127.0.0.1:${material.port}/#${REMOTE_LAUNCH_TICKET_FRAGMENT_KEY}=${encodeURIComponent(material.ticket)}`;
+  return remoteWindowUrl(`http://127.0.0.1:${material.port}/`, material.ticket);
 }
 
 function abortError(): Error {

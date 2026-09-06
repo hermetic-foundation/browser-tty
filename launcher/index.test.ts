@@ -22,9 +22,10 @@ const endpoint: EndpointState = {
 
 describe("desktop launcher", () => {
   it("constructs a fragment-authenticated loopback URL", () => {
-    expect(endpointUrl(endpoint)).toBe(
-      `http://127.0.0.1:49152/#token=${endpoint.token}`,
-    );
+    const url = new URL(endpointUrl(endpoint));
+    expect(url.hostname).toMatch(/^browser-tty-[a-f0-9]{32}\.localhost$/);
+    expect(url.port).toBe("49152");
+    expect(url.hash).toBe(`#token=${endpoint.token}`);
   });
 
   it("does not expose the gateway bearer when the browser opener fails", async () => {
@@ -61,7 +62,8 @@ describe("desktop launcher", () => {
     await launchBrowserTerminal(dependencies);
 
     expect(dependencies.startService).toHaveBeenCalledTimes(2);
-    expect(opened).toEqual([endpointUrl(endpoint), endpointUrl(endpoint)]);
+    expect(new Set(opened).size).toBe(2);
+    for (const address of opened) expect(new URL(address).hostname).toMatch(/^browser-tty-[a-f0-9]{32}\.localhost$/);
   });
 
   it("waits through stale and unhealthy discovery state", async () => {
@@ -87,7 +89,7 @@ describe("desktop launcher", () => {
       now: () => now,
     });
     expect(readEndpoint).toHaveBeenCalledTimes(3);
-    expect(open).toHaveBeenCalledWith(endpointUrl(endpoint));
+    expect(open).toHaveBeenCalledWith(expect.stringMatching(/^http:\/\/browser-tty-[a-f0-9]{32}\.localhost:49152\/#token=/));
   });
 
   it("rejects endpoint files readable by another user", async () => {

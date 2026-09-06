@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { remoteWindowUrl } from "../shared/remote-window-url.js";
 import {
   REMOTE_LAUNCH_CAPABILITY_PATTERN,
   REMOTE_LAUNCH_TICKET_PATTERN,
@@ -81,7 +82,7 @@ export class RemoteLaunchTicketStore {
     return this.#tickets.size + this.#launches.size;
   }
 
-  public issue(origin: string): RemoteLaunchTicket {
+  public issue(origin: string, isolateWindow = false): RemoteLaunchTicket {
     if (!isCanonicalHttpOrigin(origin)) {
       throw new Error("Remote-launch scope is invalid.");
     }
@@ -90,7 +91,10 @@ export class RemoteLaunchTicketStore {
     this.#makeRoom();
     const ticket = this.#allocate(REMOTE_LAUNCH_TICKET_PATTERN);
     const expiresAt = now + this.#ttlMs;
-    this.#tickets.set(secretDigest(ticket), { expiresAt, origin });
+    this.#tickets.set(secretDigest(ticket), {
+      expiresAt,
+      origin: isolateWindow ? new URL(remoteWindowUrl(origin, ticket)).origin : origin,
+    });
     return { ticket, expiresAt };
   }
 

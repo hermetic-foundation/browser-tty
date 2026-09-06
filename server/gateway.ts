@@ -5,7 +5,8 @@ import { mkdir } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readAccessConfig } from "./access-config.js";
+import { isAllowedOrigin, readAccessConfig } from "./access-config.js";
+import { windowUrl } from "../shared/window-url.js";
 import type { AccessConfig } from "./access-config.js";
 import { appearancePathOptionsFromEnvironment } from "./appearance/cli.js";
 import { ensureDefaultUserAppearanceConfig } from "./appearance/default-config.js";
@@ -59,6 +60,22 @@ const app = express();
 let accessConfig: AccessConfig | undefined;
 
 app.disable("x-powered-by");
+app.use((request, response, next) => {
+  // A restrictive explicit allowlist wins over automatic window hosts. Keep
+  // old deployments usable without silently broadening their security policy.
+  const name = request.hostname;
+  if (request.method === "GET" && request.path === "/" && accessConfig !== undefined &&
+      /^browser-tty-[a-f0-9]{32}\.localhost$/.test(name) &&
+      !isAllowedOrigin(accessConfig, `http://${request.headers.host}`)) {
+    const legacy = `http://${host}:${address.port}`;
+    if (isAllowedOrigin(accessConfig, legacy)) {
+      response.setHeader("Cache-Control", "no-store");
+      response.redirect(307, `${legacy}${request.originalUrl}`);
+      return;
+    }
+  }
+  next();
+});
 app.use((_request, response, next) => {
   response.setHeader("X-Content-Type-Options", "nosniff");
   response.setHeader("Referrer-Policy", "no-referrer");
@@ -203,5 +220,5 @@ process.once("SIGTERM", () => shutdown(false));
 
 if (runtimeState !== undefined) await runtimeState.publish(address.port);
 if (!isShuttingDown) {
-  process.stdout.write(`browser-tty listening on http://${host}:${address.port}\n`);
+  process.stdout.write(`browser-tty listening on ${windowUrl(`http://${host}:${address.port}/`)}\n`);
 }

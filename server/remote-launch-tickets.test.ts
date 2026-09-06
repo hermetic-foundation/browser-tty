@@ -1,11 +1,26 @@
 import { describe, expect, it } from "vitest";
 import { RemoteLaunchTicketStore } from "./remote-launch-tickets.js";
+import { remoteWindowUrl } from "../shared/remote-window-url.js";
 
 function secret(index: number): string {
   return Buffer.alloc(32, index).toString("base64url");
 }
 
 describe("remote-launch tickets", () => {
+  it("binds isolated SSH tickets and capabilities to their exact window origin", () => {
+    const store = new RemoteLaunchTicketStore();
+    const base = "http://127.0.0.1:49152";
+    const first = store.issue(base, true);
+    const second = store.issue(base, true);
+    const origin = new URL(remoteWindowUrl(base, first.ticket)).origin;
+    const otherOrigin = new URL(remoteWindowUrl(base, second.ticket)).origin;
+    expect(origin).not.toBe(otherOrigin);
+    expect(store.redeem(second.ticket, origin)).toBeUndefined();
+    const capability = store.redeem(first.ticket, origin);
+    expect(capability).toBeDefined();
+    expect(store.consumeLaunch(capability?.launchToken, origin)).toBe(true);
+    expect(store.consumeLaunch(capability?.launchToken, origin)).toBe(false);
+  });
   it("binds both one-use stages to one exact origin", () => {
     let now = 1_000;
     let next = 1;

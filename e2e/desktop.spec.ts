@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { remoteWindowUrl } from "../shared/remote-window-url.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import {
   chmod,
@@ -366,7 +367,8 @@ test("desktop flow discovers, authenticates, launches, and uses an ephemeral ser
     );
     expect(launcherExit).toBe(0);
     const launchedUrl = await readFile(capturePath, "utf8");
-    expect(launchedUrl).toBe(`${origin}/#token=${endpoint.token}`);
+    expect(new URL(launchedUrl).hostname).toMatch(/^browser-tty-[a-f0-9]{32}\.localhost$/);
+    expect(new URL(launchedUrl).hash).toBe(`#token=${endpoint.token}`);
 
     const response = await page.goto(launchedUrl);
     expect(response?.ok()).toBe(true);
@@ -462,7 +464,7 @@ test("remote helper ticket opens one terminal without exposing the gateway beare
     expect(launch.ticket).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(launch.expiresAt).toBeGreaterThan(Date.now());
 
-    const address = `${origin}/#remote-launch-ticket=${launch.ticket}`;
+    const address = remoteWindowUrl(origin, launch.ticket);
     const bootstrapDirectory = await mkdtemp(join(root, "connect-"));
     await chmod(bootstrapDirectory, 0o700);
     const bootstrapUrl = await writeRemoteBootstrap(
@@ -598,7 +600,7 @@ test("one-time actions open distinct terminal sessions", async ({
       .getByRole("menuitem", { name: "Copy new session address" })
       .click();
     const copiedAddressPattern = new RegExp(
-      `^${origin.replaceAll(".", "\\.")}/#new-session-ticket=`,
+      `^http://browser-tty-[a-f0-9]{32}\\.localhost:${endpoint.port}/#new-session-ticket=`,
     );
     await expect
       .poll(() => page.evaluate(() => navigator.clipboard.readText()))

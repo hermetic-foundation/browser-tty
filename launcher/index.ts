@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { EndpointState } from "../server/runtime-state.js";
+import { windowUrl } from "../shared/window-url.js";
 import {
   probeEndpoint,
   readPrivateEndpoint,
@@ -37,7 +38,7 @@ function processExists(pid: number): boolean {
 }
 
 export function endpointUrl(endpoint: EndpointState): string {
-  return `http://${endpoint.host}:${endpoint.port}/#token=${encodeURIComponent(endpoint.token)}`;
+  return windowUrl(`http://${endpoint.host}:${endpoint.port}/#token=${encodeURIComponent(endpoint.token)}`);
 }
 
 export async function openDesktopBrowser(

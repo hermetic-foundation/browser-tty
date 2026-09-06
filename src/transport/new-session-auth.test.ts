@@ -96,9 +96,8 @@ describe("new-session browser authentication", () => {
       request,
     );
 
-    expect(address).toBe(
-      `http://127.0.0.1:49152/#${NEW_SESSION_TICKET_FRAGMENT_KEY}=${ticket}`,
-    );
+    expect(new URL(address).hostname).toMatch(/^browser-tty-[a-f0-9]{32}\.localhost$/);
+    expect(new URL(address).hash).toBe(`#${NEW_SESSION_TICKET_FRAGMENT_KEY}=${ticket}`);
     expect(address).not.toContain("s".repeat(43));
     expect(clipboard.writeText).toHaveBeenCalledWith(address);
     expect(requestInit?.headers).toEqual({

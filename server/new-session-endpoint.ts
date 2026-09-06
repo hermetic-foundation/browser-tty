@@ -6,6 +6,7 @@ import {
   NEW_SESSION_TICKET_REDEEM_PATH,
 } from "../shared/new-session-ticket.js";
 import type { AccessConfig } from "./access-config.js";
+import { isAllowedOrigin } from "./access-config.js";
 import {
   SESSION_CAPABILITY_PATTERN,
   SESSION_ID_PATTERN,
@@ -51,7 +52,7 @@ export function attachNewSessionEndpoint(
     if (
       config?.token === undefined ||
       !hasSameOrigin(request.headers) ||
-      !config.allowedOrigins.includes(request.header("origin") ?? "") ||
+      !isAllowedOrigin(config, request.header("origin") ?? "") ||
       !secretsMatch(bearerToken(request), config.token)
     ) {
       response.status(403).type("text/plain").send("forbidden");
@@ -90,7 +91,7 @@ export function attachNewSessionEndpoint(
     if (
       config?.token === undefined ||
       !hasSameOrigin(request.headers) ||
-      !config.allowedOrigins.includes(request.header("origin") ?? "")
+      !isAllowedOrigin(config, request.header("origin") ?? "")
     ) {
       response.status(403).type("text/plain").send("forbidden");
       return;

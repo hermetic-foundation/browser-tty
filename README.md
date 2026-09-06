@@ -1,5 +1,20 @@
 # browser-tty
 
+## Window-local browser zoom
+
+Desktop launches, SSH launches, and the new-session actions use distinct
+`browser-tty-<id>.localhost` hosts. Chromium/Helium key native browser zoom by
+hostname, ignoring ports; distinct hosts keep terminal windows independent
+from each other, browser-nvim, and other local apps. The browser resolves
+`.localhost` to loopback without DNS or hosts-file changes. Listening addresses,
+bearer authentication, and exact SSH ticket origin binding are unchanged.
+Reload preserves a window's zoom. Use a new launch/new-session action for an
+independent window; duplicating a URL shares its site's zoom. Legacy
+`127.0.0.1` URLs remain usable but retain shared-host zoom. Public/reverse-proxy
+URLs are not rewritten, and explicit origin allowlists are not expanded.
+An explicit loopback-only allowlist redirects new window addresses back to
+its permitted loopback URL, retaining shared zoom under that restrictive policy.
+
 `browser-tty` is a focused terminal emulator for the browser. Each page owns one
 real PTY session: there are no tabs, splits, panes, or session-management UI.
 

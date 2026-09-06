@@ -127,9 +127,8 @@ describe("SSH remote launch protocol", () => {
 
   it("constructs a ticket-only fragment on the forwarded loopback origin", () => {
     const url = remoteBrowserUrl(material);
-    expect(url).toBe(
-      `http://127.0.0.1:49152/#remote-launch-ticket=${ticket}`,
-    );
+    expect(new URL(url).hostname).toMatch(/^browser-tty-[a-f0-9]{32}\.localhost$/);
+    expect(new URL(url).hash).toBe(`#remote-launch-ticket=${ticket}`);
     expect(url).not.toContain("token=");
   });
 
@@ -289,7 +288,7 @@ describe("SSH connection lifecycle", () => {
     );
     expect(dependencies.writeBootstrap).toHaveBeenCalledWith(
       "/tmp/browser-tty-connect-test",
-      remoteBrowserUrl(material),
+      expect.stringMatching(/^http:\/\/browser-tty-[a-f0-9]{32}\.localhost:49152\/#remote-launch-ticket=/),
     );
     expect(dependencies.open).toHaveBeenCalledWith(
       bootstrapUrl,
