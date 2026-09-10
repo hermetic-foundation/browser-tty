@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
-const PASSTHROUGH_TOGGLE = "Control+Alt+Shift+P";
+const PASSTHROUGH_TOGGLE = "Control+Shift+P";
 
 interface TerminalPage {
   readonly bar: Locator;

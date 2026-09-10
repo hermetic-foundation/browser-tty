@@ -68,7 +68,7 @@ framing still applies to both paste actions. **Choose appearance profile…**
 opens the same live profile picker from that menu, including when only the
 implicit **Default** profile is available.
 
-Press **Ctrl+Alt+Shift+P** or use the status bar's **Enter passthrough** button
+Press **Ctrl+Shift+P** or use the status bar's **Enter passthrough** button
 to enter terminal passthrough. Modified keys that reach the page are then
 encoded for the PTY, so Ctrl+C sends an interrupt. Press the same shortcut
 again or use the bar's **Exit passthrough** button to return to browser shortcut

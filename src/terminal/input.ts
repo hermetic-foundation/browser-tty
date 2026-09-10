@@ -259,7 +259,7 @@ export function isPassthroughToggle(event: KeyStroke): boolean {
   return (
     event.key.toLowerCase() === "p" &&
     event.ctrlKey &&
-    event.altKey &&
+    !event.altKey &&
     !event.metaKey &&
     event.shiftKey &&
     !isAltGraph(event)

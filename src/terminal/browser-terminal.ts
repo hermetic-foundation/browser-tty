@@ -110,7 +110,7 @@ function createTerminalElements(container: HTMLElement): TerminalElements {
     <section class="terminal-shell" aria-labelledby="terminal-title">
       <h1 class="sr-only" id="terminal-title">browser-tty</h1>
       <p class="sr-only" id="terminal-keyboard-help">
-        Ctrl, Alt, and Super shortcuts stay with the browser. Ctrl+C copies selected terminal text, and Ctrl or Meta plus V pastes clipboard content. Copy and paste remove trailing whitespace and a shared indentation margin by default; the context menu provides unaltered actions. Press Ctrl+Alt+Shift+P to toggle terminal passthrough. Press Ctrl+Alt+Shift+A to open the appearance profile picker.
+        Ctrl, Alt, and Super shortcuts stay with the browser. Ctrl+C copies selected terminal text, and Ctrl or Meta plus V pastes clipboard content. Copy and paste remove trailing whitespace and a shared indentation margin by default; the context menu provides unaltered actions. Press Ctrl+Shift+P to toggle terminal passthrough. Press Ctrl+Alt+Shift+A to open the appearance profile picker.
       </p>
       <header
         class="terminal-status-bar"
@@ -176,7 +176,7 @@ function createTerminalElements(container: HTMLElement): TerminalElements {
               data-testid="passthrough-toggle"
               type="button"
               aria-label="Enter terminal passthrough mode"
-              aria-keyshortcuts="Control+Alt+Shift+P"
+              aria-keyshortcuts="Control+Shift+P"
               disabled
             >Enter passthrough</button>
           </div>
@@ -214,7 +214,7 @@ function createTerminalElements(container: HTMLElement): TerminalElements {
             data-testid="terminal-input"
             aria-label="Terminal input"
             aria-describedby="terminal-keyboard-help"
-            aria-keyshortcuts="Control+Alt+Shift+P Control+Alt+Shift+A"
+            aria-keyshortcuts="Control+Shift+P Control+Alt+Shift+A"
             autocapitalize="off"
             autocomplete="off"
             autocorrect="off"
@@ -699,8 +699,8 @@ export class BrowserTerminal {
         : "Enter terminal passthrough mode",
     );
     this.elements.keyboardHelp.textContent = active
-      ? "Terminal passthrough is active. Ctrl, Alt, and Super shortcuts are sent to the terminal. Press Ctrl+Alt+Shift+P or use the Exit passthrough button to return to browser shortcut mode."
-      : "Ctrl, Alt, and Super shortcuts stay with the browser. Ctrl+C copies selected terminal text, and Ctrl or Meta plus V pastes clipboard content. Copy and paste remove trailing whitespace and a shared indentation margin by default; the context menu provides unaltered actions. Press Ctrl+Alt+Shift+P to toggle terminal passthrough. Press Ctrl+Alt+Shift+A to open the appearance profile picker.";
+      ? "Terminal passthrough is active. Ctrl, Alt, and Super shortcuts are sent to the terminal. Press Ctrl+Shift+P or use the Exit passthrough button to return to browser shortcut mode."
+      : "Ctrl, Alt, and Super shortcuts stay with the browser. Ctrl+C copies selected terminal text, and Ctrl or Meta plus V pastes clipboard content. Copy and paste remove trailing whitespace and a shared indentation margin by default; the context menu provides unaltered actions. Press Ctrl+Shift+P to toggle terminal passthrough. Press Ctrl+Alt+Shift+A to open the appearance profile picker.";
     this.elements.passthroughAnnouncement.textContent = active
       ? "Terminal passthrough mode active."
       : "Terminal passthrough mode inactive.";

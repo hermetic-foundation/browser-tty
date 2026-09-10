@@ -13,7 +13,7 @@ const TERMINAL_ORIGIN = `http://127.0.0.1:${TERMINAL_PORT}`;
 const TERMINAL_WEBSOCKET_URL =
   `ws://127.0.0.1:${TERMINAL_PORT}/terminal?cols=80&rows=24`;
 const WIDE_OUTPUT = "PTY_UNICODE:A界B🙂C café";
-const PASSTHROUGH_TOGGLE = "Control+Alt+Shift+P";
+const PASSTHROUGH_TOGGLE = "Control+Shift+P";
 
 interface TerminalPage {
   input: Locator;
@@ -1068,7 +1068,7 @@ test("fulfills browser clipboard shortcuts without forwarding control keys", asy
   await expectPassthroughState(page, terminal, false);
   await expect(input).toHaveAttribute(
     "aria-keyshortcuts",
-    "Control+Alt+Shift+P Control+Alt+Shift+A",
+    "Control+Shift+P Control+Alt+Shift+A",
   );
   await expect(input).toHaveAttribute(
     "aria-describedby",

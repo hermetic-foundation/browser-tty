@@ -287,13 +287,17 @@ describe("terminal keyboard input", () => {
     expect(hasShortcutModifier(stroke("X", { shiftKey: true }))).toBe(false);
     expect(
       isPassthroughToggle(
-        stroke("P", { altKey: true, ctrlKey: true, shiftKey: true }),
+        stroke("P", { ctrlKey: true, shiftKey: true }),
       ),
     ).toBe(true);
     expect(
       isPassthroughToggle(
+        stroke("P", { altKey: true, ctrlKey: true, shiftKey: true }),
+      ),
+    ).toBe(false);
+    expect(
+      isPassthroughToggle(
         stroke("P", {
-          altKey: true,
           ctrlKey: true,
           metaKey: true,
           shiftKey: true,
@@ -303,7 +307,6 @@ describe("terminal keyboard input", () => {
     expect(
       isPassthroughToggle(
         stroke("P", {
-          altKey: true,
           ctrlKey: true,
           shiftKey: true,
           getModifierState: (modifier) => modifier === "AltGraph",
@@ -873,7 +876,7 @@ describe("terminal keyboard input", () => {
     fixture.textarea.dispatchEvent(browserRelease);
 
     const togglePress = keyboardEvent("P", {
-      altKey: true,
+      altKey: false,
       code: "KeyP",
       ctrlKey: true,
       shiftKey: true,
@@ -881,7 +884,7 @@ describe("terminal keyboard input", () => {
     const toggleRelease = keyboardEvent(
       "P",
       {
-        altKey: true,
+        altKey: false,
         code: "KeyP",
         ctrlKey: true,
         shiftKey: true,
@@ -1063,22 +1066,14 @@ describe("terminal keyboard input", () => {
       keyboardEvent("Control", { code: "ControlLeft", ctrlKey: true }),
     );
     fixture.textarea.dispatchEvent(
-      keyboardEvent("Alt", {
-        altKey: true,
-        code: "AltLeft",
-        ctrlKey: true,
-      }),
-    );
-    fixture.textarea.dispatchEvent(
       keyboardEvent("Shift", {
-        altKey: true,
         code: "ShiftLeft",
         ctrlKey: true,
         shiftKey: true,
       }),
     );
     const toggle = keyboardEvent("P", {
-      altKey: true,
+      altKey: false,
       code: "KeyP",
       ctrlKey: true,
       shiftKey: true,
@@ -1086,23 +1081,16 @@ describe("terminal keyboard input", () => {
     fixture.textarea.dispatchEvent(toggle);
     const shiftRelease = keyboardEvent(
       "Shift",
-      { altKey: true, code: "ShiftLeft", ctrlKey: true },
-      "keyup",
-    );
-    const altRelease = keyboardEvent(
-      "Alt",
-      { code: "AltLeft", ctrlKey: true },
+      { code: "ShiftLeft", ctrlKey: true },
       "keyup",
     );
     fixture.textarea.dispatchEvent(shiftRelease);
-    fixture.textarea.dispatchEvent(altRelease);
     fixture.textarea.dispatchEvent(
       keyboardEvent("Control", { code: "ControlLeft" }, "keyup"),
     );
 
     expect(toggle.defaultPrevented).toBe(true);
     expect(shiftRelease.defaultPrevented).toBe(true);
-    expect(altRelease.defaultPrevented).toBe(true);
     expect(fixture.input.isPassthroughMode()).toBe(false);
     expect(fixture.sent).toEqual([]);
     fixture.input.destroy();
@@ -1258,13 +1246,13 @@ describe("terminal keyboard input", () => {
       onPassthroughModeChange: (active) => changes.push(active),
     });
     const activate = keyboardEvent("P", {
-      altKey: true,
+      altKey: false,
       code: "KeyP",
       ctrlKey: true,
       shiftKey: true,
     });
     const repeated = keyboardEvent("P", {
-      altKey: true,
+      altKey: false,
       code: "KeyP",
       ctrlKey: true,
       repeat: true,
@@ -1281,7 +1269,7 @@ describe("terminal keyboard input", () => {
     expect(fixture.sent).toEqual([]);
 
     const deactivate = keyboardEvent("P", {
-      altKey: true,
+      altKey: false,
       code: "KeyP",
       ctrlKey: true,
       shiftKey: true,
@@ -1536,7 +1524,7 @@ describe("terminal keyboard input", () => {
     );
     document.activeElement = document.body;
     const toggle = keyboardEvent("P", {
-      altKey: true,
+      altKey: false,
       code: "KeyP",
       ctrlKey: true,
       shiftKey: true,
@@ -1940,7 +1928,7 @@ describe("terminal composed input", () => {
     const fixture = pointerInputFixture({ mode: 0, sgr: false, focus: false });
     fixture.textarea.dispatchEvent(new Event("compositionstart"));
     const toggle = keyboardEvent("P", {
-      altKey: true,
+      altKey: false,
       code: "KeyP",
       ctrlKey: true,
       shiftKey: true,

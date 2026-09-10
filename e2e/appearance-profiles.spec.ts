@@ -972,7 +972,7 @@ test.describe("named appearance profiles", () => {
 
     await page.keyboard.press("Escape");
     await expect(terminal.input).toBeFocused();
-    await page.keyboard.press("Control+Alt+Shift+P");
+    await page.keyboard.press("Control+Shift+P");
     await expect(terminal.terminal).toHaveAttribute(
       "data-keyboard-mode",
       "passthrough",
@@ -987,7 +987,7 @@ test.describe("named appearance profiles", () => {
     await expect
       .poll(() => inputFrames.length)
       .toBeGreaterThan(beforePassthroughShortcut);
-    await page.keyboard.press("Control+Alt+Shift+P");
+    await page.keyboard.press("Control+Shift+P");
     await expect(terminal.terminal).toHaveAttribute(
       "data-keyboard-mode",
       "browser",
