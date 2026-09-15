@@ -700,9 +700,19 @@ are authenticated again by the worker over a mode-`0600` Unix socket in a
 private mode-`0700` IPC directory. A wrong session/capability pair cannot
 attach to another PTY.
 
-Closing a page terminates its worker. A crashed page or gateway leaves a
-disconnected worker for at most 30 minutes so upgrades can be adopted without
-unbounded orphan processes. `browser-tty-stop` stops the session target and
+Reconnect capabilities travel in the WebSocket protocol header, and worker
+authentication uses an Authorization header; neither puts the secret in a URL.
+When upgrading from the older query-credential transport, open fresh terminal
+sessions after the upgrade. Already-running pages and workers retain that older
+transport and cannot resume through the new gateway. The cleanup policy below
+applies to workers launched by this version.
+
+Closing a page or losing its connection starts a 30-second reconnect grace
+period in the session worker. A successful reconnect cancels that deadline;
+otherwise the worker terminates the terminal and cleans up its resources.
+Gateway replacements preserve this deadline. Server WebSocket pings detect
+unreachable clients within approximately 20 seconds, after which the same
+30-second grace period applies. `browser-tty-stop` stops the session target and
 gateway; logout or user-manager shutdown also tears
 down the transient session units.
 

@@ -226,7 +226,7 @@ function websocketResumeAppearanceCookie(
   origin: string,
 ): Promise<string> {
   return new Promise((resolve, reject) => {
-    const socket = new WebSocket(url, ["browser-tty"], { origin });
+    const socket = new WebSocket(url, ["browser-tty", "browser-tty.resume." + "A".repeat(43)], { origin });
     let setCookie = "";
     socket.once("upgrade", (response) => {
       setCookie = response.headers["set-cookie"]?.join("; ") ?? "";
@@ -336,7 +336,7 @@ test("desktop flow discovers, authenticates, launches, and uses an ephemeral ser
     expect(appearanceCookie).not.toContain(endpoint.token);
     const forgedResumeCookie = await websocketResumeAppearanceCookie(
       `ws://${endpoint.host}:${endpoint.port}/terminal?cols=80&rows=24&protocol=2` +
-        `&sessionId=${"a".repeat(32)}&sessionCapability=${"A".repeat(43)}`,
+        `&sessionId=${"a".repeat(32)}`,
       origin,
     );
     expect(forgedResumeCookie).toBe("");

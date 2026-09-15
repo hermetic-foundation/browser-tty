@@ -9,10 +9,10 @@ import {
   SESSION_CAPABILITY_PATTERN,
   SESSION_ID_PATTERN,
   SESSION_PROTOCOL_VERSION,
-  TERMINAL_RECONNECT_CLOSE_CODE,
 } from "../shared/session-protocol.js";
 import type { PtyLaunchConfig } from "./pty-config.js";
 import type { TerminalSize } from "./protocol.js";
+import { watchSocketHealth } from "./socket-heartbeat.js";
 import {
   createSessionWorkerConfig,
   ensurePrivateSessionDirectory,
@@ -100,6 +100,7 @@ export class TerminalProxy {
   #outputChunks: Buffer[] = [];
   #outputBytes = 0;
   #outputTimer: NodeJS.Immediate | undefined;
+  #stopHeartbeat: () => void;
 
   private constructor(
     browser: WebSocket,
@@ -112,20 +113,10 @@ export class TerminalProxy {
     browser.on("message", (data, binary) =>
       this.#onBrowserMessage(data, binary),
     );
-    browser.once("close", (code) => {
+    this.#stopHeartbeat = watchSocketHealth(browser);
+    browser.once("close", () => {
       const worker = this.#worker;
-      const resumableDisconnect =
-        this.#protocol2 &&
-        (code === 1006 ||
-          code === 1012 ||
-          code === TERMINAL_RECONNECT_CLOSE_CODE);
-      if (
-        !this.#gatewayClosing &&
-        !resumableDisconnect &&
-        worker?.readyState === WebSocket.OPEN
-      ) {
-        worker.send(JSON.stringify({ type: "worker-terminate" }));
-      }
+      // The worker owns the reconnect deadline, including across gateway exits.
       worker?.close(this.#gatewayClosing ? 1001 : 1000);
       this.#finish();
     });
@@ -139,12 +130,13 @@ export class TerminalProxy {
     launch: PtyLaunchConfig,
     size: TerminalSize,
     onFinished: () => void,
+    resumeCapability: string | null = null,
   ): Promise<TerminalProxy> {
     const protocol2 =
       parameters.get("protocol") === String(SESSION_PROTOCOL_VERSION);
     const proxy = new TerminalProxy(browser, protocol2, onFinished);
     let sessionId = parameters.get("sessionId");
-    let capability = parameters.get("sessionCapability");
+    let capability = resumeCapability;
     let outputAck = numberParameter(parameters, "outputSequence") ?? 0;
     let inputSequence = numberParameter(parameters, "inputSequence") ?? 0;
 
@@ -212,19 +204,22 @@ export class TerminalProxy {
   ): void {
     const query = new URLSearchParams({
       version: String(SESSION_PROTOCOL_VERSION),
-      capability,
       outputAck: String(outputAck),
       inputSequence: String(inputSequence),
     });
-    const worker = new WebSocket(`ws+unix://${socketPath}:/attach?${query}`);
+    const worker = new WebSocket(`ws+unix://${socketPath}:/attach?${query}`, {
+      headers: { Authorization: `Bearer ${capability}` },
+    });
     worker.binaryType = "nodebuffer";
     this.#worker = worker;
     this.#legacyInputSequence = inputSequence;
     this.#legacyOutputSequence = outputAck;
 
     worker.once("open", () => {
-      if (this.#finished || this.#terminateOnWorkerOpen) {
-        worker.send(JSON.stringify({ type: "worker-terminate" }));
+      if (this.#finished || this.#gatewayClosing) {
+        if (this.#terminateOnWorkerOpen) {
+          worker.send(JSON.stringify({ type: "worker-terminate" }));
+        }
         worker.close(1000);
         return;
       }
@@ -393,6 +388,7 @@ export class TerminalProxy {
   #finish(): void {
     if (this.#finished) return;
     this.#finished = true;
+    this.#stopHeartbeat();
     if (this.#outputTimer !== undefined) clearImmediate(this.#outputTimer);
     this.#pending = [];
     this.#onFinished();

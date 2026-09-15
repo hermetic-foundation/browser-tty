@@ -411,7 +411,8 @@ describe("terminal input queue", () => {
     const replacement = sockets[1]!;
     const url = new URL(replacement.url);
     expect(url.searchParams.get("sessionId")).toBe("a".repeat(32));
-    expect(url.searchParams.get("sessionCapability")).toBe("A".repeat(43));
+    expect(url.searchParams.has("sessionCapability")).toBe(false);
+    expect(replacement.protocols).toContain("browser-tty.resume." + "A".repeat(43));
     expect(url.searchParams.get("outputSequence")).toBe("3");
     expect(url.searchParams.get("inputSequence")).toBe("2");
     replacement.open();

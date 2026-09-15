@@ -98,8 +98,11 @@ test("pastes a real clipboard PNG as an exact private session file", async ({
   expect((await stat(path)).mode & 0o777).toBe(0o600);
 
   await page.close();
+  test.setTimeout(45_000);
+  // Closing a browser page retains clipboard files for the reconnect window.
+  expect(await readFile(path)).toEqual(clipboardPng);
   await expect
-    .poll(async () => access(path).then(() => false, () => true))
+    .poll(async () => access(path).then(() => false, () => true), { timeout: 35_000 })
     .toBe(true);
 });
 

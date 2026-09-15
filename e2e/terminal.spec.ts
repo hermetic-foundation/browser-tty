@@ -1,5 +1,7 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import WebSocket, { type RawData } from "ws";
+import { readFile, access } from "node:fs/promises";
+import { join } from "node:path";
 import {
   decodeSequencedBytes,
   encodeSequencedBytes,
@@ -14,6 +16,31 @@ const TERMINAL_WEBSOCKET_URL =
   `ws://127.0.0.1:${TERMINAL_PORT}/terminal?cols=80&rows=24`;
 const WIDE_OUTPUT = "PTY_UNICODE:A界B🙂C café";
 const PASSTHROUGH_TOGGLE = "Control+Shift+P";
+
+test("reaps an unreachable client after heartbeat failure and the reconnect grace period", async () => {
+  test.setTimeout(65_000);
+  const socket = new WebSocket(`${TERMINAL_WEBSOCKET_URL}&protocol=2`, ["browser-tty"], {
+    headers: { Origin: TERMINAL_ORIGIN }, autoPong: false,
+  });
+  try {
+    const ready = await waitForProtocolSessionReady(socket);
+    const started = Date.now();
+    await new Promise<void>((resolve) => socket.once("close", () => resolve()));
+    expect(Date.now() - started).toBeGreaterThan(9_000);
+    const disconnected = Date.now();
+    async function alive() {
+      try {
+        const stat = await readFile(`/proc/${ready.pid}/stat`, "utf8");
+        return stat.slice(stat.lastIndexOf(") ") + 2).split(" ")[0] !== "Z";
+      } catch { return false; }
+    }
+    expect(await alive()).toBe(true);
+    await expect.poll(alive, { timeout: 35_000 }).toBe(false);
+    expect(Date.now() - disconnected).toBeGreaterThanOrEqual(29_000);
+    const socketPath = join(process.env.BROWSER_TTY_IPC_DIR!, `${ready.sessionId}.sock`);
+    await expect.poll(() => access(socketPath).then(() => true, () => false)).toBe(false);
+  } finally { socket.terminate(); }
+});
 
 interface TerminalPage {
   input: Locator;
@@ -845,13 +872,9 @@ test("resumes the same PTY after an abnormal transport loss", async () => {
     const resumeUrl = new URL(TERMINAL_WEBSOCKET_URL);
     resumeUrl.searchParams.set("protocol", "2");
     resumeUrl.searchParams.set("sessionId", ready.sessionId);
-    resumeUrl.searchParams.set(
-      "sessionCapability",
-      ready.sessionCapability,
-    );
     resumeUrl.searchParams.set("outputSequence", "0");
     resumeUrl.searchParams.set("inputSequence", String(ready.inputSequence));
-    replacement = new WebSocket(resumeUrl, ["browser-tty"], {
+    replacement = new WebSocket(resumeUrl, ["browser-tty", "browser-tty.resume." + ready.sessionCapability], {
       headers: { Origin: TERMINAL_ORIGIN },
     });
     const resumed = await waitForProtocolSessionReady(replacement);
@@ -916,10 +939,9 @@ test("rejects a mismatched session capability without disturbing its owner", asy
   const attackerUrl = new URL(TERMINAL_WEBSOCKET_URL);
   attackerUrl.searchParams.set("protocol", "2");
   attackerUrl.searchParams.set("sessionId", ready.sessionId);
-  attackerUrl.searchParams.set("sessionCapability", wrongCapability);
   attackerUrl.searchParams.set("outputSequence", "0");
   attackerUrl.searchParams.set("inputSequence", "0");
-  const attacker = new WebSocket(attackerUrl, ["browser-tty"], {
+  const attacker = new WebSocket(attackerUrl, ["browser-tty", "browser-tty.resume." + wrongCapability], {
     headers: { Origin: TERMINAL_ORIGIN },
   });
   const closeCode = await new Promise<number>((resolve, reject) => {

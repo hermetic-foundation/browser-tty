@@ -16,12 +16,14 @@ import {
 } from "./protocol.js";
 import { ImageUploadError, SessionImageStore } from "./session-images.js";
 import type { SessionWorkerConfig } from "./session-worker-config.js";
+import { signalTerminalProcesses, terminalProcesses } from "./pty-processes.js";
+import { watchSocketHealth } from "./socket-heartbeat.js";
 
 const MAX_REPLAY_BYTES = 4 * 1024 * 1024;
 const PAUSE_REPLAY_BYTES = 64 * 1024;
 const RESUME_REPLAY_BYTES = 16 * 1024;
 const FORCE_KILL_DELAY_MS = 750;
-const ABANDONED_SESSION_MS = 30 * 60 * 1000;
+const ABANDONED_SESSION_MS = 30_000;
 const IMAGE_UPLOAD_IDLE_TIMEOUT_MS = 15_000;
 const WORKING_DIRECTORY_CHECK_INTERVAL_MS = 500;
 
@@ -79,6 +81,7 @@ export class SessionWorker {
   #inputSequence = 0;
   #paused = false;
   #finished = false;
+  #stopping = false;
   #forceKillTimer: NodeJS.Timeout | undefined;
   #abandonedTimer: NodeJS.Timeout | undefined;
   #imageQueue = Promise.resolve();
@@ -116,7 +119,7 @@ export class SessionWorker {
         exitCode: event.exitCode,
         ...(event.signal === undefined ? {} : { signal: event.signal }),
       });
-      void this.#finish();
+      if (!this.#stopping) void this.#finish();
     });
 
     await rm(this.config.socketPath, { force: true });
@@ -164,7 +167,11 @@ export class SessionWorker {
       if (
         url.pathname !== "/attach" ||
         url.searchParams.get("version") !== String(SESSION_PROTOCOL_VERSION) ||
-        !equalSecret(url.searchParams.get("capability"), this.config.capability)
+        !equalSecret(
+          request.headers.authorization?.startsWith("Bearer ")
+            ? request.headers.authorization.slice(7) : null,
+          this.config.capability,
+        )
       ) {
         socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
         return;
@@ -207,7 +214,7 @@ export class SessionWorker {
   }
 
   #attach(socket: WebSocket, url: URL): void {
-    if (this.#finished) {
+    if (this.#finished || this.#stopping) {
       socket.close(1011, "terminal unavailable");
       return;
     }
@@ -223,6 +230,7 @@ export class SessionWorker {
     }
     this.#gateway?.close(1012, "superseded by replacement gateway");
     this.#gateway = socket;
+    watchSocketHealth(socket);
     this.#clearAbandonedTimer();
     this.#acknowledgeOutput(outputAck);
     socket.on("message", (data, binary) => this.#onGatewayMessage(socket, data, binary));
@@ -464,7 +472,7 @@ export class SessionWorker {
   }
 
   #armAbandonedTimer(): void {
-    this.#clearAbandonedTimer();
+    if (this.#finished || this.#stopping || this.#gateway || this.#abandonedTimer) return;
     this.#abandonedTimer = setTimeout(() => this.#stopPty(), ABANDONED_SESSION_MS);
     this.#abandonedTimer.unref();
   }
@@ -475,10 +483,18 @@ export class SessionWorker {
   }
 
   #stopPty(): void {
-    if (this.#finished || !this.#pty) return;
-    try { this.#pty.kill(process.platform === "win32" ? undefined : "SIGHUP"); } catch {}
+    if (this.#finished || this.#stopping || !this.#pty) return;
+    this.#stopping = true;
+    const processes = terminalProcesses(this.#pty.pid);
+    signalTerminalProcesses(processes, "SIGHUP");
+    if (processes.length === 0) {
+      try { this.#pty.kill(process.platform === "win32" ? undefined : "SIGHUP"); } catch {}
+    }
     this.#forceKillTimer ??= setTimeout(() => {
-      try { this.#pty?.kill(process.platform === "win32" ? undefined : "SIGKILL"); } catch {}
+      signalTerminalProcesses(processes, "SIGKILL");
+      if (processes.length === 0) {
+        try { this.#pty?.kill(process.platform === "win32" ? undefined : "SIGKILL"); } catch {}
+      }
       void this.#finish();
     }, FORCE_KILL_DELAY_MS);
     this.#forceKillTimer.unref();
@@ -496,7 +512,12 @@ export class SessionWorker {
     if (this.#forceKillTimer) clearTimeout(this.#forceKillTimer);
     this.#dataListener?.dispose();
     this.#exitListener?.dispose();
-    this.#gateway?.close(1000, "terminal exited");
+    for (const socket of this.#webSockets.clients) {
+      socket.close(1000, "terminal exited");
+      const closeTimer = setTimeout(() => socket.terminate(), 500);
+      closeTimer.unref();
+      socket.once("close", () => clearTimeout(closeTimer));
+    }
     this.#webSockets.close();
     await new Promise<void>((resolve) => this.#server.close(() => resolve()));
     await this.#imageQueue.catch(() => undefined);

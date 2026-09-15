@@ -1,5 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { decodeSequencedBytes, encodeSequencedBytes } from "./session-protocol.js";
+import { decodeSequencedBytes, encodeSequencedBytes, sessionResumeCapability } from "./session-protocol.js";
+
+describe("session resume protocol header", () => {
+  it("accepts exactly one valid resume capability", () => {
+    const capability = "A".repeat(43);
+    expect(sessionResumeCapability(`browser-tty, browser-tty.resume.${capability}`)).toBe(capability);
+    expect(sessionResumeCapability(`browser-tty.resume.${capability}, browser-tty.resume.${capability}`)).toBeNull();
+    expect(sessionResumeCapability("browser-tty.resume.invalid")).toBeNull();
+    expect(sessionResumeCapability([`browser-tty.resume.${capability}`])).toBeNull();
+    expect(sessionResumeCapability(undefined)).toBeNull();
+  });
+});
 
 describe("sequenced terminal bytes", () => {
   it("round trips safe integer offsets without copying the payload contract", () => {

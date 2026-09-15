@@ -16,9 +16,9 @@ import {
   isTerminalUpgradePath,
 } from "./websocket-policy.js";
 import {
-  SESSION_CAPABILITY_PATTERN,
   SESSION_ID_PATTERN,
   SESSION_PROTOCOL_VERSION,
+  sessionResumeCapability,
 } from "../shared/session-protocol.js";
 
 const MAX_INCOMING_MESSAGE_BYTES = 1024 * 1024;
@@ -73,7 +73,7 @@ function isAuthenticatedResume(request: IncomingMessage): boolean {
     return (
       parameters.get("protocol") === String(SESSION_PROTOCOL_VERSION) &&
       SESSION_ID_PATTERN.test(parameters.get("sessionId") ?? "") &&
-      SESSION_CAPABILITY_PATTERN.test(parameters.get("sessionCapability") ?? "")
+      sessionResumeCapability(request.headers["sec-websocket-protocol"]) !== null
     );
   } catch {
     return false;
@@ -158,11 +158,16 @@ export function attachTerminalEndpoint(
       return;
     }
     const launchTokens = parameters.getAll(NEW_SESSION_LAUNCH_QUERY_KEY);
+    const resumeCapability = sessionResumeCapability(request.headers["sec-websocket-protocol"]);
+    if (parameters.has("sessionCapability")) {
+      socket.close(1008, "resume credentials must use the protocol header");
+      return;
+    }
     if (launchTokens.length > 0) {
       if (
         launchTokens.length !== 1 ||
         parameters.has("sessionId") ||
-        parameters.has("sessionCapability")
+        resumeCapability !== null
       ) {
         socket.close(1008, "new-session launch is invalid");
         return;
@@ -183,6 +188,7 @@ export function attachTerminalEndpoint(
       () => {
         if (session !== undefined) sessions.delete(session);
       },
+      resumeCapability,
     ).then((created) => {
       session = created;
       sessions.add(created);

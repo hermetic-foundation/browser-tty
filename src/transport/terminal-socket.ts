@@ -17,6 +17,7 @@ import {
   SESSION_CAPABILITY_PATTERN,
   SESSION_ID_PATTERN,
   SESSION_PROTOCOL_VERSION,
+  SESSION_RESUME_PROTOCOL_PREFIX,
   TERMINAL_PROTOCOL_ERROR_CLOSE_CODE,
   TERMINAL_RECONNECT_CLOSE_CODE,
 } from "../../shared/session-protocol.js";
@@ -424,15 +425,18 @@ export class TerminalSocket {
         terminalWebSocketUrl(window.location, initialSize, {
           protocol: String(SESSION_PROTOCOL_VERSION),
           sessionId: this.sessionId,
-          sessionCapability: this.sessionCapability,
           outputSequence: String(this.outputSequence),
           inputSequence: String(this.acknowledgedInputSequence),
           [NEW_SESSION_LAUNCH_QUERY_KEY]: launchToken,
           [REMOTE_LAUNCH_QUERY_KEY]: remoteLaunchToken,
         }),
-        token === undefined
-          ? ["browser-tty"]
-          : ["browser-tty", tokenWebSocketProtocol(token)],
+        [
+          "browser-tty",
+          ...(token === undefined ? [] : [tokenWebSocketProtocol(token)]),
+          ...(this.sessionCapability === undefined ? [] : [
+            SESSION_RESUME_PROTOCOL_PREFIX + this.sessionCapability,
+          ]),
+        ],
       );
     } catch {
       this.pendingResize = initialSize;
