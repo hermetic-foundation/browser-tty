@@ -919,6 +919,43 @@ test("resumes the same PTY after an abnormal transport loss", async () => {
   }
 });
 
+test("bridges a legacy query-authenticated resume to the same PTY", async () => {
+  const owner = new WebSocket(`${TERMINAL_WEBSOCKET_URL}&protocol=2`, [
+    "browser-tty",
+  ], { headers: { Origin: TERMINAL_ORIGIN } });
+  let replacement: WebSocket | undefined;
+  try {
+    const ready = await waitForProtocolSessionReady(owner);
+    const ownerClosed = new Promise<void>((resolve) =>
+      owner.once("close", () => resolve()),
+    );
+    owner.terminate();
+    await ownerClosed;
+
+    const resumeUrl = new URL(TERMINAL_WEBSOCKET_URL);
+    resumeUrl.searchParams.set("protocol", "2");
+    resumeUrl.searchParams.set("sessionId", ready.sessionId);
+    resumeUrl.searchParams.set("sessionCapability", ready.sessionCapability);
+    resumeUrl.searchParams.set("outputSequence", "0");
+    resumeUrl.searchParams.set("inputSequence", String(ready.inputSequence));
+    replacement = new WebSocket(resumeUrl, ["browser-tty"], {
+      headers: { Origin: TERMINAL_ORIGIN },
+    });
+    const resumed = await waitForProtocolSessionReady(replacement);
+    expect(resumed.pid).toBe(ready.pid);
+    replacement.send(
+      encodeSequencedBytes(resumed.inputSequence, Buffer.from("exit\r")),
+    );
+  } finally {
+    if (owner.readyState !== WebSocket.CLOSED) owner.terminate();
+    if (
+      replacement !== undefined &&
+      replacement.readyState !== WebSocket.CLOSING &&
+      replacement.readyState !== WebSocket.CLOSED
+    ) replacement.close(1000);
+  }
+});
+
 test("rejects a mismatched session capability without disturbing its owner", async () => {
   const owner = new WebSocket(`${TERMINAL_WEBSOCKET_URL}&protocol=2`, ["browser-tty"], {
     headers: { Origin: TERMINAL_ORIGIN },

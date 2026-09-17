@@ -341,6 +341,7 @@ export class TerminalSocket {
   private outputSequence = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   private reconnectAttempt = 0;
+  private legacyResumeAttempt = false;
   private explicitlyClosed = false;
   private heartbeatTimer: ReturnType<typeof setTimeout> | undefined;
   private heartbeatDeadline: ReturnType<typeof setTimeout> | undefined;
@@ -420,11 +421,19 @@ export class TerminalSocket {
         }
       } catch {}
     }
+    const legacyResume =
+      this.legacyResumeAttempt &&
+      this.sessionId !== undefined &&
+      this.sessionCapability !== undefined;
+    this.legacyResumeAttempt = false;
     try {
       socket = new WebSocket(
         terminalWebSocketUrl(window.location, initialSize, {
           protocol: String(SESSION_PROTOCOL_VERSION),
           sessionId: this.sessionId,
+          sessionCapability: legacyResume
+            ? this.sessionCapability
+            : undefined,
           outputSequence: String(this.outputSequence),
           inputSequence: String(this.acknowledgedInputSequence),
           [NEW_SESSION_LAUNCH_QUERY_KEY]: launchToken,
@@ -433,7 +442,7 @@ export class TerminalSocket {
         [
           "browser-tty",
           ...(token === undefined ? [] : [tokenWebSocketProtocol(token)]),
-          ...(this.sessionCapability === undefined ? [] : [
+          ...(this.sessionCapability === undefined || legacyResume ? [] : [
             SESSION_RESUME_PROTOCOL_PREFIX + this.sessionCapability,
           ]),
         ],
@@ -448,8 +457,10 @@ export class TerminalSocket {
     this.acceptsPendingInput = true;
     this.receivedExitControl = false;
 
+    let opened = false;
     socket.addEventListener("open", () => {
       if (this.socket !== socket) return;
+      opened = true;
       this.acceptsPendingInput = false;
       this.reconnectAttempt = 0;
       this.callbacks.onState("connected");
@@ -517,6 +528,11 @@ export class TerminalSocket {
           event.code === 1008 ||
           event.code === TERMINAL_PROTOCOL_ERROR_CLOSE_CODE;
         if (!this.explicitlyClosed && !protocolError) {
+          // A gateway from before the header-credential migration rejects the
+          // secure resume handshake before opening. Retry once using the old
+          // query form so declarative rollbacks do not destroy a live PTY.
+          this.legacyResumeAttempt =
+            !opened && !legacyResume && this.sessionCapability !== undefined;
           this.callbacks.onState(
             "reconnecting",
             event.reason || "Gateway unavailable",
@@ -776,6 +792,7 @@ export class TerminalSocket {
   private clearSession(): void {
     this.sessionId = undefined;
     this.sessionCapability = undefined;
+    this.legacyResumeAttempt = false;
     try {
       window.sessionStorage.removeItem(TERMINAL_SESSION_STORAGE_KEY);
     } catch {}

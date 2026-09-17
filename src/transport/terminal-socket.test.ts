@@ -426,6 +426,33 @@ describe("terminal input queue", () => {
     expect(new TextDecoder().decode(retransmit?.payload)).toBe("c");
   });
 
+  it("falls back once to legacy query auth when a resume handshake cannot open", () => {
+    vi.useFakeTimers();
+    const { client } = socketFixture();
+    client.resize(80, 24);
+    client.connect();
+    const original = sockets[0]!;
+    original.open();
+    original.receive(JSON.stringify({
+      type: "ready", pid: 42, shell: "/bin/sh", cols: 80, rows: 24,
+      protocol: 2, sessionId: "a".repeat(32),
+      sessionCapability: "A".repeat(43), outputSequence: 0, inputSequence: 0,
+    }));
+    original.remoteClose(1012, "gateway restarting");
+    vi.advanceTimersByTime(100);
+
+    const headerAttempt = sockets[1]!;
+    expect(new URL(headerAttempt.url).searchParams.has("sessionCapability")).toBe(false);
+    expect(headerAttempt.protocols).toContain("browser-tty.resume." + "A".repeat(43));
+    headerAttempt.remoteClose(1006, "");
+    vi.advanceTimersByTime(200);
+
+    const legacyAttempt = sockets[2]!;
+    expect(new URL(legacyAttempt.url).searchParams.get("sessionCapability"))
+      .toBe("A".repeat(43));
+    expect(legacyAttempt.protocols).not.toContain("browser-tty.resume." + "A".repeat(43));
+  });
+
   it("acknowledges binary output only after delivering it", () => {
     const { client, callbacks } = socketFixture();
     client.resize(80, 24);

@@ -702,10 +702,16 @@ attach to another PTY.
 
 Reconnect capabilities travel in the WebSocket protocol header, and worker
 authentication uses an Authorization header; neither puts the secret in a URL.
-When upgrading from the older query-credential transport, open fresh terminal
-sessions after the upgrade. Already-running pages and workers retain that older
-transport and cannot resume through the new gateway. The cleanup policy below
-applies to workers launched by this version.
+For seamless upgrades, the gateway recognizes the old query-credential form
+only when an already-loaded legacy page resumes an existing session, and uses
+that same legacy form solely for its private connection to the corresponding
+old worker. A header-authenticated resume also retries the private worker once
+after a legacy worker rejects it. The inverse handoff is supported as well: if
+the browser's header handshake is rejected before opening, a current page
+retries once with the legacy form, and a current worker accepts it from an
+older gateway on its private Unix socket. Normal connections and reconnects
+remain header-only; the compatibility path is used only across that version
+boundary.
 
 Closing a page or losing its connection starts a 30-second reconnect grace
 period in the session worker. A successful reconnect cancels that deadline;

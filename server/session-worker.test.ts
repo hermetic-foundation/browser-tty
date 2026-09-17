@@ -106,3 +106,15 @@ it("does not extend the deadline for an invalid resume sequence", async () => {
   await vi.advanceTimersByTimeAsync(1000);
   expect(pty.kill).toHaveBeenCalledWith("SIGHUP");
 });
+
+it("accepts a legacy gateway query credential during a rollback", async () => {
+  const { config, detach } = await fixture();
+  const legacy = new WebSocket(
+    `ws+unix://${config.socketPath}:/attach?version=2&outputAck=0&inputSequence=0&capability=${config.capability}`,
+  );
+  sockets.push(legacy);
+  await once(legacy, "message");
+  await vi.advanceTimersByTimeAsync(31_000);
+  expect(pty.kill).not.toHaveBeenCalled();
+  await detach(legacy);
+});

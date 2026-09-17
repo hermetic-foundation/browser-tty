@@ -167,11 +167,7 @@ export class SessionWorker {
       if (
         url.pathname !== "/attach" ||
         url.searchParams.get("version") !== String(SESSION_PROTOCOL_VERSION) ||
-        !equalSecret(
-          request.headers.authorization?.startsWith("Bearer ")
-            ? request.headers.authorization.slice(7) : null,
-          this.config.capability,
-        )
+        !this.#validAttachCapability(request.headers.authorization, url)
       ) {
         socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
         return;
@@ -211,6 +207,24 @@ export class SessionWorker {
   public terminate(): Promise<void> {
     this.#stopPty();
     return this.#closed;
+  }
+
+  #validAttachCapability(
+    authorization: string | undefined,
+    url: URL,
+  ): boolean {
+    const headerCapability = authorization?.startsWith("Bearer ")
+      ? authorization.slice(7)
+      : null;
+    const legacyCapabilities = url.searchParams.getAll("capability");
+    if (headerCapability !== null) {
+      return legacyCapabilities.length === 0 &&
+        equalSecret(headerCapability, this.config.capability);
+    }
+    // Compatibility for an older gateway reconnecting after a declarative
+    // rollback. New gateways never put this worker capability in their URL.
+    return legacyCapabilities.length === 1 &&
+      equalSecret(legacyCapabilities[0]!, this.config.capability);
   }
 
   #attach(socket: WebSocket, url: URL): void {

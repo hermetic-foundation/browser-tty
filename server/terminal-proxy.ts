@@ -131,6 +131,7 @@ export class TerminalProxy {
     size: TerminalSize,
     onFinished: () => void,
     resumeCapability: string | null = null,
+    legacyWorkerAuth = false,
   ): Promise<TerminalProxy> {
     const protocol2 =
       parameters.get("protocol") === String(SESSION_PROTOCOL_VERSION);
@@ -146,6 +147,7 @@ export class TerminalProxy {
       outputAck = 0;
       inputSequence = 0;
     }
+    const resumingSession = sessionId !== null || capability !== null;
 
     let socketPath: string;
     if (sessionId === null && capability === null) {
@@ -180,7 +182,14 @@ export class TerminalProxy {
       await access(socketPath);
     }
 
-    proxy.#connectWorker(socketPath, capability, outputAck, inputSequence);
+    proxy.#connectWorker(
+      socketPath,
+      capability,
+      outputAck,
+      inputSequence,
+      legacyWorkerAuth,
+      resumingSession && !legacyWorkerAuth,
+    );
     return proxy;
   }
 
@@ -201,15 +210,24 @@ export class TerminalProxy {
     capability: string,
     outputAck: number,
     inputSequence: number,
+    legacyAuth: boolean,
+    allowLegacyFallback: boolean,
   ): void {
     const query = new URLSearchParams({
       version: String(SESSION_PROTOCOL_VERSION),
       outputAck: String(outputAck),
       inputSequence: String(inputSequence),
+      ...(legacyAuth ? { capability } : {}),
     });
-    const worker = new WebSocket(`ws+unix://${socketPath}:/attach?${query}`, {
-      headers: { Authorization: `Bearer ${capability}` },
-    });
+    // Pages loaded before the header-credential upgrade still reconnect with
+    // their query credential. Their workers use the same legacy transport, so
+    // preserve it only for that already-exposed compatibility path.
+    const worker = new WebSocket(
+      `ws+unix://${socketPath}:/attach?${query}`,
+      legacyAuth
+        ? undefined
+        : { headers: { Authorization: `Bearer ${capability}` } },
+    );
     worker.binaryType = "nodebuffer";
     this.#worker = worker;
     this.#legacyInputSequence = inputSequence;
@@ -229,7 +247,28 @@ export class TerminalProxy {
       this.#pendingBytes = 0;
     });
     worker.on("message", (data, binary) => this.#onWorkerMessage(data, binary));
-    worker.once("unexpected-response", () => {
+    worker.once("unexpected-response", (_request, response) => {
+      if (
+        allowLegacyFallback &&
+        !this.#finished &&
+        !this.#gatewayClosing &&
+        response.statusCode === 403
+      ) {
+        response.resume();
+        worker.removeAllListeners();
+        worker.once("error", () => undefined);
+        try { worker.terminate(); } catch {}
+        this.#connectWorker(
+          socketPath,
+          capability,
+          outputAck,
+          inputSequence,
+          true,
+          false,
+        );
+        return;
+      }
+      response.resume();
       if (this.#browser.readyState === WebSocket.OPEN)
         this.#browser.close(1008, "session resume rejected");
       this.#finish();

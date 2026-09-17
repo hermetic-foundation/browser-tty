@@ -16,6 +16,7 @@ import {
   isTerminalUpgradePath,
 } from "./websocket-policy.js";
 import {
+  SESSION_CAPABILITY_PATTERN,
   SESSION_ID_PATTERN,
   SESSION_PROTOCOL_VERSION,
   sessionResumeCapability,
@@ -63,20 +64,41 @@ function initialSize(request: IncomingMessage): TerminalSize | null {
   }
 }
 
-function isAuthenticatedResume(request: IncomingMessage): boolean {
-  if (!hasSameOrigin(request.headers)) return false;
+interface ResumeCredential {
+  readonly capability: string;
+  readonly legacyQuery: boolean;
+}
+
+function resumeCredential(
+  request: IncomingMessage,
+  parameters?: URLSearchParams,
+): ResumeCredential | null {
+  if (!hasSameOrigin(request.headers)) return null;
   const host = Array.isArray(request.headers.host)
     ? request.headers.host[0]
     : request.headers.host;
   try {
-    const parameters = new URL(request.url ?? "", `http://${host ?? "localhost"}`).searchParams;
-    return (
-      parameters.get("protocol") === String(SESSION_PROTOCOL_VERSION) &&
-      SESSION_ID_PATTERN.test(parameters.get("sessionId") ?? "") &&
-      sessionResumeCapability(request.headers["sec-websocket-protocol"]) !== null
+    const query = parameters ??
+      new URL(request.url ?? "", `http://${host ?? "localhost"}`).searchParams;
+    if (
+      query.get("protocol") !== String(SESSION_PROTOCOL_VERSION) ||
+      !SESSION_ID_PATTERN.test(query.get("sessionId") ?? "")
+    ) return null;
+    const headerCapability = sessionResumeCapability(
+      request.headers["sec-websocket-protocol"],
     );
+    const queryCapabilities = query.getAll("sessionCapability");
+    if (headerCapability !== null) {
+      return queryCapabilities.length === 0
+        ? { capability: headerCapability, legacyQuery: false }
+        : null;
+    }
+    return queryCapabilities.length === 1 &&
+      SESSION_CAPABILITY_PATTERN.test(queryCapabilities[0]!)
+      ? { capability: queryCapabilities[0]!, legacyQuery: true }
+      : null;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -158,8 +180,8 @@ export function attachTerminalEndpoint(
       return;
     }
     const launchTokens = parameters.getAll(NEW_SESSION_LAUNCH_QUERY_KEY);
-    const resumeCapability = sessionResumeCapability(request.headers["sec-websocket-protocol"]);
-    if (parameters.has("sessionCapability")) {
+    const resume = resumeCredential(request, parameters);
+    if (parameters.has("sessionCapability") && !resume?.legacyQuery) {
       socket.close(1008, "resume credentials must use the protocol header");
       return;
     }
@@ -167,7 +189,7 @@ export function attachTerminalEndpoint(
       if (
         launchTokens.length !== 1 ||
         parameters.has("sessionId") ||
-        resumeCapability !== null
+        resume !== null
       ) {
         socket.close(1008, "new-session launch is invalid");
         return;
@@ -188,7 +210,8 @@ export function attachTerminalEndpoint(
       () => {
         if (session !== undefined) sessions.delete(session);
       },
-      resumeCapability,
+      resume?.capability ?? null,
+      resume?.legacyQuery ?? false,
     ).then((created) => {
       session = created;
       sessions.add(created);
@@ -239,7 +262,7 @@ export function attachTerminalEndpoint(
       remoteLaunch.kind === "denied" ||
       (remoteLaunch.kind === "absent" &&
         !accessDecision.allow &&
-        !isAuthenticatedResume(request))
+        resumeCredential(request) === null)
     ) {
       rejectUpgrade(socket, 403, "Forbidden");
       return;
