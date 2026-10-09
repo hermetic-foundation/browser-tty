@@ -32,8 +32,8 @@
             runHook preBuild
             export ZIG_GLOBAL_CACHE_DIR="$TMPDIR/zig-global-cache"
             export ZIG_LOCAL_CACHE_DIR="$TMPDIR/zig-local-cache"
-            zig build test
-            zig build -Doptimize=ReleaseSmall
+            zig build -j"$NIX_BUILD_CORES" test
+            zig build -j"$NIX_BUILD_CORES" -Doptimize=ReleaseSmall
             runHook postBuild
           '';
           installPhase = ''
@@ -137,6 +137,7 @@
             '';
             buildPhase = ''
               runHook preBuild
+              export GOMAXPROCS="$NIX_BUILD_CORES"
               # importNpmLock's node_modules output is immutable, so its
               # /usr/bin/env shebangs cannot be patched after linking it here.
               # Invoke Vite through the selected Node interpreter and esbuild
@@ -554,6 +555,7 @@
               '';
               buildPhase = ''
                 runHook preBuild
+                export GOMAXPROCS="$NIX_BUILD_CORES"
                 ${command}
                 runHook postBuild
               '';
@@ -587,7 +589,10 @@
           '' [ playwrightBrowsers ];
         in {
           build = self.packages.${system}.default;
-          unit = mkCheck "unit" "npm test" [ ];
+          unit = mkCheck "unit" ''
+            npm run typecheck
+            npm run test:unit -- --maxWorkers="$NIX_BUILD_CORES"
+          '' [ ];
           wterm-hot-ring = mkCheck "wterm-hot-ring" ''
             node --input-type=module <<'NODE'
             import { createHash } from "node:crypto";
